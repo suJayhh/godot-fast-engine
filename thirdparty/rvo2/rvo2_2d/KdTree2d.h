@@ -133,6 +133,14 @@ namespace RVO2D {
 		void buildAgentTreeRecursive(size_t begin, size_t end, size_t node);
 
 		/**
+		 * \brief      Updates the copies of the positions of the agents, that are
+		 *             kept to find neighbors without having to access each agent.
+		 *             Must be called after moving agents and before computing
+		 *             neighbors.
+		 */
+		void updateAgentPositions();
+
+		/**
 		 * \brief      Builds an obstacle <i>k</i>d-tree.
 		 */
 		void buildObstacleTree(std::vector<Obstacle2D *> obstacles);
@@ -189,6 +197,7 @@ namespace RVO2D {
 									  const ObstacleTreeNode *node) const;
 
 		std::vector<Agent2D *> agents_;
+		std::vector<Vector2> agentPositions_;
 		std::vector<AgentTreeNode> agentTree_;
 		ObstacleTreeNode *obstacleTree_;
 		RVOSimulator2D *sim_;

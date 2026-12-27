@@ -106,6 +106,7 @@ namespace RVO2D {
 		float avoidance_priority_ = 1.0;
 
 		size_t id_;
+		size_t treeIndex_ = 0;
 
 		friend class KdTree2D;
 		friend class RVOSimulator2D;

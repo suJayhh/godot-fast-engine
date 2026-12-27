@@ -1340,6 +1340,9 @@ void GodotNavigationServer3D::set_active(bool p_active) {
 
 void GodotNavigationServer3D::flush_queries() {
 	MutexLock lock(commands_mutex);
+	if (commands.is_empty()) {
+		return;
+	}
 	MutexLock lock2(operations_mutex);
 
 	for (SetCommand3D *command : commands) {

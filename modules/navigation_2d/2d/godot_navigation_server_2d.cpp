@@ -1181,6 +1181,9 @@ Vector<Vector2> GodotNavigationServer2D::obstacle_get_vertices(RID p_obstacle) c
 
 void GodotNavigationServer2D::flush_queries() {
 	MutexLock lock(commands_mutex);
+	if (commands.is_empty()) {
+		return;
+	}
 	MutexLock lock2(operations_mutex);
 
 	for (SetCommand2D *command : commands) {

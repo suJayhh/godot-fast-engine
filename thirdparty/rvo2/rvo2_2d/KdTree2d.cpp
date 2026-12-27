@@ -36,6 +36,11 @@
 #include "RVOSimulator2d.h"
 #include "Obstacle2d.h"
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define RVO2D_SSE
+#include <emmintrin.h>
+#endif
+
 namespace RVO2D {
 	KdTree2D::KdTree2D(RVOSimulator2D *sim) : obstacleTree_(NULL), sim_(sim) { }
 
@@ -51,6 +56,18 @@ namespace RVO2D {
 		if (!agents_.empty()) {
 			agentTree_.resize(2 * agents_.size() - 1);
 			buildAgentTreeRecursive(0, agents_.size(), 0);
+		}
+
+		updateAgentPositions();
+	}
+
+	void KdTree2D::updateAgentPositions()
+	{
+		agentPositions_.resize(agents_.size());
+
+		for (size_t i = 0; i < agents_.size(); ++i) {
+			agentPositions_[i] = agents_[i]->position_;
+			agents_[i]->treeIndex_ = i;
 		}
 	}
 
@@ -252,33 +269,68 @@ namespace RVO2D {
 		}
 	}
 
+	static inline float distSqToNode(const KdTree2D::AgentTreeNode &node, const Vector2 &position)
+	{
+		return sqr(std::max(0.0f, node.minX - position.x())) + sqr(std::max(0.0f, position.x() - node.maxX)) + sqr(std::max(0.0f, node.minY - position.y())) + sqr(std::max(0.0f, position.y() - node.maxY));
+	}
+
 	void KdTree2D::queryAgentTreeRecursive(Agent2D *agent, float &rangeSq, size_t node) const
 	{
-		if (agentTree_[node].end - agentTree_[node].begin <= MAX_LEAF_SIZE) {
-			for (size_t i = agentTree_[node].begin; i < agentTree_[node].end; ++i) {
-				agent->insertAgentNeighbor(agents_[i], rangeSq);
+		const AgentTreeNode &treeNode = agentTree_[node];
+		const Vector2 position = agent->position_;
+
+		if (treeNode.end - treeNode.begin <= MAX_LEAF_SIZE) {
+			const Vector2 *const positions = agentPositions_.data();
+			const size_t end = treeNode.end;
+			size_t i = treeNode.begin;
+
+#ifdef RVO2D_SSE
+			/* Discard most of the agents without accessing them. */
+			const __m128 agentPosition = _mm_setr_ps(position.x(), position.y(), position.x(), position.y());
+
+			for (; i + 4 <= end; i += 4) {
+				__m128 d0 = _mm_sub_ps(agentPosition, _mm_loadu_ps(reinterpret_cast<const float *>(positions + i)));
+				__m128 d1 = _mm_sub_ps(agentPosition, _mm_loadu_ps(reinterpret_cast<const float *>(positions + i + 2)));
+				d0 = _mm_mul_ps(d0, d0);
+				d1 = _mm_mul_ps(d1, d1);
+				const __m128 distSq = _mm_add_ps(_mm_shuffle_ps(d0, d1, _MM_SHUFFLE(2, 0, 2, 0)), _mm_shuffle_ps(d0, d1, _MM_SHUFFLE(3, 1, 3, 1)));
+				const int inRange = _mm_movemask_ps(_mm_cmplt_ps(distSq, _mm_set1_ps(rangeSq)));
+
+				if (inRange != 0) {
+					for (int j = 0; j < 4; ++j) {
+						if (inRange & (1 << j)) {
+							agent->insertAgentNeighbor(agents_[i + j], rangeSq);
+						}
+					}
+				}
+			}
+#endif
+
+			for (; i < end; ++i) {
+				if (absSq(position - positions[i]) < rangeSq) {
+					agent->insertAgentNeighbor(agents_[i], rangeSq);
+				}
 			}
 		}
 		else {
-			const float distSqLeft = sqr(std::max(0.0f, agentTree_[agentTree_[node].left].minX - agent->position_.x())) + sqr(std::max(0.0f, agent->position_.x() - agentTree_[agentTree_[node].left].maxX)) + sqr(std::max(0.0f, agentTree_[agentTree_[node].left].minY - agent->position_.y())) + sqr(std::max(0.0f, agent->position_.y() - agentTree_[agentTree_[node].left].maxY));
-
-			const float distSqRight = sqr(std::max(0.0f, agentTree_[agentTree_[node].right].minX - agent->position_.x())) + sqr(std::max(0.0f, agent->position_.x() - agentTree_[agentTree_[node].right].maxX)) + sqr(std::max(0.0f, agentTree_[agentTree_[node].right].minY - agent->position_.y())) + sqr(std::max(0.0f, agent->position_.y() - agentTree_[agentTree_[node].right].maxY));
+			const float distSqLeft = distSqToNode(agentTree_[treeNode.left], position);
+			const float distSqRight = distSqToNode(agentTree_[treeNode.right], position);
 
 			if (distSqLeft < distSqRight) {
 				if (distSqLeft < rangeSq) {
-					queryAgentTreeRecursive(agent, rangeSq, agentTree_[node].left);
+					queryAgentTreeRecursive(agent, rangeSq, treeNode.left);
 
 					if (distSqRight < rangeSq) {
-						queryAgentTreeRecursive(agent, rangeSq, agentTree_[node].right);
+						queryAgentTreeRecursive(agent, rangeSq, treeNode.right);
 					}
 				}
 			}
 			else {
 				if (distSqRight < rangeSq) {
-					queryAgentTreeRecursive(agent, rangeSq, agentTree_[node].right);
+					queryAgentTreeRecursive(agent, rangeSq, treeNode.right);
 
 					if (distSqLeft < rangeSq) {
-						queryAgentTreeRecursive(agent, rangeSq, agentTree_[node].left);
+						queryAgentTreeRecursive(agent, rangeSq, treeNode.left);
 					}
 				}
 			}
