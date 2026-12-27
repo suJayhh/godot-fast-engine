@@ -355,6 +355,21 @@ public:
 
 		DynamicBVH indexers[INDEXER_MAX];
 
+		// Moved geometries only need to be updated in the indexer when something queries it, which doesn't happen in most of the frames
+		// if the geometries that move aren't affected by lights with shadows.
+		LocalVector<Instance *> pending_geometry_indexer_updates;
+
+		void queue_geometry_indexer_update(Instance *p_instance, const AABB &p_aabb);
+		void remove_geometry_from_indexer(Instance *p_instance);
+		void flush_geometry_indexer_updates();
+
+		_FORCE_INLINE_ DynamicBVH &get_updated_geometry_indexer() {
+			if (!pending_geometry_indexer_updates.is_empty()) {
+				flush_geometry_indexer_updates();
+			}
+			return indexers[INDEXER_GEOMETRY];
+		}
+
 		RID self;
 
 		List<Instance *> directional_lights;
@@ -493,6 +508,8 @@ public:
 		RID self;
 		//scenario stuff
 		DynamicBVH::ID indexer_id;
+		AABB pending_indexer_aabb;
+		int32_t pending_indexer_update = -1;
 		int32_t array_index = -1;
 		int32_t visibility_index = -1;
 		float visibility_range_begin = 0.0f;
@@ -1226,6 +1243,7 @@ public:
 	void render_empty_scene(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_scenario, RID p_shadow_atlas, float p_window_output_max_value);
 
 	void render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info = nullptr);
+	static void _prefetch_upcoming_instances(const SelfList<Instance> *p_current);
 	void update_dirty_instances() const;
 
 	void render_particle_colliders();

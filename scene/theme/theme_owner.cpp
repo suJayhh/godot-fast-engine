@@ -31,6 +31,7 @@
 #include "theme_owner.h"
 
 #include "core/object/callable_mp.h"
+#include "core/os/thread.h"
 #include "scene/gui/control.h"
 #include "scene/main/window.h"
 #include "scene/theme/theme_db.h"
@@ -173,6 +174,22 @@ void ThemeOwner::propagate_theme_changed(Node *p_to_node, Node *p_owner_node, bo
 	}
 }
 
+void ThemeOwner::update_cached_items(const StringName &p_type_variation, bool p_has_overrides) {
+	const bool only_global = !owner_node && !p_has_overrides;
+	const uint64_t modification_count = Theme::get_modification_count();
+	const ThemeContext *context = _get_active_owner_context();
+	if (only_global && cached_items_valid && cached_items_modification_count == modification_count && cached_items_context == context && cached_items_type_variation == p_type_variation) {
+		return;
+	}
+
+	cached_items_valid = only_global;
+	cached_items_modification_count = modification_count;
+	cached_items_context = context;
+	cached_items_type_variation = p_type_variation;
+
+	ThemeDB::get_singleton()->update_class_instance_items(holder);
+}
+
 // Theme lookup.
 
 void ThemeOwner::get_theme_type_dependencies(const Node *p_for_node, const StringName &p_theme_type, Vector<StringName> &r_result) const {
@@ -259,6 +276,28 @@ Variant ThemeOwner::get_theme_item_in_types(Theme::DataType p_data_type, const S
 
 	// Finally, if no match exists, use any type to return the default/empty value.
 	return global_context->get_fallback_theme()->get_theme_item(p_data_type, p_name, StringName());
+}
+
+const Variant *ThemeOwner::get_shared_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
+	if (owner_node || !Thread::is_main_thread()) {
+		return nullptr;
+	}
+
+	const ThemeContext *context = _get_active_owner_context();
+	const StringName &class_name = p_for_node->get_class_name();
+	const bool own_type = p_theme_type == StringName() || p_theme_type == class_name || p_theme_type == p_type_variation;
+	const StringName &theme_type = own_type ? class_name : p_theme_type;
+	const StringName type_variation = own_type ? p_type_variation : StringName();
+
+	const Variant *item = ThemeDB::get_singleton()->get_shared_theme_item(context, p_data_type, p_name, theme_type, type_variation);
+	if (item) {
+		return item;
+	}
+
+	Vector<StringName> theme_types;
+	get_theme_type_dependencies(p_for_node, p_theme_type, theme_types);
+	const Variant value = get_theme_item_in_types(p_data_type, p_name, theme_types);
+	return ThemeDB::get_singleton()->add_shared_theme_item(context, p_data_type, p_name, theme_type, type_variation, value);
 }
 
 bool ThemeOwner::has_theme_item_in_types(Theme::DataType p_data_type, const StringName &p_name, const Vector<StringName> &p_theme_types) {

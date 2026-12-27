@@ -36,6 +36,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/message_queue.h"
+#include "core/os/thread.h"
 #include "scene/gui/control.h"
 #include "scene/main/node.h"
 #include "scene/main/window.h"
@@ -107,6 +108,8 @@ void ThemeDB::finalize_theme() {
 		WARN_PRINT("Finalizing theme when there is no RenderingServer is an error; check the order of operations.");
 	}
 
+	shared_items.clear();
+
 	_finalize_theme_contexts();
 	default_theme.unref();
 
@@ -119,6 +122,7 @@ void ThemeDB::finalize_theme() {
 
 void ThemeDB::set_default_theme(const Ref<Theme> &p_default) {
 	default_theme = p_default;
+	Theme::increase_modification_count();
 }
 
 Ref<Theme> ThemeDB::get_default_theme() {
@@ -141,6 +145,7 @@ void ThemeDB::set_fallback_base_scale(float p_base_scale) {
 	}
 
 	fallback_base_scale = p_base_scale;
+	Theme::increase_modification_count();
 	emit_signal(SNAME("fallback_changed"));
 }
 
@@ -154,6 +159,7 @@ void ThemeDB::set_fallback_font(const Ref<Font> &p_font) {
 	}
 
 	fallback_font = p_font;
+	Theme::increase_modification_count();
 	emit_signal(SNAME("fallback_changed"));
 }
 
@@ -167,6 +173,7 @@ void ThemeDB::set_fallback_font_size(int p_font_size) {
 	}
 
 	fallback_font_size = p_font_size;
+	Theme::increase_modification_count();
 	emit_signal(SNAME("fallback_changed"));
 }
 
@@ -180,6 +187,7 @@ void ThemeDB::set_fallback_icon(const Ref<Texture2D> &p_icon) {
 	}
 
 	fallback_icon = p_icon;
+	Theme::increase_modification_count();
 	emit_signal(SNAME("fallback_changed"));
 }
 
@@ -193,6 +201,7 @@ void ThemeDB::set_fallback_stylebox(const Ref<StyleBox> &p_stylebox) {
 	}
 
 	fallback_stylebox = p_stylebox;
+	Theme::increase_modification_count();
 	emit_signal(SNAME("fallback_changed"));
 }
 
@@ -243,6 +252,7 @@ void ThemeDB::destroy_theme_context(Node *p_node) {
 	_propagate_theme_context(p_node, context->parent);
 
 	memdelete(context);
+	Theme::increase_modification_count(); // Another context may get the same address.
 }
 
 void ThemeDB::_propagate_theme_context(Node *p_from_node, ThemeContext *p_context) {
@@ -340,6 +350,7 @@ void ThemeDB::bind_class_item(Theme::DataType p_data_type, const StringName &p_c
 
 	theme_item_binds[p_class_name][p_prop_name] = bind;
 	theme_item_binds_list[p_class_name].push_back(bind);
+	theme_item_binds_flat.clear();
 }
 
 void ThemeDB::bind_class_external_item(Theme::DataType p_data_type, const StringName &p_class_name, const StringName &p_prop_name, const StringName &p_item_name, const StringName &p_type_name, ThemeItemSetter p_setter) {
@@ -355,6 +366,28 @@ void ThemeDB::bind_class_external_item(Theme::DataType p_data_type, const String
 
 	theme_item_binds[p_class_name][p_prop_name] = bind;
 	theme_item_binds_list[p_class_name].push_back(bind);
+	theme_item_binds_flat.clear();
+}
+
+const LocalVector<const ThemeDB::ThemeItemBind *> &ThemeDB::_get_flat_theme_item_binds(const StringName &p_class_name) {
+	HashMap<StringName, LocalVector<const ThemeItemBind *>>::Iterator flat = theme_item_binds_flat.find(p_class_name);
+	if (flat) {
+		return flat->value;
+	}
+
+	LocalVector<const ThemeItemBind *> binds;
+	StringName class_name = p_class_name;
+	while (class_name != StringName()) {
+		HashMap<StringName, HashMap<StringName, ThemeItemBind>>::Iterator E = theme_item_binds.find(class_name);
+		if (E) {
+			for (const KeyValue<StringName, ThemeItemBind> &F : E->value) {
+				binds.push_back(&F.value);
+			}
+		}
+
+		class_name = ClassDB::get_parent_class_nocheck(class_name);
+	}
+	return theme_item_binds_flat.insert(p_class_name, binds)->value;
 }
 
 void ThemeDB::update_class_instance_items(Node *p_instance) {
@@ -362,7 +395,14 @@ void ThemeDB::update_class_instance_items(Node *p_instance) {
 
 	// Use the hierarchy to initialize all inherited theme caches. Setters carry the necessary
 	// context and will set the values appropriately.
-	StringName class_name = p_instance->get_class();
+	if (Thread::is_main_thread()) {
+		for (const ThemeItemBind *bind : _get_flat_theme_item_binds(p_instance->get_class_name())) {
+			bind->setter(p_instance, bind->item_name, bind->type_name);
+		}
+		return;
+	}
+
+	StringName class_name = p_instance->get_class_name();
 	while (class_name != StringName()) {
 		HashMap<StringName, HashMap<StringName, ThemeItemBind>>::Iterator E = theme_item_binds.find(class_name);
 		if (E) {
@@ -373,6 +413,22 @@ void ThemeDB::update_class_instance_items(Node *p_instance) {
 
 		class_name = ClassDB::get_parent_class_nocheck(class_name);
 	}
+}
+
+const Variant *ThemeDB::get_shared_theme_item(const ThemeContext *p_context, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
+	if (shared_items_modification_count != Theme::get_modification_count()) {
+		shared_items_modification_count = Theme::get_modification_count();
+		shared_items.clear();
+		return nullptr;
+	}
+
+	const SharedItem *item = shared_items.getptr({ p_context, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type });
+	return item ? &item->value : nullptr;
+}
+
+const Variant *ThemeDB::add_shared_theme_item(const ThemeContext *p_context, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value) {
+	const SharedItemKey key = { p_context, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type };
+	return &shared_items.insert(key, { p_value, p_theme_type, p_type_variation, p_name })->value.value;
 }
 
 void ThemeDB::get_class_items(const StringName &p_class_name, List<ThemeItemBind> *r_list, bool p_include_inherited, Theme::DataType p_filter_type) {
@@ -461,6 +517,8 @@ ThemeDB::~ThemeDB() {
 	// theme over and over again. Make sure that finalize_theme() also
 	// frees any objects that can be recreated by initialize_theme*().
 
+	shared_items.clear();
+
 	_finalize_theme_contexts();
 
 	default_theme.unref();
@@ -483,6 +541,7 @@ void ThemeContext::set_themes(Vector<Ref<Theme>> &p_themes) {
 	}
 
 	themes.clear();
+	Theme::increase_modification_count();
 
 	for (const Ref<Theme> &theme : p_themes) {
 		if (theme.is_null()) {

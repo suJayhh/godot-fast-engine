@@ -132,9 +132,14 @@ class TextServerAdvanced : public TextServerExtension {
 	mutable USpoofChecker *sc_spoof = nullptr;
 	mutable USpoofChecker *sc_conf = nullptr;
 
-	mutable HashMap<String, UBreakIterator *> line_break_iterators_per_language;
+	struct LineBreakIterators {
+		UBreakIterator *blueprint = nullptr;
+		LocalVector<UBreakIterator *> unused;
+	};
+	mutable HashMap<String, LineBreakIterators> line_break_iterators_per_language;
 
-	UBreakIterator *_create_line_break_iterator_for_locale(const String &p_language, UErrorCode *r_err) const;
+	UBreakIterator *_acquire_line_break_iterator_for_locale(const String &p_language, String &r_key, UErrorCode *r_err) const;
+	void _release_line_break_iterator(const String &p_key, UBreakIterator *p_iterator) const;
 
 	// Font cache data.
 
@@ -578,7 +583,12 @@ class TextServerAdvanced : public TextServerExtension {
 		hb_buffer_t *hb_buffer = nullptr;
 
 		HashMap<int, bool> jstops;
-		HashMap<int, bool> breaks;
+		enum BreakType : uint8_t {
+			BREAK_TYPE_NONE,
+			BREAK_TYPE_SOFT,
+			BREAK_TYPE_HARD,
+		};
+		LocalVector<BreakType> breaks; // For each of the positions from `start` to `end`.
 		PackedInt32Array chars;
 		int break_inserts = 0;
 		bool break_ops_valid = false;

@@ -3591,7 +3591,8 @@ void Control::_invalidate_theme_cache() {
 }
 
 void Control::_update_theme_item_cache() {
-	ThemeDB::get_singleton()->update_class_instance_items(this);
+	const bool has_overrides = !data.theme_icon_override.is_empty() || !data.theme_style_override.is_empty() || !data.theme_font_override.is_empty() || !data.theme_font_size_override.is_empty() || !data.theme_color_override.is_empty() || !data.theme_constant_override.is_empty();
+	data.theme_owner->update_cached_items(data.theme_type_variation, has_overrides);
 }
 
 void Control::set_theme_owner_node(Node *p_node) {
@@ -3686,6 +3687,11 @@ Ref<Texture2D> Control::get_theme_icon(const StringName &p_name, const StringNam
 		return data.theme_icon_cache[p_theme_type][p_name];
 	}
 
+	const Variant *shared_item = data.theme_owner->get_shared_theme_item(this, Theme::DATA_TYPE_ICON, p_name, p_theme_type, data.theme_type_variation);
+	if (shared_item) {
+		return *shared_item;
+	}
+
 	Vector<StringName> theme_types;
 	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
 	Ref<Texture2D> icon = data.theme_owner->get_theme_item_in_types(Theme::DATA_TYPE_ICON, p_name, theme_types);
@@ -3708,6 +3714,11 @@ Ref<StyleBox> Control::get_theme_stylebox(const StringName &p_name, const String
 
 	if (data.theme_style_cache.has(p_theme_type) && data.theme_style_cache[p_theme_type].has(p_name)) {
 		return data.theme_style_cache[p_theme_type][p_name];
+	}
+
+	const Variant *shared_item = data.theme_owner->get_shared_theme_item(this, Theme::DATA_TYPE_STYLEBOX, p_name, p_theme_type, data.theme_type_variation);
+	if (shared_item) {
+		return *shared_item;
 	}
 
 	Vector<StringName> theme_types;
@@ -3734,6 +3745,11 @@ Ref<Font> Control::get_theme_font(const StringName &p_name, const StringName &p_
 		return data.theme_font_cache[p_theme_type][p_name];
 	}
 
+	const Variant *shared_item = data.theme_owner->get_shared_theme_item(this, Theme::DATA_TYPE_FONT, p_name, p_theme_type, data.theme_type_variation);
+	if (shared_item) {
+		return *shared_item;
+	}
+
 	Vector<StringName> theme_types;
 	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
 	Ref<Font> font = data.theme_owner->get_theme_item_in_types(Theme::DATA_TYPE_FONT, p_name, theme_types);
@@ -3756,6 +3772,11 @@ int Control::get_theme_font_size(const StringName &p_name, const StringName &p_t
 
 	if (data.theme_font_size_cache.has(p_theme_type) && data.theme_font_size_cache[p_theme_type].has(p_name)) {
 		return data.theme_font_size_cache[p_theme_type][p_name];
+	}
+
+	const Variant *shared_item = data.theme_owner->get_shared_theme_item(this, Theme::DATA_TYPE_FONT_SIZE, p_name, p_theme_type, data.theme_type_variation);
+	if (shared_item) {
+		return *shared_item;
 	}
 
 	Vector<StringName> theme_types;
@@ -3782,6 +3803,11 @@ Color Control::get_theme_color(const StringName &p_name, const StringName &p_the
 		return data.theme_color_cache[p_theme_type][p_name];
 	}
 
+	const Variant *shared_item = data.theme_owner->get_shared_theme_item(this, Theme::DATA_TYPE_COLOR, p_name, p_theme_type, data.theme_type_variation);
+	if (shared_item) {
+		return *shared_item;
+	}
+
 	Vector<StringName> theme_types;
 	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
 	Color color = data.theme_owner->get_theme_item_in_types(Theme::DATA_TYPE_COLOR, p_name, theme_types);
@@ -3804,6 +3830,11 @@ int Control::get_theme_constant(const StringName &p_name, const StringName &p_th
 
 	if (data.theme_constant_cache.has(p_theme_type) && data.theme_constant_cache[p_theme_type].has(p_name)) {
 		return data.theme_constant_cache[p_theme_type][p_name];
+	}
+
+	const Variant *shared_item = data.theme_owner->get_shared_theme_item(this, Theme::DATA_TYPE_CONSTANT, p_name, p_theme_type, data.theme_type_variation);
+	if (shared_item) {
+		return *shared_item;
 	}
 
 	Vector<StringName> theme_types;
