@@ -326,7 +326,7 @@ bool AStar3D::_solve_with(T *p_owner, AStar3D &p_astar, Point *p_begin_point, Po
 	const bool neighbor_filter_enabled = p_astar.neighbor_filter_enabled;
 
 	// Calling the methods is only needed if a script, an extension or a native class inheriting this one may override them.
-	const bool is_base_class = p_owner->get_class_name() == T::get_class_static();
+	const bool is_base_class = typeid(*p_owner) == typeid(T);
 	const bool default_estimate_cost = is_base_class && !GDVIRTUAL_IS_OVERRIDDEN_PTR(p_owner, _estimate_cost);
 	const bool default_compute_cost = is_base_class && !GDVIRTUAL_IS_OVERRIDDEN_PTR(p_owner, _compute_cost);
 
