@@ -1,0 +1,58 @@
+diff --git a/thirdparty/misc/pcg.cpp b/thirdparty/misc/pcg.cpp
+index 914a353..9acd378 100644
+--- a/thirdparty/misc/pcg.cpp
++++ b/thirdparty/misc/pcg.cpp
+@@ -3,17 +3,6 @@
+ 
+ #include "pcg.h"
+ 
+-uint32_t pcg32_random_r(pcg32_random_t* rng)
+-{
+-    uint64_t oldstate = rng->state;
+-    // Advance internal state
+-    rng->state = oldstate * 6364136223846793005ULL + (rng->inc|1);
+-    // Calculate output function (XSH RR), uses old state for max ILP
+-    uint32_t xorshifted = ((oldstate >> 18u) ^ oldstate) >> 27u;
+-    uint32_t rot = oldstate >> 59u;
+-    return (xorshifted >> rot) | (xorshifted << ((-rot) & 31));
+-}
+-
+ // Source from http://www.pcg-random.org/downloads/pcg-c-basic-0.9.zip
+ void pcg32_srandom_r(pcg32_random_t* rng, uint64_t initstate, uint64_t initseq)
+ {
+@@ -41,6 +30,13 @@ uint32_t pcg32_boundedrand_r(pcg32_random_t *rng, uint32_t bound) {
+ 	//
+ 	// because this version will calculate the same modulus, but the LHS
+ 	// value is less than 2^32.
++	// The threshold is always less than the bound, so there's no need to know it
++	// if the number is at least as large as the bound (as almost all of them are).
++	{
++		uint32_t r = pcg32_random_r(rng);
++		if (r >= bound || r >= -bound % bound)
++			return r % bound;
++	}
+ 	uint32_t threshold = -bound % bound;
+ 
+ 	// Uniformity guarantees that this loop will terminate.  In practice, it
+diff --git a/thirdparty/misc/pcg.h b/thirdparty/misc/pcg.h
+index 0faab73..b6dd493 100644
+--- a/thirdparty/misc/pcg.h
++++ b/thirdparty/misc/pcg.h
+@@ -9,7 +9,16 @@
+ #define PCG_DEFAULT_INC_64 1442695040888963407ULL
+ 
+ typedef struct { uint64_t state;  uint64_t inc; } pcg32_random_t;
+-uint32_t pcg32_random_r(pcg32_random_t* rng);
++static inline uint32_t pcg32_random_r(pcg32_random_t* rng)
++{
++    uint64_t oldstate = rng->state;
++    // Advance internal state
++    rng->state = oldstate * 6364136223846793005ULL + (rng->inc|1);
++    // Calculate output function (XSH RR), uses old state for max ILP
++    uint32_t xorshifted = ((oldstate >> 18u) ^ oldstate) >> 27u;
++    uint32_t rot = oldstate >> 59u;
++    return (xorshifted >> rot) | (xorshifted << ((-rot) & 31));
++}
+ void pcg32_srandom_r(pcg32_random_t* rng, uint64_t initstate, uint64_t initseq);
+ uint32_t pcg32_boundedrand_r(pcg32_random_t* rng, uint32_t bound);
+ 

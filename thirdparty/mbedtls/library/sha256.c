@@ -56,6 +56,7 @@
 #if defined(MBEDTLS_SHA256_C) || defined(MBEDTLS_SHA224_C)
 
 #include "mbedtls/sha256.h"
+#include "sha_x86.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/error.h"
 
@@ -450,7 +451,125 @@ int mbedtls_internal_sha256_process_a64_crypto(mbedtls_sha256_context *ctx,
 #undef MBEDTLS_POP_TARGET_PRAGMA
 #endif
 
-#if !defined(MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT)
+#if defined(MBEDTLS_SHA_X86_HAVE_CODE) && !defined(MBEDTLS_SHA256_PROCESS_ALT)
+
+#define MBEDTLS_SHA256_USE_X86_IF_PRESENT
+
+MBEDTLS_SHA_X86_TARGET
+static size_t mbedtls_internal_sha256_process_many_x86(
+    mbedtls_sha256_context *ctx, const uint8_t *data, size_t len)
+{
+    const __m128i byte_order = _mm_set_epi64x(0x0c0d0e0f08090a0bLL, 0x0405060700010203LL);
+    __m128i cdab = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *) &ctx->state[0]), 0xB1);
+    __m128i efgh = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *) &ctx->state[4]), 0x1B);
+    __m128i abef = _mm_alignr_epi8(cdab, efgh, 8);
+    __m128i cdgh = _mm_blend_epi16(efgh, cdab, 0xF0);
+    size_t processed = 0;
+
+    while (len - processed >= SHA256_BLOCK_SIZE) {
+        const __m128i abef_save = abef;
+        const __m128i cdgh_save = cdgh;
+        __m128i msg;
+
+        __m128i w0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *) (data + processed)), byte_order);
+        __m128i w1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *) (data + processed + 16)), byte_order);
+        __m128i w2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *) (data + processed + 32)), byte_order);
+        __m128i w3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *) (data + processed + 48)), byte_order);
+
+        /* Four rounds in each of these. */
+        msg = _mm_add_epi32(w0, _mm_loadu_si128((const __m128i *) (K + 0)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        msg = _mm_add_epi32(w1, _mm_loadu_si128((const __m128i *) (K + 4)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        msg = _mm_add_epi32(w2, _mm_loadu_si128((const __m128i *) (K + 8)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        msg = _mm_add_epi32(w3, _mm_loadu_si128((const __m128i *) (K + 12)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w0 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w0, w1), _mm_alignr_epi8(w3, w2, 4)), w3);
+        msg = _mm_add_epi32(w0, _mm_loadu_si128((const __m128i *) (K + 16)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w1 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w1, w2), _mm_alignr_epi8(w0, w3, 4)), w0);
+        msg = _mm_add_epi32(w1, _mm_loadu_si128((const __m128i *) (K + 20)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w2 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w2, w3), _mm_alignr_epi8(w1, w0, 4)), w1);
+        msg = _mm_add_epi32(w2, _mm_loadu_si128((const __m128i *) (K + 24)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w3 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w3, w0), _mm_alignr_epi8(w2, w1, 4)), w2);
+        msg = _mm_add_epi32(w3, _mm_loadu_si128((const __m128i *) (K + 28)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w0 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w0, w1), _mm_alignr_epi8(w3, w2, 4)), w3);
+        msg = _mm_add_epi32(w0, _mm_loadu_si128((const __m128i *) (K + 32)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w1 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w1, w2), _mm_alignr_epi8(w0, w3, 4)), w0);
+        msg = _mm_add_epi32(w1, _mm_loadu_si128((const __m128i *) (K + 36)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w2 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w2, w3), _mm_alignr_epi8(w1, w0, 4)), w1);
+        msg = _mm_add_epi32(w2, _mm_loadu_si128((const __m128i *) (K + 40)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w3 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w3, w0), _mm_alignr_epi8(w2, w1, 4)), w2);
+        msg = _mm_add_epi32(w3, _mm_loadu_si128((const __m128i *) (K + 44)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w0 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w0, w1), _mm_alignr_epi8(w3, w2, 4)), w3);
+        msg = _mm_add_epi32(w0, _mm_loadu_si128((const __m128i *) (K + 48)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w1 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w1, w2), _mm_alignr_epi8(w0, w3, 4)), w0);
+        msg = _mm_add_epi32(w1, _mm_loadu_si128((const __m128i *) (K + 52)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w2 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w2, w3), _mm_alignr_epi8(w1, w0, 4)), w1);
+        msg = _mm_add_epi32(w2, _mm_loadu_si128((const __m128i *) (K + 56)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        w3 = _mm_sha256msg2_epu32(_mm_add_epi32(_mm_sha256msg1_epu32(w3, w0), _mm_alignr_epi8(w2, w1, 4)), w2);
+        msg = _mm_add_epi32(w3, _mm_loadu_si128((const __m128i *) (K + 60)));
+        cdgh = _mm_sha256rnds2_epu32(cdgh, abef, msg);
+        abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(msg, 0x0E));
+
+        abef = _mm_add_epi32(abef, abef_save);
+        cdgh = _mm_add_epi32(cdgh, cdgh_save);
+
+        processed += SHA256_BLOCK_SIZE;
+    }
+
+    __m128i feba = _mm_shuffle_epi32(abef, 0x1B);
+    __m128i dchg = _mm_shuffle_epi32(cdgh, 0xB1);
+    _mm_storeu_si128((__m128i *) &ctx->state[0], _mm_blend_epi16(feba, dchg, 0xF0));
+    _mm_storeu_si128((__m128i *) &ctx->state[4], _mm_alignr_epi8(dchg, feba, 8));
+
+    return processed;
+}
+
+#endif /* MBEDTLS_SHA_X86_HAVE_CODE */
+
+#if !defined(MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT) && !defined(MBEDTLS_SHA256_USE_X86_IF_PRESENT)
 #define mbedtls_internal_sha256_process_many_c mbedtls_internal_sha256_process_many
 #define mbedtls_internal_sha256_process_c      mbedtls_internal_sha256_process
 #endif
@@ -485,7 +604,7 @@ int mbedtls_internal_sha256_process_a64_crypto(mbedtls_sha256_context *ctx,
         (d) += local.temp1; (h) = local.temp1 + local.temp2;        \
     } while (0)
 
-#if defined(MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT)
+#if defined(MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT) || defined(MBEDTLS_SHA256_USE_X86_IF_PRESENT)
 /*
  * This function is for internal use only if we are building both C and Armv8
  * versions, otherwise it is renamed to be the public mbedtls_internal_sha256_process()
@@ -634,6 +753,29 @@ int mbedtls_internal_sha256_process(mbedtls_sha256_context *ctx,
 {
     if (mbedtls_a64_crypto_sha256_has_support()) {
         return mbedtls_internal_sha256_process_a64_crypto(ctx, data);
+    } else {
+        return mbedtls_internal_sha256_process_c(ctx, data);
+    }
+}
+
+#elif defined(MBEDTLS_SHA256_USE_X86_IF_PRESENT)
+
+static size_t mbedtls_internal_sha256_process_many(mbedtls_sha256_context *ctx,
+                                                   const uint8_t *msg, size_t len)
+{
+    if (mbedtls_sha_x86_has_support()) {
+        return mbedtls_internal_sha256_process_many_x86(ctx, msg, len);
+    } else {
+        return mbedtls_internal_sha256_process_many_c(ctx, msg, len);
+    }
+}
+
+int mbedtls_internal_sha256_process(mbedtls_sha256_context *ctx,
+                                    const unsigned char data[SHA256_BLOCK_SIZE])
+{
+    if (mbedtls_sha_x86_has_support()) {
+        return (mbedtls_internal_sha256_process_many_x86(ctx, data, SHA256_BLOCK_SIZE) ==
+                SHA256_BLOCK_SIZE) ? 0 : -1;
     } else {
         return mbedtls_internal_sha256_process_c(ctx, data);
     }

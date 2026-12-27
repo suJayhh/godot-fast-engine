@@ -52,6 +52,12 @@
 
 #include <cmath>
 
+// Calculate four octaves at once. This gives the same results as doing it one by one.
+#if (defined(__SSE4_1__) && defined(__x86_64__)) || (defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64))
+#define FNL_SSE4_1
+#include <smmintrin.h>
+#endif
+
 namespace fastnoiselite {
 
 class FastNoiseLite
@@ -660,6 +666,937 @@ private:
     }
 
 
+#ifdef FNL_SSE4_1
+    // Versions of the noise functions that do four of them at the same time
+
+    static inline __m128 Set1(float f) { return _mm_set1_ps(f); }
+
+    static inline __m128 Select4(__m128 mask, __m128 a, __m128 b) { return _mm_blendv_ps(b, a, mask); }
+
+    static inline __m128i Select4(__m128 mask, __m128i a, __m128i b) { return _mm_blendv_epi8(b, a, _mm_castps_si128(mask)); }
+
+    static inline __m128 Abs4(__m128 v) { return _mm_andnot_ps(Set1(-0.0f), v); }
+
+    static inline __m128i FastFloor4(__m128 f)
+    {
+        return _mm_add_epi32(_mm_cvttps_epi32(f), _mm_castps_si128(_mm_cmplt_ps(f, _mm_setzero_ps())));
+    }
+
+    static inline __m128i FastRound4(__m128 f)
+    {
+        return _mm_cvttps_epi32(_mm_add_ps(f, _mm_or_ps(_mm_and_ps(f, Set1(-0.0f)), Set1(0.5f))));
+    }
+
+    static inline __m128 Lerp4(__m128 a, __m128 b, __m128 t) { return _mm_add_ps(a, _mm_mul_ps(t, _mm_sub_ps(b, a))); }
+
+    static inline __m128 InterpHermite4(__m128 t)
+    {
+        return _mm_mul_ps(_mm_mul_ps(t, t), _mm_sub_ps(Set1(3), _mm_add_ps(t, t)));
+    }
+
+    static inline __m128 InterpQuintic4(__m128 t)
+    {
+        __m128 r = _mm_add_ps(_mm_mul_ps(t, _mm_sub_ps(_mm_mul_ps(t, Set1(6)), Set1(15))), Set1(10));
+        return _mm_mul_ps(_mm_mul_ps(_mm_mul_ps(t, t), t), r);
+    }
+
+    struct CubicFactors
+    {
+        __m128 t, t2, t3;
+
+        inline CubicFactors(__m128 position)
+            : t(position)
+            , t2(_mm_mul_ps(position, position))
+            , t3(_mm_mul_ps(t2, position))
+        {
+        }
+    };
+
+    static inline __m128 CubicLerp4(__m128 a, __m128 b, __m128 c, __m128 d, const CubicFactors& f)
+    {
+        __m128 ab = _mm_sub_ps(a, b);
+        __m128 p = _mm_sub_ps(_mm_sub_ps(d, c), ab);
+        __m128 r = _mm_add_ps(_mm_mul_ps(f.t3, p), _mm_mul_ps(f.t2, _mm_sub_ps(ab, p)));
+        return _mm_add_ps(_mm_add_ps(r, _mm_mul_ps(f.t, _mm_sub_ps(c, a))), b);
+    }
+
+    static inline __m128i Prime4(__m128i v, int prime) { return _mm_mullo_epi32(v, _mm_set1_epi32(prime)); }
+
+    // `xored` is the seed and all of the primed coordinates, already combined.
+    static inline __m128i Hash4(__m128i xored) { return _mm_mullo_epi32(xored, _mm_set1_epi32(0x27d4eb2d)); }
+
+    static inline __m128 ValCoord4(__m128i xored)
+    {
+        __m128i hash = Hash4(xored);
+
+        hash = _mm_mullo_epi32(hash, hash);
+        hash = _mm_xor_si128(hash, _mm_slli_epi32(hash, 19));
+        return _mm_mul_ps(_mm_cvtepi32_ps(hash), Set1(1 / 2147483648.0f));
+    }
+
+    struct Indices4
+    {
+        size_t i[4];
+
+        inline Indices4(__m128i v)
+        {
+            unsigned long long lo = (unsigned long long)_mm_cvtsi128_si64(v);
+            unsigned long long hi = (unsigned long long)_mm_extract_epi64(v, 1);
+            i[0] = (unsigned int)lo;
+            i[1] = (size_t)(lo >> 32);
+            i[2] = (unsigned int)hi;
+            i[3] = (size_t)(hi >> 32);
+        }
+    };
+
+    static inline void Lookup4(const float* table, __m128i index, __m128& x, __m128& y)
+    {
+        const Indices4 idx(index);
+        __m128 a = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(table + idx.i[0])), (const __m64*)(table + idx.i[1]));
+        __m128 b = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(table + idx.i[2])), (const __m64*)(table + idx.i[3]));
+        x = _mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0));
+        y = _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1));
+    }
+
+    static inline void Lookup4(const float* table, __m128i index, __m128& x, __m128& y, __m128& z)
+    {
+        const Indices4 idx(index);
+        __m128 a = _mm_loadu_ps(table + idx.i[0]);
+        __m128 b = _mm_loadu_ps(table + idx.i[1]);
+        __m128 c = _mm_loadu_ps(table + idx.i[2]);
+        __m128 d = _mm_loadu_ps(table + idx.i[3]);
+        __m128 abXY = _mm_unpacklo_ps(a, b);
+        __m128 cdXY = _mm_unpacklo_ps(c, d);
+        x = _mm_movelh_ps(abXY, cdXY);
+        y = _mm_movehl_ps(cdXY, abXY);
+        z = _mm_movelh_ps(_mm_unpackhi_ps(a, b), _mm_unpackhi_ps(c, d));
+    }
+
+    static inline __m128 GradCoord4(__m128i xored, __m128 xd, __m128 yd)
+    {
+        __m128i hash = Hash4(xored);
+        hash = _mm_xor_si128(hash, _mm_srai_epi32(hash, 15));
+
+        __m128 xg, yg;
+        Lookup4(Lookup<float>::Gradients2D, _mm_and_si128(hash, _mm_set1_epi32(127 << 1)), xg, yg);
+
+        return _mm_add_ps(_mm_mul_ps(xd, xg), _mm_mul_ps(yd, yg));
+    }
+
+    static inline __m128 GradCoord4(__m128i xored, __m128 xd, __m128 yd, __m128 zd)
+    {
+        __m128i hash = Hash4(xored);
+        hash = _mm_xor_si128(hash, _mm_srai_epi32(hash, 15));
+
+        __m128 xg, yg, zg;
+        Lookup4(Lookup<float>::Gradients3D, _mm_and_si128(hash, _mm_set1_epi32(63 << 2)), xg, yg, zg);
+
+        return _mm_add_ps(_mm_add_ps(_mm_mul_ps(xd, xg), _mm_mul_ps(yd, yg)), _mm_mul_ps(zd, zg));
+    }
+
+    static inline __m128i Xor4(__m128i a, __m128i b, __m128i c) { return _mm_xor_si128(_mm_xor_si128(a, b), c); }
+
+    static inline __m128i Xor4(__m128i a, __m128i b, __m128i c, __m128i d) { return _mm_xor_si128(_mm_xor_si128(a, b), _mm_xor_si128(c, d)); }
+
+    // How much each of the corners contributes to the simplex noises
+    static inline __m128 Falloff4(__m128 a)
+    {
+        a = _mm_mul_ps(a, a);
+        return _mm_mul_ps(a, a);
+    }
+
+    static inline __m128 PositiveFalloff4(__m128 a) { return Falloff4(_mm_max_ps(a, _mm_setzero_ps())); }
+
+    static __m128 Simplex4(__m128i seed, __m128 x, __m128 y)
+    {
+        const float SQRT3 = 1.7320508075688772935274463415059f;
+        const float G2 = (3 - SQRT3) / 6;
+
+        __m128i i = FastFloor4(x);
+        __m128i j = FastFloor4(y);
+        __m128 xi = _mm_sub_ps(x, _mm_cvtepi32_ps(i));
+        __m128 yi = _mm_sub_ps(y, _mm_cvtepi32_ps(j));
+
+        __m128 t = _mm_mul_ps(_mm_add_ps(xi, yi), Set1(G2));
+        __m128 x0 = _mm_sub_ps(xi, t);
+        __m128 y0 = _mm_sub_ps(yi, t);
+
+        i = Prime4(i, PrimeX);
+        j = Prime4(j, PrimeY);
+        const __m128i primeX = _mm_set1_epi32(PrimeX);
+        const __m128i primeY = _mm_set1_epi32(PrimeY);
+
+        __m128 a = _mm_sub_ps(_mm_sub_ps(Set1(0.5f), _mm_mul_ps(x0, x0)), _mm_mul_ps(y0, y0));
+        __m128 n0 = _mm_mul_ps(PositiveFalloff4(a), GradCoord4(Xor4(seed, i, j), x0, y0));
+
+        __m128 c = _mm_add_ps(_mm_mul_ps(Set1((float)(2 * (1 - 2 * G2) * (1 / G2 - 2))), t), _mm_add_ps(Set1((float)(-2 * (1 - 2 * G2) * (1 - 2 * G2))), a));
+        __m128 x2 = _mm_add_ps(x0, Set1(2 * (float)G2 - 1));
+        __m128 y2 = _mm_add_ps(y0, Set1(2 * (float)G2 - 1));
+        __m128 n2 = _mm_mul_ps(PositiveFalloff4(c), GradCoord4(Xor4(seed, _mm_add_epi32(i, primeX), _mm_add_epi32(j, primeY)), x2, y2));
+
+        __m128 above = _mm_cmpgt_ps(y0, x0);
+        __m128i abovei = _mm_castps_si128(above);
+        __m128 x1 = _mm_add_ps(x0, Select4(above, Set1((float)G2), Set1((float)G2 - 1)));
+        __m128 y1 = _mm_add_ps(y0, Select4(above, Set1((float)G2 - 1), Set1((float)G2)));
+        __m128 b = _mm_sub_ps(_mm_sub_ps(Set1(0.5f), _mm_mul_ps(x1, x1)), _mm_mul_ps(y1, y1));
+        __m128 n1 = _mm_mul_ps(PositiveFalloff4(b), GradCoord4(Xor4(seed, _mm_add_epi32(i, _mm_andnot_si128(abovei, primeX)), _mm_add_epi32(j, _mm_and_si128(abovei, primeY))), x1, y1));
+
+        return _mm_mul_ps(_mm_add_ps(_mm_add_ps(n0, n1), n2), Set1(99.83685446303647f));
+    }
+
+    static __m128 OpenSimplex2_4(__m128i seed, __m128 x, __m128 y, __m128 z)
+    {
+        const __m128i primeX = _mm_set1_epi32(PrimeX);
+        const __m128i primeY = _mm_set1_epi32(PrimeY);
+        const __m128i primeZ = _mm_set1_epi32(PrimeZ);
+        const __m128i one = _mm_set1_epi32(1);
+        const __m128 signBit = Set1(-0.0f);
+
+        __m128i i = FastRound4(x);
+        __m128i j = FastRound4(y);
+        __m128i k = FastRound4(z);
+        __m128 x0 = _mm_sub_ps(x, _mm_cvtepi32_ps(i));
+        __m128 y0 = _mm_sub_ps(y, _mm_cvtepi32_ps(j));
+        __m128 z0 = _mm_sub_ps(z, _mm_cvtepi32_ps(k));
+
+        __m128i xNSign = _mm_or_si128(_mm_cvttps_epi32(_mm_sub_ps(Set1(-1.0f), x0)), one);
+        __m128i yNSign = _mm_or_si128(_mm_cvttps_epi32(_mm_sub_ps(Set1(-1.0f), y0)), one);
+        __m128i zNSign = _mm_or_si128(_mm_cvttps_epi32(_mm_sub_ps(Set1(-1.0f), z0)), one);
+        __m128 xSign = _mm_cvtepi32_ps(xNSign);
+        __m128 ySign = _mm_cvtepi32_ps(yNSign);
+        __m128 zSign = _mm_cvtepi32_ps(zNSign);
+
+        __m128 ax0 = _mm_mul_ps(xSign, _mm_xor_ps(x0, signBit));
+        __m128 ay0 = _mm_mul_ps(ySign, _mm_xor_ps(y0, signBit));
+        __m128 az0 = _mm_mul_ps(zSign, _mm_xor_ps(z0, signBit));
+
+        i = Prime4(i, PrimeX);
+        j = Prime4(j, PrimeY);
+        k = Prime4(k, PrimeZ);
+
+        __m128 value = _mm_setzero_ps();
+        __m128 a = _mm_sub_ps(_mm_sub_ps(Set1(0.6f), _mm_mul_ps(x0, x0)), _mm_add_ps(_mm_mul_ps(y0, y0), _mm_mul_ps(z0, z0)));
+
+        for (int l = 0; ; l++)
+        {
+            value = _mm_add_ps(value, _mm_mul_ps(PositiveFalloff4(a), GradCoord4(Xor4(seed, i, j, k), x0, y0, z0)));
+
+            // The second corner is one step away in the longest axis.
+            __m128 stepX = _mm_and_ps(_mm_cmpge_ps(ax0, ay0), _mm_cmpge_ps(ax0, az0));
+            __m128 stepY = _mm_andnot_ps(stepX, _mm_and_ps(_mm_cmpgt_ps(ay0, ax0), _mm_cmpge_ps(ay0, az0)));
+            __m128 stepZ = _mm_andnot_ps(_mm_or_ps(stepX, stepY), _mm_castsi128_ps(_mm_set1_epi32(-1)));
+
+            __m128 x1 = _mm_add_ps(x0, _mm_and_ps(xSign, stepX));
+            __m128 y1 = _mm_add_ps(y0, _mm_and_ps(ySign, stepY));
+            __m128 z1 = _mm_add_ps(z0, _mm_and_ps(zSign, stepZ));
+
+            __m128 bStep = _mm_and_ps(_mm_mul_ps(_mm_add_ps(xSign, xSign), x1), stepX);
+            bStep = _mm_or_ps(bStep, _mm_and_ps(_mm_mul_ps(_mm_add_ps(ySign, ySign), y1), stepY));
+            bStep = _mm_or_ps(bStep, _mm_and_ps(_mm_mul_ps(_mm_add_ps(zSign, zSign), z1), stepZ));
+            __m128 b = _mm_sub_ps(_mm_add_ps(a, Set1(1)), bStep);
+
+            __m128i i1 = _mm_sub_epi32(i, _mm_and_si128(_mm_sign_epi32(primeX, xNSign), _mm_castps_si128(stepX)));
+            __m128i j1 = _mm_sub_epi32(j, _mm_and_si128(_mm_sign_epi32(primeY, yNSign), _mm_castps_si128(stepY)));
+            __m128i k1 = _mm_sub_epi32(k, _mm_and_si128(_mm_sign_epi32(primeZ, zNSign), _mm_castps_si128(stepZ)));
+
+            value = _mm_add_ps(value, _mm_mul_ps(PositiveFalloff4(b), GradCoord4(Xor4(seed, i1, j1, k1), x1, y1, z1)));
+
+            if (l == 1) break;
+
+            ax0 = _mm_sub_ps(Set1(0.5f), ax0);
+            ay0 = _mm_sub_ps(Set1(0.5f), ay0);
+            az0 = _mm_sub_ps(Set1(0.5f), az0);
+
+            x0 = _mm_mul_ps(xSign, ax0);
+            y0 = _mm_mul_ps(ySign, ay0);
+            z0 = _mm_mul_ps(zSign, az0);
+
+            a = _mm_add_ps(a, _mm_sub_ps(_mm_sub_ps(Set1(0.75f), ax0), _mm_add_ps(ay0, az0)));
+
+            i = _mm_add_epi32(i, _mm_and_si128(_mm_srai_epi32(xNSign, 1), primeX));
+            j = _mm_add_epi32(j, _mm_and_si128(_mm_srai_epi32(yNSign, 1), primeY));
+            k = _mm_add_epi32(k, _mm_and_si128(_mm_srai_epi32(zNSign, 1), primeZ));
+
+            xNSign = _mm_sub_epi32(_mm_setzero_si128(), xNSign);
+            yNSign = _mm_sub_epi32(_mm_setzero_si128(), yNSign);
+            zNSign = _mm_sub_epi32(_mm_setzero_si128(), zNSign);
+            xSign = _mm_xor_ps(xSign, signBit);
+            ySign = _mm_xor_ps(ySign, signBit);
+            zSign = _mm_xor_ps(zSign, signBit);
+
+            seed = _mm_xor_si128(seed, _mm_set1_epi32(-1));
+        }
+
+        return _mm_mul_ps(value, Set1(32.69428253173828125f));
+    }
+
+    static __m128 OpenSimplex2S_4(__m128i seed, __m128 x, __m128 y)
+    {
+        const float SQRT3 = (float)1.7320508075688772935274463415059;
+        const float G2 = (3 - SQRT3) / 6;
+
+        __m128i i = FastFloor4(x);
+        __m128i j = FastFloor4(y);
+        __m128 xi = _mm_sub_ps(x, _mm_cvtepi32_ps(i));
+        __m128 yi = _mm_sub_ps(y, _mm_cvtepi32_ps(j));
+
+        i = Prime4(i, PrimeX);
+        j = Prime4(j, PrimeY);
+        const __m128i primeX = _mm_set1_epi32(PrimeX);
+        const __m128i primeY = _mm_set1_epi32(PrimeY);
+        const __m128i primeX2 = _mm_slli_epi32(primeX, 1);
+        const __m128i primeY2 = _mm_slli_epi32(primeY, 1);
+        const __m128i zero = _mm_setzero_si128();
+
+        __m128 t = _mm_mul_ps(_mm_add_ps(xi, yi), Set1((float)G2));
+        __m128 x0 = _mm_sub_ps(xi, t);
+        __m128 y0 = _mm_sub_ps(yi, t);
+
+        const __m128 radius = Set1(2.0f / 3.0f);
+        __m128 a0 = _mm_sub_ps(_mm_sub_ps(radius, _mm_mul_ps(x0, x0)), _mm_mul_ps(y0, y0));
+        __m128 value = _mm_mul_ps(Falloff4(a0), GradCoord4(Xor4(seed, i, j), x0, y0));
+
+        __m128 a1 = _mm_add_ps(_mm_mul_ps(Set1((float)(2 * (1 - 2 * G2) * (1 / G2 - 2))), t), _mm_add_ps(Set1((float)(-2 * (1 - 2 * G2) * (1 - 2 * G2))), a0));
+        __m128 x1 = _mm_sub_ps(x0, Set1((float)(1 - 2 * G2)));
+        __m128 y1 = _mm_sub_ps(y0, Set1((float)(1 - 2 * G2)));
+        value = _mm_add_ps(value, _mm_mul_ps(Falloff4(a1), GradCoord4(Xor4(seed, _mm_add_epi32(i, primeX), _mm_add_epi32(j, primeY)), x1, y1)));
+
+        // The other two depend on which part of the cell this is.
+        __m128 xmyi = _mm_sub_ps(xi, yi);
+        __m128 upper = _mm_cmpgt_ps(t, Set1(G2));
+        __m128 xSum = _mm_add_ps(xi, xmyi);
+        __m128 far2 = Select4(upper, _mm_cmpgt_ps(xSum, Set1(1)), _mm_cmplt_ps(xSum, _mm_setzero_ps()));
+        __m128 far3 = Select4(upper, _mm_cmpgt_ps(_mm_sub_ps(yi, xmyi), Set1(1)), _mm_cmplt_ps(yi, xmyi));
+
+        __m128 x2 = _mm_add_ps(x0, Select4(upper, Select4(far2, Set1((float)(3 * G2 - 2)), Set1((float)G2)), Select4(far2, Set1((float)(1 - G2)), Set1((float)(G2 - 1)))));
+        __m128 y2 = _mm_add_ps(y0, Select4(upper, Select4(far2, Set1((float)(3 * G2 - 1)), Set1((float)(G2 - 1))), Select4(far2, Set1(-(float)G2), Set1((float)G2))));
+        __m128i i2 = _mm_add_epi32(i, Select4(upper, Select4(far2, primeX2, zero), Select4(far2, _mm_sub_epi32(zero, primeX), primeX)));
+        __m128i j2 = _mm_add_epi32(j, _mm_and_si128(_mm_castps_si128(upper), primeY));
+        __m128 a2 = _mm_sub_ps(_mm_sub_ps(radius, _mm_mul_ps(x2, x2)), _mm_mul_ps(y2, y2));
+        value = _mm_add_ps(value, _mm_mul_ps(PositiveFalloff4(a2), GradCoord4(Xor4(seed, i2, j2), x2, y2)));
+
+        __m128 x3 = _mm_add_ps(x0, Select4(upper, Select4(far3, Set1((float)(3 * G2 - 1)), Set1((float)(G2 - 1))), Select4(far3, Set1(-(float)G2), Set1((float)G2))));
+        __m128 y3 = _mm_add_ps(y0, Select4(upper, Select4(far3, Set1((float)(3 * G2 - 2)), Set1((float)G2)), Select4(far3, Set1(-(float)(G2 - 1)), Set1((float)(G2 - 1)))));
+        __m128i i3 = _mm_add_epi32(i, _mm_and_si128(_mm_castps_si128(upper), primeX));
+        __m128i j3 = _mm_add_epi32(j, Select4(upper, Select4(far3, primeY2, zero), Select4(far3, _mm_sub_epi32(zero, primeY), primeY)));
+        __m128 a3 = _mm_sub_ps(_mm_sub_ps(radius, _mm_mul_ps(x3, x3)), _mm_mul_ps(y3, y3));
+        value = _mm_add_ps(value, _mm_mul_ps(PositiveFalloff4(a3), GradCoord4(Xor4(seed, i3, j3), x3, y3)));
+
+        return _mm_mul_ps(value, Set1(18.24196194486065f));
+    }
+
+    static __m128 OpenSimplex2S_4(__m128i seed, __m128 x, __m128 y, __m128 z)
+    {
+        const __m128 position[3] = { x, y, z };
+        const __m128i prime[3] = { _mm_set1_epi32(PrimeX), _mm_set1_epi32(PrimeY), _mm_set1_epi32(PrimeZ) };
+        const __m128i allBits = _mm_set1_epi32(-1);
+        const __m128i seed2 = _mm_add_epi32(seed, _mm_set1_epi32(1293373));
+
+        // For each axis, there's the closest corner in both of the grids, and what to add to flip it to the opposite one.
+        __m128 p0[3], p1[3], nSign[3], aFlip0[3], aFlip1[3];
+        __m128i cell0[3], cell1[3], cellFlip0[3], cellFlip1[3];
+        for (int d = 0; d < 3; d++)
+        {
+            __m128i i = FastFloor4(position[d]);
+            __m128 fraction = _mm_sub_ps(position[d], _mm_cvtepi32_ps(i));
+            i = _mm_mullo_epi32(i, prime[d]);
+
+            __m128i nMask = _mm_cvttps_epi32(_mm_sub_ps(Set1(-0.5f), fraction));
+            __m128i signs = _mm_or_si128(nMask, _mm_set1_epi32(1));
+            nSign[d] = _mm_cvtepi32_ps(signs);
+
+            p0[d] = _mm_add_ps(fraction, _mm_cvtepi32_ps(nMask));
+            p1[d] = _mm_sub_ps(fraction, Set1(0.5f));
+            cell0[d] = _mm_add_epi32(i, _mm_and_si128(nMask, prime[d]));
+            cellFlip0[d] = _mm_add_epi32(i, _mm_andnot_si128(nMask, prime[d]));
+            cell1[d] = _mm_add_epi32(i, prime[d]);
+            cellFlip1[d] = _mm_add_epi32(i, _mm_and_si128(nMask, _mm_slli_epi32(prime[d], 1)));
+
+            aFlip0[d] = _mm_mul_ps(_mm_cvtepi32_ps(_mm_slli_epi32(signs, 1)), p1[d]);
+            aFlip1[d] = _mm_sub_ps(_mm_mul_ps(_mm_cvtepi32_ps(_mm_sub_epi32(_mm_set1_epi32(-2), _mm_slli_epi32(nMask, 2))), p1[d]), Set1(1.0f));
+        }
+
+        __m128 a0 = _mm_sub_ps(_mm_sub_ps(_mm_sub_ps(Set1(0.75f), _mm_mul_ps(p0[0], p0[0])), _mm_mul_ps(p0[1], p0[1])), _mm_mul_ps(p0[2], p0[2]));
+        __m128 a1 = _mm_sub_ps(_mm_sub_ps(_mm_sub_ps(Set1(0.75f), _mm_mul_ps(p1[0], p1[0])), _mm_mul_ps(p1[1], p1[1])), _mm_mul_ps(p1[2], p1[2]));
+
+        __m128 value = _mm_mul_ps(Falloff4(a0), GradCoord4(Xor4(seed, cell0[0], cell0[1], cell0[2]), p0[0], p0[1], p0[2]));
+        value = _mm_add_ps(value, _mm_mul_ps(Falloff4(a1), GradCoord4(Xor4(seed2, cell1[0], cell1[1], cell1[2]), p1[0], p1[1], p1[2])));
+
+        // The next ones have either only one of the axes flipped, or both of the others.
+        __m128 last[3];
+        for (int axis = 0; axis < 3; axis++)
+        {
+            const int other1 = axis == 0 ? 1 : 0;
+            const int other2 = axis == 2 ? 1 : 2;
+
+            __m128 single0 = _mm_add_ps(aFlip0[axis], a0);
+            __m128 pair0 = _mm_add_ps(_mm_add_ps(aFlip0[other1], aFlip0[other2]), a0);
+            __m128 useSingle0 = _mm_cmpgt_ps(single0, _mm_setzero_ps());
+
+            __m128 single1 = _mm_add_ps(aFlip1[axis], a1);
+            __m128 pair1 = _mm_add_ps(_mm_add_ps(aFlip1[other1], aFlip1[other2]), a1);
+            __m128 useSingle1 = _mm_andnot_ps(useSingle0, _mm_cmpgt_ps(single1, _mm_setzero_ps()));
+
+            __m128 q0[3], q1[3];
+            __m128i c0[3], c1[3];
+            for (int d = 0; d < 3; d++)
+            {
+                __m128 flip0 = d == axis ? useSingle0 : _mm_andnot_ps(useSingle0, _mm_castsi128_ps(allBits));
+                __m128 flip1 = d == axis ? useSingle1 : _mm_andnot_ps(useSingle1, _mm_castsi128_ps(allBits));
+                q0[d] = _mm_sub_ps(p0[d], _mm_and_ps(flip0, nSign[d]));
+                q1[d] = _mm_add_ps(p1[d], _mm_and_ps(flip1, nSign[d]));
+                c0[d] = Select4(flip0, cellFlip0[d], cell0[d]);
+                c1[d] = Select4(flip1, cellFlip1[d], cell1[d]);
+            }
+
+            __m128 n0 = _mm_mul_ps(PositiveFalloff4(Select4(useSingle0, single0, pair0)), GradCoord4(Xor4(seed, c0[0], c0[1], c0[2]), q0[0], q0[1], q0[2]));
+            __m128 n1 = _mm_mul_ps(PositiveFalloff4(Select4(useSingle1, single1, pair1)), GradCoord4(Xor4(seed2, c1[0], c1[1], c1[2]), q1[0], q1[1], q1[2]));
+
+            // The order of these matters for the rounding.
+            value = _mm_add_ps(value, n0);
+            value = _mm_add_ps(value, _mm_and_ps(useSingle1, n1));
+            last[axis] = _mm_andnot_ps(useSingle1, n1);
+        }
+        value = _mm_add_ps(value, last[0]);
+        value = _mm_add_ps(value, last[1]);
+        value = _mm_add_ps(value, last[2]);
+
+        return _mm_mul_ps(value, Set1(9.046026385208288f));
+    }
+
+    // The three cells to check in one axis, starting with the closest one.
+    struct CellularAxis4
+    {
+        __m128 distances[3];
+        __m128 lowerBounds[3]; // How far the point of the cell is at the very least, given how much it can move.
+        __m128i primed[3];
+        __m128i offsets[3]; // From 0 to 2.
+
+        inline CellularAxis4(__m128 position, int prime, __m128 maxJitter)
+        {
+            const __m128i one = _mm_set1_epi32(1);
+            const __m128i center = FastRound4(position);
+            const __m128 centerDistance = _mm_sub_ps(_mm_cvtepi32_ps(center), position);
+            const __m128i closestSide = _mm_or_si128(_mm_castps_si128(_mm_cmpgt_ps(centerDistance, _mm_setzero_ps())), one);
+            const __m128i centerPrimed = Prime4(center, prime);
+            const __m128i sidePrimed = _mm_sign_epi32(_mm_set1_epi32(prime), closestSide);
+
+            distances[0] = centerDistance;
+            distances[1] = _mm_sub_ps(_mm_cvtepi32_ps(_mm_add_epi32(center, closestSide)), position);
+            distances[2] = _mm_sub_ps(_mm_cvtepi32_ps(_mm_sub_epi32(center, closestSide)), position);
+            primed[0] = centerPrimed;
+            primed[1] = _mm_add_epi32(centerPrimed, sidePrimed);
+            primed[2] = _mm_sub_epi32(centerPrimed, sidePrimed);
+            offsets[0] = one;
+            offsets[1] = _mm_add_epi32(one, closestSide);
+            offsets[2] = _mm_sub_epi32(one, closestSide);
+            for (int i = 0; i < 3; i++)
+                lowerBounds[i] = _mm_max_ps(_mm_sub_ps(Abs4(distances[i]), maxJitter), _mm_setzero_ps());
+        }
+    };
+
+    template <CellularDistanceFunction distanceFunction>
+    static inline __m128 CellularDistance4(__m128 x, __m128 y)
+    {
+        if (distanceFunction == CellularDistanceFunction_Manhattan)
+            return _mm_add_ps(Abs4(x), Abs4(y));
+        __m128 sq = _mm_add_ps(_mm_mul_ps(x, x), _mm_mul_ps(y, y));
+        if (distanceFunction == CellularDistanceFunction_Hybrid)
+            return _mm_add_ps(_mm_add_ps(Abs4(x), Abs4(y)), sq);
+        return sq;
+    }
+
+    template <CellularDistanceFunction distanceFunction>
+    static inline __m128 CellularDistance4(__m128 x, __m128 y, __m128 z)
+    {
+        if (distanceFunction == CellularDistanceFunction_Manhattan)
+            return _mm_add_ps(_mm_add_ps(Abs4(x), Abs4(y)), Abs4(z));
+        __m128 sq = _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, x), _mm_mul_ps(y, y)), _mm_mul_ps(z, z));
+        if (distanceFunction == CellularDistanceFunction_Hybrid)
+            return _mm_add_ps(_mm_add_ps(_mm_add_ps(Abs4(x), Abs4(y)), Abs4(z)), sq);
+        return sq;
+    }
+
+    struct CellularResult4
+    {
+        __m128 distance0 = Set1(1e10f);
+        __m128 distance1 = Set1(1e10f);
+        __m128i closestHash = _mm_setzero_si128();
+        __m128i closestCell = _mm_set1_epi32(-1);
+
+        const bool needDistance1;
+        const bool needHash;
+
+        inline CellularResult4(CellularReturnType returnType)
+            : needDistance1(returnType >= CellularReturnType_Distance2)
+            , needHash(returnType == CellularReturnType_CellValue)
+        {
+        }
+
+        // Whether nothing that's at least this far away would make a difference.
+        inline bool IsTooFar(__m128 lowerBound) const
+        {
+            // A bit less, for this to never be affected by the rounding.
+            lowerBound = _mm_mul_ps(lowerBound, Set1(0.999f));
+            return _mm_movemask_ps(_mm_cmpgt_ps(lowerBound, needDistance1 ? distance1 : distance0)) == 0xf;
+        }
+
+        inline void AddCell(__m128 newDistance, __m128i hash, __m128i cell)
+        {
+            if (needHash)
+            {
+                // When there are several with the same distance, it's the first one in the order that they were originally checked in.
+                __m128i isSame = _mm_and_si128(_mm_castps_si128(_mm_cmpeq_ps(newDistance, distance0)), _mm_cmplt_epi32(cell, closestCell));
+                __m128 isClosest = _mm_or_ps(_mm_cmplt_ps(newDistance, distance0), _mm_castsi128_ps(isSame));
+                closestHash = Select4(isClosest, hash, closestHash);
+                closestCell = Select4(isClosest, cell, closestCell);
+            }
+            if (needDistance1)
+                distance1 = _mm_max_ps(_mm_min_ps(distance1, newDistance), distance0);
+            distance0 = _mm_min_ps(newDistance, distance0);
+        }
+    };
+
+    template <CellularDistanceFunction distanceFunction>
+    __m128 Cellular4(__m128i seed, __m128 x, __m128 y) const
+    {
+        const float cellularJitter = 0.43701595f * mCellularJitterModifier;
+        const __m128 jitter = Set1(cellularJitter);
+
+        // The vectors have a length of one.
+        const __m128 maxJitter = Set1(FastAbs(cellularJitter) * 1.001f);
+        const CellularAxis4 xAxis(x, PrimeX, maxJitter);
+        const CellularAxis4 yAxis(y, PrimeY, maxJitter);
+
+        CellularResult4 result(mCellularReturnType);
+
+        for (int xi = 0; xi < 3; xi++)
+        {
+            for (int yi = 0; yi < 3; yi++)
+            {
+                if ((xi == 2 || yi == 2) && result.IsTooFar(CellularDistance4<distanceFunction>(xAxis.lowerBounds[xi], yAxis.lowerBounds[yi])))
+                    break;
+
+                __m128i hash = Hash4(Xor4(seed, xAxis.primed[xi], yAxis.primed[yi]));
+
+                __m128 vecX, vecY;
+                Lookup4(Lookup<float>::RandVecs2D, _mm_and_si128(hash, _mm_set1_epi32(255 << 1)), vecX, vecY);
+                vecX = _mm_add_ps(xAxis.distances[xi], _mm_mul_ps(vecX, jitter));
+                vecY = _mm_add_ps(yAxis.distances[yi], _mm_mul_ps(vecY, jitter));
+
+                __m128i cell = _mm_or_si128(_mm_slli_epi32(xAxis.offsets[xi], 2), yAxis.offsets[yi]);
+                result.AddCell(CellularDistance4<distanceFunction>(vecX, vecY), hash, cell);
+            }
+        }
+
+        return CellularValue4(result);
+    }
+
+    template <CellularDistanceFunction distanceFunction>
+    __m128 Cellular4(__m128i seed, __m128 x, __m128 y, __m128 z) const
+    {
+        const float cellularJitter = 0.39614353f * mCellularJitterModifier;
+        const __m128 jitter = Set1(cellularJitter);
+
+        // The vectors have a length of one.
+        const __m128 maxJitter = Set1(FastAbs(cellularJitter) * 1.001f);
+        const CellularAxis4 xAxis(x, PrimeX, maxJitter);
+        const CellularAxis4 yAxis(y, PrimeY, maxJitter);
+        const CellularAxis4 zAxis(z, PrimeZ, maxJitter);
+
+        CellularResult4 result(mCellularReturnType);
+
+        for (int xi = 0; xi < 3; xi++)
+        {
+            if (xi == 2 && result.IsTooFar(CellularDistance4<distanceFunction>(xAxis.lowerBounds[xi], _mm_setzero_ps())))
+                break;
+
+            for (int yi = 0; yi < 3; yi++)
+            {
+                if ((xi != 0 || yi != 0) && result.IsTooFar(CellularDistance4<distanceFunction>(xAxis.lowerBounds[xi], yAxis.lowerBounds[yi])))
+                    break;
+
+                const __m128i xySeeded = Xor4(seed, xAxis.primed[xi], yAxis.primed[yi]);
+
+                for (int zi = 0; zi < 3; zi++)
+                {
+                    if (zi == 2 && result.IsTooFar(CellularDistance4<distanceFunction>(xAxis.lowerBounds[xi], yAxis.lowerBounds[yi], zAxis.lowerBounds[zi])))
+                        break;
+
+                    __m128i hash = Hash4(_mm_xor_si128(xySeeded, zAxis.primed[zi]));
+
+                    __m128 vecX, vecY, vecZ;
+                    Lookup4(Lookup<float>::RandVecs3D, _mm_and_si128(hash, _mm_set1_epi32(255 << 2)), vecX, vecY, vecZ);
+                    vecX = _mm_add_ps(xAxis.distances[xi], _mm_mul_ps(vecX, jitter));
+                    vecY = _mm_add_ps(yAxis.distances[yi], _mm_mul_ps(vecY, jitter));
+                    vecZ = _mm_add_ps(zAxis.distances[zi], _mm_mul_ps(vecZ, jitter));
+
+                    __m128i cell = _mm_or_si128(_mm_or_si128(_mm_slli_epi32(xAxis.offsets[xi], 4), _mm_slli_epi32(yAxis.offsets[yi], 2)), zAxis.offsets[zi]);
+                    result.AddCell(CellularDistance4<distanceFunction>(vecX, vecY, vecZ), hash, cell);
+                }
+            }
+        }
+
+        return CellularValue4(result);
+    }
+
+    __m128 CellularValue4(const CellularResult4& result) const
+    {
+        __m128 distance0 = result.distance0;
+        __m128 distance1 = result.distance1;
+
+        if (mCellularDistanceFunction == CellularDistanceFunction_Euclidean && mCellularReturnType >= CellularReturnType_Distance)
+        {
+            distance0 = _mm_sqrt_ps(distance0);
+
+            if (mCellularReturnType >= CellularReturnType_Distance2)
+            {
+                distance1 = _mm_sqrt_ps(distance1);
+            }
+        }
+
+        const __m128 one = Set1(1);
+        const __m128 half = Set1(0.5f);
+        switch (mCellularReturnType)
+        {
+        case CellularReturnType_CellValue:
+            return _mm_mul_ps(_mm_cvtepi32_ps(result.closestHash), Set1(1 / 2147483648.0f));
+        case CellularReturnType_Distance:
+            return _mm_sub_ps(distance0, one);
+        case CellularReturnType_Distance2:
+            return _mm_sub_ps(distance1, one);
+        case CellularReturnType_Distance2Add:
+            return _mm_sub_ps(_mm_mul_ps(_mm_add_ps(distance1, distance0), half), one);
+        case CellularReturnType_Distance2Sub:
+            return _mm_sub_ps(_mm_sub_ps(distance1, distance0), one);
+        case CellularReturnType_Distance2Mul:
+            return _mm_sub_ps(_mm_mul_ps(_mm_mul_ps(distance1, distance0), half), one);
+        case CellularReturnType_Distance2Div:
+            return _mm_sub_ps(_mm_div_ps(distance0, distance1), one);
+        default:
+            return _mm_setzero_ps();
+        }
+    }
+
+    static __m128 Perlin4(__m128i seed, __m128 x, __m128 y)
+    {
+        __m128i x0 = FastFloor4(x);
+        __m128i y0 = FastFloor4(y);
+
+        __m128 xd0 = _mm_sub_ps(x, _mm_cvtepi32_ps(x0));
+        __m128 yd0 = _mm_sub_ps(y, _mm_cvtepi32_ps(y0));
+        __m128 xd1 = _mm_sub_ps(xd0, Set1(1));
+        __m128 yd1 = _mm_sub_ps(yd0, Set1(1));
+
+        __m128 xs = InterpQuintic4(xd0);
+        __m128 ys = InterpQuintic4(yd0);
+
+        x0 = Prime4(x0, PrimeX);
+        y0 = Prime4(y0, PrimeY);
+        __m128i x1 = _mm_add_epi32(x0, _mm_set1_epi32(PrimeX));
+        __m128i y1 = _mm_add_epi32(y0, _mm_set1_epi32(PrimeY));
+
+        __m128 xf0 = Lerp4(GradCoord4(Xor4(seed, x0, y0), xd0, yd0), GradCoord4(Xor4(seed, x1, y0), xd1, yd0), xs);
+        __m128 xf1 = Lerp4(GradCoord4(Xor4(seed, x0, y1), xd0, yd1), GradCoord4(Xor4(seed, x1, y1), xd1, yd1), xs);
+
+        return _mm_mul_ps(Lerp4(xf0, xf1, ys), Set1(1.4247691104677813f));
+    }
+
+    static __m128 Perlin4(__m128i seed, __m128 x, __m128 y, __m128 z)
+    {
+        __m128i x0 = FastFloor4(x);
+        __m128i y0 = FastFloor4(y);
+        __m128i z0 = FastFloor4(z);
+
+        __m128 xd0 = _mm_sub_ps(x, _mm_cvtepi32_ps(x0));
+        __m128 yd0 = _mm_sub_ps(y, _mm_cvtepi32_ps(y0));
+        __m128 zd0 = _mm_sub_ps(z, _mm_cvtepi32_ps(z0));
+        __m128 xd1 = _mm_sub_ps(xd0, Set1(1));
+        __m128 yd1 = _mm_sub_ps(yd0, Set1(1));
+        __m128 zd1 = _mm_sub_ps(zd0, Set1(1));
+
+        __m128 xs = InterpQuintic4(xd0);
+        __m128 ys = InterpQuintic4(yd0);
+        __m128 zs = InterpQuintic4(zd0);
+
+        x0 = Prime4(x0, PrimeX);
+        y0 = Prime4(y0, PrimeY);
+        z0 = Prime4(z0, PrimeZ);
+        __m128i x1 = _mm_add_epi32(x0, _mm_set1_epi32(PrimeX));
+        __m128i y1 = _mm_add_epi32(y0, _mm_set1_epi32(PrimeY));
+        __m128i z1 = _mm_add_epi32(z0, _mm_set1_epi32(PrimeZ));
+
+        __m128 xf00 = Lerp4(GradCoord4(Xor4(seed, x0, y0, z0), xd0, yd0, zd0), GradCoord4(Xor4(seed, x1, y0, z0), xd1, yd0, zd0), xs);
+        __m128 xf10 = Lerp4(GradCoord4(Xor4(seed, x0, y1, z0), xd0, yd1, zd0), GradCoord4(Xor4(seed, x1, y1, z0), xd1, yd1, zd0), xs);
+        __m128 xf01 = Lerp4(GradCoord4(Xor4(seed, x0, y0, z1), xd0, yd0, zd1), GradCoord4(Xor4(seed, x1, y0, z1), xd1, yd0, zd1), xs);
+        __m128 xf11 = Lerp4(GradCoord4(Xor4(seed, x0, y1, z1), xd0, yd1, zd1), GradCoord4(Xor4(seed, x1, y1, z1), xd1, yd1, zd1), xs);
+
+        __m128 yf0 = Lerp4(xf00, xf10, ys);
+        __m128 yf1 = Lerp4(xf01, xf11, ys);
+
+        return _mm_mul_ps(Lerp4(yf0, yf1, zs), Set1(0.964921414852142333984375f));
+    }
+
+    struct CubicAxis4
+    {
+        __m128i primed[4];
+        CubicFactors factors;
+
+        inline CubicAxis4(__m128 position, __m128i cell, int prime)
+            : factors(_mm_sub_ps(position, _mm_cvtepi32_ps(cell)))
+        {
+            const __m128i step = _mm_set1_epi32(prime);
+            primed[1] = Prime4(cell, prime);
+            primed[0] = _mm_sub_epi32(primed[1], step);
+            primed[2] = _mm_add_epi32(primed[1], step);
+            primed[3] = _mm_add_epi32(primed[2], step);
+        }
+    };
+
+    static inline __m128 ValueCubicRow4(__m128i seeded, const CubicAxis4& xAxis)
+    {
+        return CubicLerp4(
+            ValCoord4(_mm_xor_si128(seeded, xAxis.primed[0])),
+            ValCoord4(_mm_xor_si128(seeded, xAxis.primed[1])),
+            ValCoord4(_mm_xor_si128(seeded, xAxis.primed[2])),
+            ValCoord4(_mm_xor_si128(seeded, xAxis.primed[3])),
+            xAxis.factors);
+    }
+
+    static inline __m128 ValueCubicPlane4(__m128i seeded, const CubicAxis4& xAxis, const CubicAxis4& yAxis)
+    {
+        return CubicLerp4(
+            ValueCubicRow4(_mm_xor_si128(seeded, yAxis.primed[0]), xAxis),
+            ValueCubicRow4(_mm_xor_si128(seeded, yAxis.primed[1]), xAxis),
+            ValueCubicRow4(_mm_xor_si128(seeded, yAxis.primed[2]), xAxis),
+            ValueCubicRow4(_mm_xor_si128(seeded, yAxis.primed[3]), xAxis),
+            yAxis.factors);
+    }
+
+    static __m128 ValueCubic4(__m128i seed, __m128 x, __m128 y)
+    {
+        const CubicAxis4 xAxis(x, FastFloor4(x), PrimeX);
+        const CubicAxis4 yAxis(y, FastFloor4(y), PrimeY);
+
+        return _mm_mul_ps(ValueCubicPlane4(seed, xAxis, yAxis), Set1(1 / (1.5f * 1.5f)));
+    }
+
+    static __m128 ValueCubic4(__m128i seed, __m128 x, __m128 y, __m128 z)
+    {
+        const CubicAxis4 xAxis(x, FastFloor4(x), PrimeX);
+        const CubicAxis4 yAxis(y, FastFloor4(y), PrimeY);
+        const CubicAxis4 zAxis(z, FastFloor4(z), PrimeZ);
+
+        __m128 planes[4];
+        for (int i = 0; i < 4; i++)
+            planes[i] = ValueCubicPlane4(_mm_xor_si128(seed, zAxis.primed[i]), xAxis, yAxis);
+
+        return _mm_mul_ps(CubicLerp4(planes[0], planes[1], planes[2], planes[3], zAxis.factors), Set1(1 / (1.5f * 1.5f * 1.5f)));
+    }
+
+    static __m128 Value4(__m128i seed, __m128 x, __m128 y)
+    {
+        __m128i x0 = FastFloor4(x);
+        __m128i y0 = FastFloor4(y);
+
+        __m128 xs = InterpHermite4(_mm_sub_ps(x, _mm_cvtepi32_ps(x0)));
+        __m128 ys = InterpHermite4(_mm_sub_ps(y, _mm_cvtepi32_ps(y0)));
+
+        x0 = Prime4(x0, PrimeX);
+        y0 = Prime4(y0, PrimeY);
+        __m128i x1 = _mm_add_epi32(x0, _mm_set1_epi32(PrimeX));
+        __m128i y1 = _mm_add_epi32(y0, _mm_set1_epi32(PrimeY));
+
+        __m128 xf0 = Lerp4(ValCoord4(Xor4(seed, x0, y0)), ValCoord4(Xor4(seed, x1, y0)), xs);
+        __m128 xf1 = Lerp4(ValCoord4(Xor4(seed, x0, y1)), ValCoord4(Xor4(seed, x1, y1)), xs);
+
+        return Lerp4(xf0, xf1, ys);
+    }
+
+    static __m128 Value4(__m128i seed, __m128 x, __m128 y, __m128 z)
+    {
+        __m128i x0 = FastFloor4(x);
+        __m128i y0 = FastFloor4(y);
+        __m128i z0 = FastFloor4(z);
+
+        __m128 xs = InterpHermite4(_mm_sub_ps(x, _mm_cvtepi32_ps(x0)));
+        __m128 ys = InterpHermite4(_mm_sub_ps(y, _mm_cvtepi32_ps(y0)));
+        __m128 zs = InterpHermite4(_mm_sub_ps(z, _mm_cvtepi32_ps(z0)));
+
+        x0 = Prime4(x0, PrimeX);
+        y0 = Prime4(y0, PrimeY);
+        z0 = Prime4(z0, PrimeZ);
+        __m128i x1 = _mm_add_epi32(x0, _mm_set1_epi32(PrimeX));
+        __m128i y1 = _mm_add_epi32(y0, _mm_set1_epi32(PrimeY));
+        __m128i z1 = _mm_add_epi32(z0, _mm_set1_epi32(PrimeZ));
+
+        __m128 xf00 = Lerp4(ValCoord4(Xor4(seed, x0, y0, z0)), ValCoord4(Xor4(seed, x1, y0, z0)), xs);
+        __m128 xf10 = Lerp4(ValCoord4(Xor4(seed, x0, y1, z0)), ValCoord4(Xor4(seed, x1, y1, z0)), xs);
+        __m128 xf01 = Lerp4(ValCoord4(Xor4(seed, x0, y0, z1)), ValCoord4(Xor4(seed, x1, y0, z1)), xs);
+        __m128 xf11 = Lerp4(ValCoord4(Xor4(seed, x0, y1, z1)), ValCoord4(Xor4(seed, x1, y1, z1)), xs);
+
+        __m128 yf0 = Lerp4(xf00, xf10, ys);
+        __m128 yf1 = Lerp4(xf01, xf11, ys);
+
+        return Lerp4(yf0, yf1, zs);
+    }
+
+    template <typename... Coordinates>
+    __m128 Cellular4Any(__m128i seed, Coordinates... position) const
+    {
+        switch (mCellularDistanceFunction)
+        {
+        default:
+        case CellularDistanceFunction_Euclidean:
+        case CellularDistanceFunction_EuclideanSq:
+            return Cellular4<CellularDistanceFunction_EuclideanSq>(seed, position...);
+        case CellularDistanceFunction_Manhattan:
+            return Cellular4<CellularDistanceFunction_Manhattan>(seed, position...);
+        case CellularDistanceFunction_Hybrid:
+            return Cellular4<CellularDistanceFunction_Hybrid>(seed, position...);
+        }
+    }
+
+    __m128 GenNoise4(__m128i seed, __m128 x, __m128 y) const
+    {
+        switch (mNoiseType)
+        {
+        case NoiseType_OpenSimplex2:
+            return Simplex4(seed, x, y);
+        case NoiseType_OpenSimplex2S:
+            return OpenSimplex2S_4(seed, x, y);
+        case NoiseType_Cellular:
+            return Cellular4Any(seed, x, y);
+        case NoiseType_Perlin:
+            return Perlin4(seed, x, y);
+        case NoiseType_ValueCubic:
+            return ValueCubic4(seed, x, y);
+        case NoiseType_Value:
+            return Value4(seed, x, y);
+        default:
+            return _mm_setzero_ps();
+        }
+    }
+
+    __m128 GenNoise4(__m128i seed, __m128 x, __m128 y, __m128 z) const
+    {
+        switch (mNoiseType)
+        {
+        case NoiseType_OpenSimplex2:
+            return OpenSimplex2_4(seed, x, y, z);
+        case NoiseType_OpenSimplex2S:
+            return OpenSimplex2S_4(seed, x, y, z);
+        case NoiseType_Cellular:
+            return Cellular4Any(seed, x, y, z);
+        case NoiseType_Perlin:
+            return Perlin4(seed, x, y, z);
+        case NoiseType_ValueCubic:
+            return ValueCubic4(seed, x, y, z);
+        case NoiseType_Value:
+            return Value4(seed, x, y, z);
+        default:
+            return _mm_setzero_ps();
+        }
+    }
+#endif // FNL_SSE4_1
+
+    // The noise of each octave, in order
+    template <typename FNfloat, int dimensions>
+    class Octaves
+    {
+        const FastNoiseLite& mNoise;
+        int mSeed;
+        FNfloat mPosition[dimensions];
+
+        float GenNoise(const FNfloat (&position)[2]) const { return mNoise.GenNoiseSingle(mSeed, position[0], position[1]); }
+        float GenNoise(const FNfloat (&position)[3]) const { return mNoise.GenNoiseSingle(mSeed, position[0], position[1], position[2]); }
+
+    public:
+        template <typename... Coordinates>
+        Octaves(const FastNoiseLite& noise, Coordinates... position)
+            : mNoise(noise)
+            , mSeed(noise.mSeed)
+            , mPosition{ position... }
+        {
+        }
+
+        float Next()
+        {
+            float value = GenNoise(mPosition);
+            mSeed++;
+            for (int i = 0; i < dimensions; i++)
+                mPosition[i] *= mNoise.mLacunarity;
+            return value;
+        }
+    };
+
+#ifdef FNL_SSE4_1
+    template <int dimensions>
+    class Octaves<float, dimensions>
+    {
+        const FastNoiseLite& mNoise;
+        int mSeed;
+        int mRemaining;
+        int mUsed = 4;
+        float mPosition[dimensions];
+        float mValues[4];
+
+        float GenNoise(const float (&position)[2]) const { return mNoise.GenNoiseSingle(mSeed, position[0], position[1]); }
+        float GenNoise(const float (&position)[3]) const { return mNoise.GenNoiseSingle(mSeed, position[0], position[1], position[2]); }
+        __m128 GenNoise(__m128i seeds, const __m128 (&position)[2]) const { return mNoise.GenNoise4(seeds, position[0], position[1]); }
+        __m128 GenNoise(__m128i seeds, const __m128 (&position)[3]) const { return mNoise.GenNoise4(seeds, position[0], position[1], position[2]); }
+
+    public:
+        template <typename... Coordinates>
+        Octaves(const FastNoiseLite& noise, Coordinates... position)
+            : mNoise(noise)
+            , mSeed(noise.mSeed)
+            , mRemaining(noise.mOctaves)
+            , mPosition{ position... }
+        {
+        }
+
+        float Next()
+        {
+            if (mUsed < 4)
+                return mValues[mUsed++];
+
+            const float lacunarity = mNoise.mLacunarity;
+
+            if (mRemaining < 3)
+            {
+                // Not enough of them for it to be worth it.
+                float value = GenNoise(mPosition);
+                mSeed++;
+                mRemaining--;
+                for (int d = 0; d < dimensions; d++)
+                    mPosition[d] *= lacunarity;
+                return value;
+            }
+
+            __m128 positions[dimensions];
+            for (int d = 0; d < dimensions; d++)
+            {
+                const float p0 = mPosition[d];
+                const float p1 = p0 * lacunarity;
+                const float p2 = p1 * lacunarity;
+                // Don't go past the last one, as the position could get out of range.
+                const float p3 = mRemaining > 3 ? p2 * lacunarity : p2;
+                positions[d] = _mm_setr_ps(p0, p1, p2, p3);
+                mPosition[d] = p3 * lacunarity;
+            }
+
+            const __m128 values = GenNoise(_mm_add_epi32(_mm_set1_epi32(mSeed), _mm_setr_epi32(0, 1, 2, 3)), positions);
+            _mm_storeu_ps(mValues, values);
+            mSeed += 4;
+            mRemaining -= 4;
+            mUsed = 1;
+            return _mm_cvtss_f32(values);
+        }
+    };
+#endif
+
+
     // Noise Coordinate Transforms (frequency, and possible skew or rotation)
 
     template <typename FNfloat>
@@ -846,18 +1783,17 @@ private:
     template <typename FNfloat>
     float GenFractalFBm(FNfloat x, FNfloat y) const
     {
-        int seed = mSeed;
+        Octaves<FNfloat, 2> octaves(*this, x, y);
         float sum = 0;
         float amp = mFractalBounding;
 
         for (int i = 0; i < mOctaves; i++)
         {
-            float noise = GenNoiseSingle(seed++, x, y);
+            float noise = octaves.Next();
             sum += noise * amp;
-            amp *= Lerp(1.0f, FastMin(noise + 1, 2) * 0.5f, mWeightedStrength);
+            if (mWeightedStrength != 0)
+                amp *= Lerp(1.0f, FastMin(noise + 1, 2) * 0.5f, mWeightedStrength);
 
-            x *= mLacunarity;
-            y *= mLacunarity;
             amp *= mGain;
         }
 
@@ -867,19 +1803,17 @@ private:
     template <typename FNfloat>
     float GenFractalFBm(FNfloat x, FNfloat y, FNfloat z) const
     {
-        int seed = mSeed;
+        Octaves<FNfloat, 3> octaves(*this, x, y, z);
         float sum = 0;
         float amp = mFractalBounding;
 
         for (int i = 0; i < mOctaves; i++)
         {
-            float noise = GenNoiseSingle(seed++, x, y, z);
+            float noise = octaves.Next();
             sum += noise * amp;
-            amp *= Lerp(1.0f, (noise + 1) * 0.5f, mWeightedStrength);
+            if (mWeightedStrength != 0)
+                amp *= Lerp(1.0f, (noise + 1) * 0.5f, mWeightedStrength);
 
-            x *= mLacunarity;
-            y *= mLacunarity;
-            z *= mLacunarity;
             amp *= mGain;
         }
 
@@ -892,18 +1826,17 @@ private:
     template <typename FNfloat>
     float GenFractalRidged(FNfloat x, FNfloat y) const
     {
-        int seed = mSeed;
+        Octaves<FNfloat, 2> octaves(*this, x, y);
         float sum = 0;
         float amp = mFractalBounding;
 
         for (int i = 0; i < mOctaves; i++)
         {
-            float noise = FastAbs(GenNoiseSingle(seed++, x, y));
+            float noise = FastAbs(octaves.Next());
             sum += (noise * -2 + 1) * amp;
-            amp *= Lerp(1.0f, 1 - noise, mWeightedStrength);
+            if (mWeightedStrength != 0)
+                amp *= Lerp(1.0f, 1 - noise, mWeightedStrength);
 
-            x *= mLacunarity;
-            y *= mLacunarity;
             amp *= mGain;
         }
 
@@ -913,19 +1846,17 @@ private:
     template <typename FNfloat>
     float GenFractalRidged(FNfloat x, FNfloat y, FNfloat z) const
     {
-        int seed = mSeed;
+        Octaves<FNfloat, 3> octaves(*this, x, y, z);
         float sum = 0;
         float amp = mFractalBounding;
 
         for (int i = 0; i < mOctaves; i++)
         {
-            float noise = FastAbs(GenNoiseSingle(seed++, x, y, z));
+            float noise = FastAbs(octaves.Next());
             sum += (noise * -2 + 1) * amp;
-            amp *= Lerp(1.0f, 1 - noise, mWeightedStrength);
+            if (mWeightedStrength != 0)
+                amp *= Lerp(1.0f, 1 - noise, mWeightedStrength);
 
-            x *= mLacunarity;
-            y *= mLacunarity;
-            z *= mLacunarity;
             amp *= mGain;
         }
 
@@ -938,18 +1869,17 @@ private:
     template <typename FNfloat>
     float GenFractalPingPong(FNfloat x, FNfloat y) const
     {
-        int seed = mSeed;
+        Octaves<FNfloat, 2> octaves(*this, x, y);
         float sum = 0;
         float amp = mFractalBounding;
 
         for (int i = 0; i < mOctaves; i++)
         {
-            float noise = PingPong((GenNoiseSingle(seed++, x, y) + 1) * mPingPongStrength);
+            float noise = PingPong((octaves.Next() + 1) * mPingPongStrength);
             sum += (noise - 0.5f) * 2 * amp;
-            amp *= Lerp(1.0f, noise, mWeightedStrength);
+            if (mWeightedStrength != 0)
+                amp *= Lerp(1.0f, noise, mWeightedStrength);
 
-            x *= mLacunarity;
-            y *= mLacunarity;
             amp *= mGain;
         }
 
@@ -959,19 +1889,17 @@ private:
     template <typename FNfloat>
     float GenFractalPingPong(FNfloat x, FNfloat y, FNfloat z) const
     {
-        int seed = mSeed;
+        Octaves<FNfloat, 3> octaves(*this, x, y, z);
         float sum = 0;
         float amp = mFractalBounding;
 
         for (int i = 0; i < mOctaves; i++)
         {
-            float noise = PingPong((GenNoiseSingle(seed++, x, y, z) + 1) * mPingPongStrength);
+            float noise = PingPong((octaves.Next() + 1) * mPingPongStrength);
             sum += (noise - 0.5f) * 2 * amp;
-            amp *= Lerp(1.0f, noise, mWeightedStrength);
+            if (mWeightedStrength != 0)
+                amp *= Lerp(1.0f, noise, mWeightedStrength);
 
-            x *= mLacunarity;
-            y *= mLacunarity;
-            z *= mLacunarity;
             amp *= mGain;
         }
 

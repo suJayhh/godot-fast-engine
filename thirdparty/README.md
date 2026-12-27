@@ -661,6 +661,7 @@ Patches:
 - `0001-msvc-node-debug-rename.patch` ([GH-75769](https://github.com/godotengine/godot/pull/75769))
 - `0002-msvc-arm64-fpstrict.patch` ([GH-94655](https://github.com/godotengine/godot/pull/94655))
 - `0003-clang-cl-sse2-sse41-avx2.patch` ([GH-92316](https://github.com/godotengine/godot/pull/92316))
+- `0004-faster-color-indexing.patch` (unpacks several pixels at once when they have less than 8 bits)
 
 
 ## linuxbsd_headers
@@ -703,6 +704,8 @@ File extracted from upstream release tarball:
 Patches:
 
 - `0001-msvc-2019-psa-redeclaration.patch` ([GH-90535](https://github.com/godotengine/godot/pull/90535))
+- `0002-aesni-cpuid-volatile.patch` (stops GCC from running `cpuid` for every block of AES)
+- `0003-x86-sha-extensions.patch` (uses the SHA extensions of x86-64 processors for SHA-1 and SHA-256, if they have them)
 
 
 ## metal-cpp
@@ -727,6 +730,18 @@ Files extracted from upstream repository:
 
 - All files in `src/`
 - `LICENSE.md`
+
+
+## mimalloc
+
+- Upstream: https://github.com/microsoft/mimalloc
+- Version: 3.7.3 (b6d7aea7fb5715860553ed358d8beccab6de7902, 2026)
+- License: MIT
+
+Files extracted from upstream source:
+
+- `include/` and `src/`, except `readme.md`, `*.wprp` and `etw.man` files
+- `LICENSE`
 
 
 ## mingw-std-threads
@@ -807,6 +822,7 @@ Collection of single-file libraries used in Godot components.
   * License: MIT
   * Patches:
     - `FastNoiseLite-0001-namespace-warnings.patch` ([GH-88526](https://github.com/godotengine/godot/pull/88526))
+    - `FastNoiseLite-0002-simd-octaves.patch` (calculates four octaves at once with SSE 4.1, the results are the same)
 - `ifaddrs-android.{cc,h}`
   * Upstream: https://chromium.googlesource.com/external/webrtc/stable/talk/+/master/base/ifaddrs-android.h
   * Version: git (5976650443d68ccfadf1dea24999ee459dd2819d, 2013)
@@ -817,6 +833,8 @@ Collection of single-file libraries used in Godot components.
   * Upstream: https://archive.blender.org/wiki/index.php/Dev:Shading/Tangent_Space_Normal_Maps/
   * Version: 1.0 (2011)
   * License: zlib
+  * Patches:
+    - `mikktspace-0001-faster.patch` (caches the vertices and does less repeated work, the results are the same)
 - `nvapi_minimal.h`
   * Upstream: http://download.nvidia.com/XFree86/nvapi-open-source-sdk
   * Version: R525
@@ -835,6 +853,8 @@ Collection of single-file libraries used in Godot components.
   * Upstream: http://www.pcg-random.org
   * Version: minimal C implementation, http://www.pcg-random.org/download.html
   * License: Apache 2.0
+  * Patches:
+    - `pcg-0001-inline.patch` (makes the generator inline, and skips the division when it's not needed)
 - `polypartition.{cpp,h}`
   * Upstream: https://github.com/ivanfratric/polypartition (`src/polypartition.{cpp,h}`)
   * Version: git (7bdffb428b2b19ad1c43aa44c714dcc104177e84, 2021)
@@ -1148,6 +1168,7 @@ Patches:
 - `0004-fix-msvc-arm-build.patch` ([GH-34331](https://github.com/godotengine/godot/pull/34331))
 - `0005-fix-scale-calculation.patch` ([GH-38506](https://github.com/godotengine/godot/pull/38506))
 - `0006-gcc13-include-fix.patch` ([GH-77949](https://github.com/godotengine/godot/pull/77949))
+- `0007-faster-hull-and-voxelization.patch` (radix sort, bump allocated pools, and fewer voxel tests, the results are the same)
 
 
 ## volk

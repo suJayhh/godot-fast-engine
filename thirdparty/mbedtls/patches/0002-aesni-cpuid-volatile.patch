@@ -1,0 +1,15 @@
+diff --git a/thirdparty/mbedtls/library/aesni.c b/thirdparty/mbedtls/library/aesni.c
+index 2857068..e7d3d6f 100644
+--- a/thirdparty/mbedtls/library/aesni.c
++++ b/thirdparty/mbedtls/library/aesni.c
+@@ -72,7 +72,9 @@ int mbedtls_aesni_has_support(unsigned int what)
+ #endif
+         c = info[2];
+ #else /* AESNI using asm */
+-        asm ("movl  $1, %%eax   \n\t"
++        /* Without `volatile` the compiler can move this out of the `if`, and `cpuid` is
++         * a very slow instruction (even more so in virtual machines). */
++        asm volatile ("movl  $1, %%eax   \n\t"
+              "cpuid             \n\t"
+              : "=c" (c)
+              :

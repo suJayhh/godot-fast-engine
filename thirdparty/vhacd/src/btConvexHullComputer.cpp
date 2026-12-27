@@ -675,13 +675,14 @@ private:
             btAlignedFree(array);
         }
 
-        T* init()
+        T* begin()
         {
-            T* o = array;
-            for (int32_t i = 0; i < size; i++, o++) {
-                o->next = (i + 1 < size) ? o + 1 : NULL;
-            }
             return array;
+        }
+
+        T* end()
+        {
+            return array + size;
         }
     };
 
@@ -691,6 +692,9 @@ private:
         PoolArray<T>* arrays;
         PoolArray<T>* nextArray;
         T* freeObjects;
+        // What hasn't been used yet of the current array. It's better to not touch that until it's needed.
+        T* unusedObjects;
+        T* unusedObjectsEnd;
         int32_t arraySize;
 
     public:
@@ -698,6 +702,8 @@ private:
             : arrays(NULL)
             , nextArray(NULL)
             , freeObjects(NULL)
+            , unusedObjects(NULL)
+            , unusedObjectsEnd(NULL)
             , arraySize(256)
         {
         }
@@ -716,6 +722,8 @@ private:
         {
             nextArray = arrays;
             freeObjects = NULL;
+            unusedObjects = NULL;
+            unusedObjectsEnd = NULL;
         }
 
         void setArraySize(int32_t arraySize)
@@ -726,7 +734,11 @@ private:
         T* newObject()
         {
             T* o = freeObjects;
-            if (!o) {
+            if (o) {
+                freeObjects = o->next;
+                return new (o) T();
+            }
+            if (unusedObjects == unusedObjectsEnd) {
                 PoolArray<T>* p = nextArray;
                 if (p) {
                     nextArray = p->next;
@@ -736,10 +748,10 @@ private:
                     p->next = arrays;
                     arrays = p;
                 }
-                o = p->init();
+                unusedObjects = p->begin();
+                unusedObjectsEnd = p->end();
             }
-            freeObjects = o->next;
-            return new (o) T();
+            return new (unusedObjects++) T();
         };
 
         void freeObject(T* object)
@@ -1766,6 +1778,83 @@ static bool pointCmp(const btConvexHullInternal::Point32& p, const btConvexHullI
     return (p.y < q.y) || ((p.y == q.y) && ((p.x < q.x) || ((p.x == q.x) && (p.z < q.z))));
 }
 
+struct PointLess {
+    inline bool operator()(const btConvexHullInternal::Point32& p, const btConvexHullInternal::Point32& q) const
+    {
+        return pointCmp(p, q);
+    }
+};
+
+static void sortPoints(btAlignedObjectArray<btConvexHullInternal::Point32>& points)
+{
+    // The coordinates are scaled to be within +-5108, which means that they fit in 14 bits each.
+    const int32_t COORD_BITS = 14;
+    const int32_t COORD_OFFSET = 1 << (COORD_BITS - 1);
+    const int32_t INDEX_BITS = 64 - COORD_BITS * 3;
+    const int32_t RADIX_BITS = 11;
+    const int32_t RADIX_SIZE = 1 << RADIX_BITS;
+    const int32_t PASSES = 4;
+
+    const int32_t count = points.size();
+    if (count < 512 || count >= (1 << INDEX_BITS)) {
+        points.quickSort(PointLess());
+        return;
+    }
+
+    btAlignedObjectArray<uint64_t> keys;
+    btAlignedObjectArray<uint64_t> sortedKeys;
+    btAlignedObjectArray<int32_t> histograms;
+    keys.resize(count);
+    sortedKeys.resize(count);
+    histograms.resize(RADIX_SIZE * PASSES, 0);
+
+    for (int32_t i = 0; i < count; i++) {
+        const btConvexHullInternal::Point32& p = points[i];
+        const uint32_t x = (uint32_t)(p.x + COORD_OFFSET);
+        const uint32_t y = (uint32_t)(p.y + COORD_OFFSET);
+        const uint32_t z = (uint32_t)(p.z + COORD_OFFSET);
+        if ((x | y | z) >> COORD_BITS) {
+            points.quickSort(PointLess());
+            return;
+        }
+        const uint64_t coords = ((uint64_t)y << (COORD_BITS * 2)) | ((uint64_t)x << COORD_BITS) | z;
+        keys[i] = (coords << INDEX_BITS) | (uint64_t)i;
+        for (int32_t pass = 0; pass < PASSES; pass++) {
+            histograms[pass * RADIX_SIZE + (int32_t)((coords >> (pass * RADIX_BITS)) & (RADIX_SIZE - 1))]++;
+        }
+    }
+
+    uint64_t* from = &keys[0];
+    uint64_t* to = &sortedKeys[0];
+    for (int32_t pass = 0; pass < PASSES; pass++) {
+        int32_t* offsets = &histograms[pass * RADIX_SIZE];
+        const int32_t shift = INDEX_BITS + pass * RADIX_BITS;
+        int32_t offset = 0;
+        for (int32_t i = 0; i < RADIX_SIZE; i++) {
+            const int32_t size = offsets[i];
+            offsets[i] = offset;
+            offset += size;
+        }
+        for (int32_t i = 0; i < count; i++) {
+            const uint64_t key = from[i];
+            to[offsets[(key >> shift) & (RADIX_SIZE - 1)]++] = key;
+        }
+        uint64_t* t = from;
+        from = to;
+        to = t;
+    }
+
+    const uint64_t coordMask = (1 << COORD_BITS) - 1;
+    for (int32_t i = 0; i < count; i++) {
+        const uint64_t coords = from[i] >> INDEX_BITS;
+        btConvexHullInternal::Point32& p = points[i];
+        p.x = (int32_t)((coords >> COORD_BITS) & coordMask) - COORD_OFFSET;
+        p.y = (int32_t)(coords >> (COORD_BITS * 2)) - COORD_OFFSET;
+        p.z = (int32_t)(coords & coordMask) - COORD_OFFSET;
+        p.index = (int32_t)(from[i] & (((uint64_t)1 << INDEX_BITS) - 1));
+    }
+}
+
 void btConvexHullInternal::compute(const void* coords, bool doubleCoords, int32_t stride, int32_t count)
 {
     btVector3 min(btScalar(1e30), btScalar(1e30), btScalar(1e30)), max(btScalar(-1e30), btScalar(-1e30), btScalar(-1e30));
@@ -1842,7 +1931,7 @@ void btConvexHullInternal::compute(const void* coords, bool doubleCoords, int32_
             points[i].index = i;
         }
     }
-    points.quickSort(pointCmp);
+    sortPoints(points);
 
     vertexPool.reset();
     vertexPool.setArraySize(count);

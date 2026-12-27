@@ -1,0 +1,302 @@
+diff --git a/thirdparty/vhacd/inc/vhacdVolume.h b/thirdparty/vhacd/inc/vhacdVolume.h
+index c445f20..88068ac 100644
+--- a/thirdparty/vhacd/inc/vhacdVolume.h
++++ b/thirdparty/vhacd/inc/vhacdVolume.h
+@@ -18,6 +18,7 @@
+ #include "vhacdMesh.h"
+ #include "vhacdVector.h"
+ #include <assert.h>
++#include <math.h>
+ 
+ #ifdef _MSC_VER
+ #pragma warning(push)
+@@ -261,6 +262,50 @@ private:
+     size_t m_numVoxelsOutsideSurface;
+     unsigned char* m_data;
+ };
++//! One axis of a triangle, relative to the center of a voxel.
++struct VoxelTriangleAxis {
++    double v0, v1, v2;
++    double e0, e1, e2;
++    double absE0, absE1, absE2;
++    inline VoxelTriangleAxis(const double p0, const double p1, const double p2, const double center)
++        : v0(p0 - center)
++        , v1(p1 - center)
++        , v2(p2 - center)
++        , e0(v1 - v0)
++        , e1(v2 - v1)
++        , e2(v0 - v2)
++        , absE0(fabs(e0))
++        , absE1(fabs(e1))
++        , absE2(fabs(e2))
++    {
++    }
++};
++inline bool IsVoxelSeparated(const double a, const double b, const double radius)
++{
++    return (a < b ? a : b) > radius || (a < b ? b : a) < -radius;
++}
++//! Removes the voxels at both ends of the range that the triangle doesn't overlap in this axis.
++inline void TrimVoxelRange(const double p0, const double p1, const double p2, size_t& first, size_t& last)
++{
++    double min = p0;
++    double max = p0;
++    if (p1 < min)
++        min = p1;
++    if (p1 > max)
++        max = p1;
++    if (p2 < min)
++        min = p2;
++    if (p2 > max)
++        max = p2;
++    while (first < last && max - (double)first < -0.5)
++        ++first;
++    while (first < last && min - (double)first > 0.5)
++        ++first;
++    while (first < last && min - (double)(last - 1) > 0.5)
++        --last;
++    while (first < last && max - (double)(last - 1) < -0.5)
++        --last;
++}
+ int32_t TriBoxOverlap(const Vec3<double>& boxcenter, const Vec3<double>& boxhalfsize, const Vec3<double>& triver0,
+     const Vec3<double>& triver1, const Vec3<double>& triver2);
+ template <class T>
+@@ -347,9 +392,7 @@ void Volume::Voxelize(const T* const points, const uint32_t stridePoints, const
+     size_t i, j, k;
+     size_t i0, j0, k0;
+     size_t i1, j1, k1;
+-    Vec3<double> boxcenter;
+     Vec3<double> pt;
+-    const Vec3<double> boxhalfsize(0.5, 0.5, 0.5);
+     for (size_t t = 0, ti = 0; t < nTriangles; ++t, ti += strideTriangles) {
+         Vec3<int32_t> tri(triangles[ti + 0],
+             triangles[ti + 1],
+@@ -396,18 +439,48 @@ void Volume::Voxelize(const T* const points, const uint32_t stridePoints, const
+             ++j1;
+         if (k1 < m_dim[2])
+             ++k1;
++        // This does the same tests as `TriBoxOverlap()`, but each of them as few times as possible.
++        TrimVoxelRange(p[0][0], p[1][0], p[2][0], i0, i1);
++        TrimVoxelRange(p[0][1], p[1][1], p[2][1], j0, j1);
++        TrimVoxelRange(p[0][2], p[1][2], p[2][2], k0, k1);
+         for (size_t i = i0; i < i1; ++i) {
+-            boxcenter[0] = (double)i;
++            const VoxelTriangleAxis x(p[0][0], p[1][0], p[2][0], (double)i);
+             for (size_t j = j0; j < j1; ++j) {
+-                boxcenter[1] = (double)j;
++                const VoxelTriangleAxis y(p[0][1], p[1][1], p[2][1], (double)j);
++                if (IsVoxelSeparated(y.e0 * x.v1 - x.e0 * y.v1, y.e0 * x.v2 - x.e0 * y.v2, y.absE0 * 0.5 + x.absE0 * 0.5)
++                    || IsVoxelSeparated(y.e1 * x.v0 - x.e1 * y.v0, y.e1 * x.v1 - x.e1 * y.v1, y.absE1 * 0.5 + x.absE1 * 0.5)
++                    || IsVoxelSeparated(y.e2 * x.v1 - x.e2 * y.v1, y.e2 * x.v2 - x.e2 * y.v2, y.absE2 * 0.5 + x.absE2 * 0.5)) {
++                    continue;
++                }
++                const double normalZ = x.e0 * y.e1 - y.e0 * x.e1;
+                 for (size_t k = k0; k < k1; ++k) {
+-                    boxcenter[2] = (double)k;
+-                    int32_t res = TriBoxOverlap(boxcenter, boxhalfsize, p[0], p[1], p[2]);
+                     unsigned char& value = GetVoxel(i, j, k);
+-                    if (res == 1 && value == PRIMITIVE_UNDEFINED) {
+-                        value = PRIMITIVE_ON_SURFACE;
+-                        ++m_numVoxelsOnSurface;
++                    if (value != PRIMITIVE_UNDEFINED) {
++                        continue;
++                    }
++                    const VoxelTriangleAxis z(p[0][2], p[1][2], p[2][2], (double)k);
++                    const double normalX = y.e0 * z.e1 - z.e0 * y.e1;
++                    const double normalY = z.e0 * x.e1 - x.e0 * z.e1;
++                    const double minX = (normalX > 0.0 ? -0.5 : 0.5) - x.v0;
++                    const double minY = (normalY > 0.0 ? -0.5 : 0.5) - y.v0;
++                    const double minZ = (normalZ > 0.0 ? -0.5 : 0.5) - z.v0;
++                    const double maxX = (normalX > 0.0 ? 0.5 : -0.5) - x.v0;
++                    const double maxY = (normalY > 0.0 ? 0.5 : -0.5) - y.v0;
++                    const double maxZ = (normalZ > 0.0 ? 0.5 : -0.5) - z.v0;
++                    if (normalX * minX + normalY * minY + normalZ * minZ > 0.0
++                        || !(normalX * maxX + normalY * maxY + normalZ * maxZ >= 0.0)) {
++                        continue;
++                    }
++                    if (IsVoxelSeparated(z.e0 * y.v0 - y.e0 * z.v0, z.e0 * y.v2 - y.e0 * z.v2, z.absE0 * 0.5 + y.absE0 * 0.5)
++                        || IsVoxelSeparated(-z.e0 * x.v0 + x.e0 * z.v0, -z.e0 * x.v2 + x.e0 * z.v2, z.absE0 * 0.5 + x.absE0 * 0.5)
++                        || IsVoxelSeparated(z.e1 * y.v0 - y.e1 * z.v0, z.e1 * y.v2 - y.e1 * z.v2, z.absE1 * 0.5 + y.absE1 * 0.5)
++                        || IsVoxelSeparated(-z.e1 * x.v0 + x.e1 * z.v0, -z.e1 * x.v2 + x.e1 * z.v2, z.absE1 * 0.5 + x.absE1 * 0.5)
++                        || IsVoxelSeparated(z.e2 * y.v0 - y.e2 * z.v0, z.e2 * y.v1 - y.e2 * z.v1, z.absE2 * 0.5 + y.absE2 * 0.5)
++                        || IsVoxelSeparated(-z.e2 * x.v0 + x.e2 * z.v0, -z.e2 * x.v1 + x.e2 * z.v1, z.absE2 * 0.5 + x.absE2 * 0.5)) {
++                        continue;
+                     }
++                    value = PRIMITIVE_ON_SURFACE;
++                    ++m_numVoxelsOnSurface;
+                 }
+             }
+         }
+diff --git a/thirdparty/vhacd/src/btConvexHullComputer.cpp b/thirdparty/vhacd/src/btConvexHullComputer.cpp
+index 4f224c8..f1e45f5 100644
+--- a/thirdparty/vhacd/src/btConvexHullComputer.cpp
++++ b/thirdparty/vhacd/src/btConvexHullComputer.cpp
+@@ -675,14 +675,15 @@ private:
+             btAlignedFree(array);
+         }
+ 
+-        T* init()
++        T* begin()
+         {
+-            T* o = array;
+-            for (int32_t i = 0; i < size; i++, o++) {
+-                o->next = (i + 1 < size) ? o + 1 : NULL;
+-            }
+             return array;
+         }
++
++        T* end()
++        {
++            return array + size;
++        }
+     };
+ 
+     template <typename T>
+@@ -691,6 +692,9 @@ private:
+         PoolArray<T>* arrays;
+         PoolArray<T>* nextArray;
+         T* freeObjects;
++        // What hasn't been used yet of the current array. It's better to not touch that until it's needed.
++        T* unusedObjects;
++        T* unusedObjectsEnd;
+         int32_t arraySize;
+ 
+     public:
+@@ -698,6 +702,8 @@ private:
+             : arrays(NULL)
+             , nextArray(NULL)
+             , freeObjects(NULL)
++            , unusedObjects(NULL)
++            , unusedObjectsEnd(NULL)
+             , arraySize(256)
+         {
+         }
+@@ -716,6 +722,8 @@ private:
+         {
+             nextArray = arrays;
+             freeObjects = NULL;
++            unusedObjects = NULL;
++            unusedObjectsEnd = NULL;
+         }
+ 
+         void setArraySize(int32_t arraySize)
+@@ -726,7 +734,11 @@ private:
+         T* newObject()
+         {
+             T* o = freeObjects;
+-            if (!o) {
++            if (o) {
++                freeObjects = o->next;
++                return new (o) T();
++            }
++            if (unusedObjects == unusedObjectsEnd) {
+                 PoolArray<T>* p = nextArray;
+                 if (p) {
+                     nextArray = p->next;
+@@ -736,10 +748,10 @@ private:
+                     p->next = arrays;
+                     arrays = p;
+                 }
+-                o = p->init();
++                unusedObjects = p->begin();
++                unusedObjectsEnd = p->end();
+             }
+-            freeObjects = o->next;
+-            return new (o) T();
++            return new (unusedObjects++) T();
+         };
+ 
+         void freeObject(T* object)
+@@ -1766,6 +1778,83 @@ static bool pointCmp(const btConvexHullInternal::Point32& p, const btConvexHullI
+     return (p.y < q.y) || ((p.y == q.y) && ((p.x < q.x) || ((p.x == q.x) && (p.z < q.z))));
+ }
+ 
++struct PointLess {
++    inline bool operator()(const btConvexHullInternal::Point32& p, const btConvexHullInternal::Point32& q) const
++    {
++        return pointCmp(p, q);
++    }
++};
++
++static void sortPoints(btAlignedObjectArray<btConvexHullInternal::Point32>& points)
++{
++    // The coordinates are scaled to be within +-5108, which means that they fit in 14 bits each.
++    const int32_t COORD_BITS = 14;
++    const int32_t COORD_OFFSET = 1 << (COORD_BITS - 1);
++    const int32_t INDEX_BITS = 64 - COORD_BITS * 3;
++    const int32_t RADIX_BITS = 11;
++    const int32_t RADIX_SIZE = 1 << RADIX_BITS;
++    const int32_t PASSES = 4;
++
++    const int32_t count = points.size();
++    if (count < 512 || count >= (1 << INDEX_BITS)) {
++        points.quickSort(PointLess());
++        return;
++    }
++
++    btAlignedObjectArray<uint64_t> keys;
++    btAlignedObjectArray<uint64_t> sortedKeys;
++    btAlignedObjectArray<int32_t> histograms;
++    keys.resize(count);
++    sortedKeys.resize(count);
++    histograms.resize(RADIX_SIZE * PASSES, 0);
++
++    for (int32_t i = 0; i < count; i++) {
++        const btConvexHullInternal::Point32& p = points[i];
++        const uint32_t x = (uint32_t)(p.x + COORD_OFFSET);
++        const uint32_t y = (uint32_t)(p.y + COORD_OFFSET);
++        const uint32_t z = (uint32_t)(p.z + COORD_OFFSET);
++        if ((x | y | z) >> COORD_BITS) {
++            points.quickSort(PointLess());
++            return;
++        }
++        const uint64_t coords = ((uint64_t)y << (COORD_BITS * 2)) | ((uint64_t)x << COORD_BITS) | z;
++        keys[i] = (coords << INDEX_BITS) | (uint64_t)i;
++        for (int32_t pass = 0; pass < PASSES; pass++) {
++            histograms[pass * RADIX_SIZE + (int32_t)((coords >> (pass * RADIX_BITS)) & (RADIX_SIZE - 1))]++;
++        }
++    }
++
++    uint64_t* from = &keys[0];
++    uint64_t* to = &sortedKeys[0];
++    for (int32_t pass = 0; pass < PASSES; pass++) {
++        int32_t* offsets = &histograms[pass * RADIX_SIZE];
++        const int32_t shift = INDEX_BITS + pass * RADIX_BITS;
++        int32_t offset = 0;
++        for (int32_t i = 0; i < RADIX_SIZE; i++) {
++            const int32_t size = offsets[i];
++            offsets[i] = offset;
++            offset += size;
++        }
++        for (int32_t i = 0; i < count; i++) {
++            const uint64_t key = from[i];
++            to[offsets[(key >> shift) & (RADIX_SIZE - 1)]++] = key;
++        }
++        uint64_t* t = from;
++        from = to;
++        to = t;
++    }
++
++    const uint64_t coordMask = (1 << COORD_BITS) - 1;
++    for (int32_t i = 0; i < count; i++) {
++        const uint64_t coords = from[i] >> INDEX_BITS;
++        btConvexHullInternal::Point32& p = points[i];
++        p.x = (int32_t)((coords >> COORD_BITS) & coordMask) - COORD_OFFSET;
++        p.y = (int32_t)(coords >> (COORD_BITS * 2)) - COORD_OFFSET;
++        p.z = (int32_t)(coords & coordMask) - COORD_OFFSET;
++        p.index = (int32_t)(from[i] & (((uint64_t)1 << INDEX_BITS) - 1));
++    }
++}
++
+ void btConvexHullInternal::compute(const void* coords, bool doubleCoords, int32_t stride, int32_t count)
+ {
+     btVector3 min(btScalar(1e30), btScalar(1e30), btScalar(1e30)), max(btScalar(-1e30), btScalar(-1e30), btScalar(-1e30));
+@@ -1842,7 +1931,7 @@ void btConvexHullInternal::compute(const void* coords, bool doubleCoords, int32_
+             points[i].index = i;
+         }
+     }
+-    points.quickSort(pointCmp);
++    sortPoints(points);
+ 
+     vertexPool.reset();
+     vertexPool.setArraySize(count);

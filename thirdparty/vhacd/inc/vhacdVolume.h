@@ -18,6 +18,7 @@
 #include "vhacdMesh.h"
 #include "vhacdVector.h"
 #include <assert.h>
+#include <math.h>
 
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -261,6 +262,50 @@ private:
     size_t m_numVoxelsOutsideSurface;
     unsigned char* m_data;
 };
+//! One axis of a triangle, relative to the center of a voxel.
+struct VoxelTriangleAxis {
+    double v0, v1, v2;
+    double e0, e1, e2;
+    double absE0, absE1, absE2;
+    inline VoxelTriangleAxis(const double p0, const double p1, const double p2, const double center)
+        : v0(p0 - center)
+        , v1(p1 - center)
+        , v2(p2 - center)
+        , e0(v1 - v0)
+        , e1(v2 - v1)
+        , e2(v0 - v2)
+        , absE0(fabs(e0))
+        , absE1(fabs(e1))
+        , absE2(fabs(e2))
+    {
+    }
+};
+inline bool IsVoxelSeparated(const double a, const double b, const double radius)
+{
+    return (a < b ? a : b) > radius || (a < b ? b : a) < -radius;
+}
+//! Removes the voxels at both ends of the range that the triangle doesn't overlap in this axis.
+inline void TrimVoxelRange(const double p0, const double p1, const double p2, size_t& first, size_t& last)
+{
+    double min = p0;
+    double max = p0;
+    if (p1 < min)
+        min = p1;
+    if (p1 > max)
+        max = p1;
+    if (p2 < min)
+        min = p2;
+    if (p2 > max)
+        max = p2;
+    while (first < last && max - (double)first < -0.5)
+        ++first;
+    while (first < last && min - (double)first > 0.5)
+        ++first;
+    while (first < last && min - (double)(last - 1) > 0.5)
+        --last;
+    while (first < last && max - (double)(last - 1) < -0.5)
+        --last;
+}
 int32_t TriBoxOverlap(const Vec3<double>& boxcenter, const Vec3<double>& boxhalfsize, const Vec3<double>& triver0,
     const Vec3<double>& triver1, const Vec3<double>& triver2);
 template <class T>
@@ -347,9 +392,7 @@ void Volume::Voxelize(const T* const points, const uint32_t stridePoints, const 
     size_t i, j, k;
     size_t i0, j0, k0;
     size_t i1, j1, k1;
-    Vec3<double> boxcenter;
     Vec3<double> pt;
-    const Vec3<double> boxhalfsize(0.5, 0.5, 0.5);
     for (size_t t = 0, ti = 0; t < nTriangles; ++t, ti += strideTriangles) {
         Vec3<int32_t> tri(triangles[ti + 0],
             triangles[ti + 1],
@@ -396,18 +439,48 @@ void Volume::Voxelize(const T* const points, const uint32_t stridePoints, const 
             ++j1;
         if (k1 < m_dim[2])
             ++k1;
+        // This does the same tests as `TriBoxOverlap()`, but each of them as few times as possible.
+        TrimVoxelRange(p[0][0], p[1][0], p[2][0], i0, i1);
+        TrimVoxelRange(p[0][1], p[1][1], p[2][1], j0, j1);
+        TrimVoxelRange(p[0][2], p[1][2], p[2][2], k0, k1);
         for (size_t i = i0; i < i1; ++i) {
-            boxcenter[0] = (double)i;
+            const VoxelTriangleAxis x(p[0][0], p[1][0], p[2][0], (double)i);
             for (size_t j = j0; j < j1; ++j) {
-                boxcenter[1] = (double)j;
+                const VoxelTriangleAxis y(p[0][1], p[1][1], p[2][1], (double)j);
+                if (IsVoxelSeparated(y.e0 * x.v1 - x.e0 * y.v1, y.e0 * x.v2 - x.e0 * y.v2, y.absE0 * 0.5 + x.absE0 * 0.5)
+                    || IsVoxelSeparated(y.e1 * x.v0 - x.e1 * y.v0, y.e1 * x.v1 - x.e1 * y.v1, y.absE1 * 0.5 + x.absE1 * 0.5)
+                    || IsVoxelSeparated(y.e2 * x.v1 - x.e2 * y.v1, y.e2 * x.v2 - x.e2 * y.v2, y.absE2 * 0.5 + x.absE2 * 0.5)) {
+                    continue;
+                }
+                const double normalZ = x.e0 * y.e1 - y.e0 * x.e1;
                 for (size_t k = k0; k < k1; ++k) {
-                    boxcenter[2] = (double)k;
-                    int32_t res = TriBoxOverlap(boxcenter, boxhalfsize, p[0], p[1], p[2]);
                     unsigned char& value = GetVoxel(i, j, k);
-                    if (res == 1 && value == PRIMITIVE_UNDEFINED) {
-                        value = PRIMITIVE_ON_SURFACE;
-                        ++m_numVoxelsOnSurface;
+                    if (value != PRIMITIVE_UNDEFINED) {
+                        continue;
                     }
+                    const VoxelTriangleAxis z(p[0][2], p[1][2], p[2][2], (double)k);
+                    const double normalX = y.e0 * z.e1 - z.e0 * y.e1;
+                    const double normalY = z.e0 * x.e1 - x.e0 * z.e1;
+                    const double minX = (normalX > 0.0 ? -0.5 : 0.5) - x.v0;
+                    const double minY = (normalY > 0.0 ? -0.5 : 0.5) - y.v0;
+                    const double minZ = (normalZ > 0.0 ? -0.5 : 0.5) - z.v0;
+                    const double maxX = (normalX > 0.0 ? 0.5 : -0.5) - x.v0;
+                    const double maxY = (normalY > 0.0 ? 0.5 : -0.5) - y.v0;
+                    const double maxZ = (normalZ > 0.0 ? 0.5 : -0.5) - z.v0;
+                    if (normalX * minX + normalY * minY + normalZ * minZ > 0.0
+                        || !(normalX * maxX + normalY * maxY + normalZ * maxZ >= 0.0)) {
+                        continue;
+                    }
+                    if (IsVoxelSeparated(z.e0 * y.v0 - y.e0 * z.v0, z.e0 * y.v2 - y.e0 * z.v2, z.absE0 * 0.5 + y.absE0 * 0.5)
+                        || IsVoxelSeparated(-z.e0 * x.v0 + x.e0 * z.v0, -z.e0 * x.v2 + x.e0 * z.v2, z.absE0 * 0.5 + x.absE0 * 0.5)
+                        || IsVoxelSeparated(z.e1 * y.v0 - y.e1 * z.v0, z.e1 * y.v2 - y.e1 * z.v2, z.absE1 * 0.5 + y.absE1 * 0.5)
+                        || IsVoxelSeparated(-z.e1 * x.v0 + x.e1 * z.v0, -z.e1 * x.v2 + x.e1 * z.v2, z.absE1 * 0.5 + x.absE1 * 0.5)
+                        || IsVoxelSeparated(z.e2 * y.v0 - y.e2 * z.v0, z.e2 * y.v1 - y.e2 * z.v1, z.absE2 * 0.5 + y.absE2 * 0.5)
+                        || IsVoxelSeparated(-z.e2 * x.v0 + x.e2 * z.v0, -z.e2 * x.v1 + x.e2 * z.v1, z.absE2 * 0.5 + x.absE2 * 0.5)) {
+                        continue;
+                    }
+                    value = PRIMITIVE_ON_SURFACE;
+                    ++m_numVoxelsOnSurface;
                 }
             }
         }

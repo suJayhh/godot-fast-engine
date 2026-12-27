@@ -72,7 +72,9 @@ int mbedtls_aesni_has_support(unsigned int what)
 #endif
         c = info[2];
 #else /* AESNI using asm */
-        asm ("movl  $1, %%eax   \n\t"
+        /* Without `volatile` the compiler can move this out of the `if`, and `cpuid` is
+         * a very slow instruction (even more so in virtual machines). */
+        asm volatile ("movl  $1, %%eax   \n\t"
              "cpuid             \n\t"
              : "=c" (c)
              :

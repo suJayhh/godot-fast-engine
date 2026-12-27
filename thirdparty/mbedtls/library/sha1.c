@@ -15,6 +15,7 @@
 #if defined(MBEDTLS_SHA1_C)
 
 #include "mbedtls/sha1.h"
+#include "sha_x86.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/error.h"
 
@@ -61,10 +62,146 @@ int mbedtls_sha1_starts(mbedtls_sha1_context *ctx)
     return 0;
 }
 
+#if defined(MBEDTLS_SHA_X86_HAVE_CODE) && !defined(MBEDTLS_SHA1_PROCESS_ALT)
+MBEDTLS_SHA_X86_TARGET
+static size_t mbedtls_internal_sha1_process_many_x86(uint32_t state[5], const unsigned char *data, size_t len)
+{
+    const __m128i byte_order = _mm_set_epi64x(0x0001020304050607LL, 0x08090a0b0c0d0e0fLL);
+    __m128i abcd = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *) state), 0x1B);
+    __m128i e0 = _mm_set_epi32((int) state[4], 0, 0, 0);
+    size_t processed = 0;
+
+    while (len - processed >= 64) {
+        const __m128i abcd_save = abcd;
+        const __m128i e_save = e0;
+        __m128i e1;
+
+        __m128i w0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *) (data + processed)), byte_order);
+        __m128i w1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *) (data + processed + 16)), byte_order);
+        __m128i w2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *) (data + processed + 32)), byte_order);
+        __m128i w3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *) (data + processed + 48)), byte_order);
+
+        /* Four rounds in each of these. */
+        e0 = _mm_add_epi32(e0, w0);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+
+        e1 = _mm_sha1nexte_epu32(e1, w1);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+
+        e0 = _mm_sha1nexte_epu32(e0, w2);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+
+        e1 = _mm_sha1nexte_epu32(e1, w3);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 0);
+
+        w0 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w0, w1), w2), w3);
+        e0 = _mm_sha1nexte_epu32(e0, w0);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 0);
+
+        w1 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w1, w2), w3), w0);
+        e1 = _mm_sha1nexte_epu32(e1, w1);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+
+        w2 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w2, w3), w0), w1);
+        e0 = _mm_sha1nexte_epu32(e0, w2);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 1);
+
+        w3 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w3, w0), w1), w2);
+        e1 = _mm_sha1nexte_epu32(e1, w3);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+
+        w0 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w0, w1), w2), w3);
+        e0 = _mm_sha1nexte_epu32(e0, w0);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 1);
+
+        w1 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w1, w2), w3), w0);
+        e1 = _mm_sha1nexte_epu32(e1, w1);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 1);
+
+        w2 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w2, w3), w0), w1);
+        e0 = _mm_sha1nexte_epu32(e0, w2);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+
+        w3 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w3, w0), w1), w2);
+        e1 = _mm_sha1nexte_epu32(e1, w3);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+
+        w0 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w0, w1), w2), w3);
+        e0 = _mm_sha1nexte_epu32(e0, w0);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+
+        w1 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w1, w2), w3), w0);
+        e1 = _mm_sha1nexte_epu32(e1, w1);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 2);
+
+        w2 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w2, w3), w0), w1);
+        e0 = _mm_sha1nexte_epu32(e0, w2);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 2);
+
+        w3 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w3, w0), w1), w2);
+        e1 = _mm_sha1nexte_epu32(e1, w3);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+
+        w0 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w0, w1), w2), w3);
+        e0 = _mm_sha1nexte_epu32(e0, w0);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 3);
+
+        w1 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w1, w2), w3), w0);
+        e1 = _mm_sha1nexte_epu32(e1, w1);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+
+        w2 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w2, w3), w0), w1);
+        e0 = _mm_sha1nexte_epu32(e0, w2);
+        e1 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e0, 3);
+
+        w3 = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w3, w0), w1), w2);
+        e1 = _mm_sha1nexte_epu32(e1, w3);
+        e0 = abcd;
+        abcd = _mm_sha1rnds4_epu32(abcd, e1, 3);
+
+        e0 = _mm_sha1nexte_epu32(e0, e_save);
+        abcd = _mm_add_epi32(abcd, abcd_save);
+
+        processed += 64;
+    }
+
+    _mm_storeu_si128((__m128i *) state, _mm_shuffle_epi32(abcd, 0x1B));
+    state[4] = (uint32_t) _mm_extract_epi32(e0, 3);
+
+    return processed;
+}
+#endif /* MBEDTLS_SHA_X86_HAVE_CODE */
+
 #if !defined(MBEDTLS_SHA1_PROCESS_ALT)
 int mbedtls_internal_sha1_process(mbedtls_sha1_context *ctx,
                                   const unsigned char data[64])
 {
+#if defined(MBEDTLS_SHA_X86_HAVE_CODE)
+    if (mbedtls_sha_x86_has_support()) {
+        mbedtls_internal_sha1_process_many_x86(ctx->state, data, 64);
+        return 0;
+    }
+#endif
+
     struct {
         uint32_t temp, W[16], A, B, C, D, E;
     } local;
@@ -268,6 +405,15 @@ int mbedtls_sha1_update(mbedtls_sha1_context *ctx,
         ilen  -= fill;
         left = 0;
     }
+
+#if defined(MBEDTLS_SHA_X86_HAVE_CODE) && !defined(MBEDTLS_SHA1_PROCESS_ALT)
+    if (ilen >= 64 && mbedtls_sha_x86_has_support()) {
+        size_t processed = mbedtls_internal_sha1_process_many_x86(ctx->state, input, ilen);
+
+        input += processed;
+        ilen  -= processed;
+    }
+#endif
 
     while (ilen >= 64) {
         if ((ret = mbedtls_internal_sha1_process(ctx, input)) != 0) {
