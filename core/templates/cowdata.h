@@ -164,7 +164,11 @@ private:
 	[[nodiscard]] Error _fork();
 
 public:
-	void operator=(const CowData<T> &p_from) { _ref(p_from); }
+	_FORCE_INLINE_ void operator=(const CowData<T> &p_from) {
+		if (_ptr != p_from._ptr) {
+			_ref(p_from);
+		}
+	}
 	void operator=(CowData<T> &&p_from) {
 		if (_ptr == p_from._ptr) {
 			return;
@@ -233,7 +237,12 @@ public:
 	_FORCE_INLINE_ CowData() {}
 	_FORCE_INLINE_ ~CowData() { _unref(); }
 	_FORCE_INLINE_ CowData(std::initializer_list<T> p_init);
-	_FORCE_INLINE_ CowData(const CowData<T> &p_from) { _ref(p_from); }
+	_FORCE_INLINE_ CowData(const CowData<T> &p_from) {
+		// Many of them are empty, for instance the strings of `PropertyInfo`.
+		if (p_from._ptr) {
+			_ref(p_from);
+		}
+	}
 	_FORCE_INLINE_ CowData(CowData<T> &&p_from) {
 		_ptr = p_from._ptr;
 		p_from._ptr = nullptr;

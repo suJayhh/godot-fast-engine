@@ -568,13 +568,13 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
 	}
 }
 
-GDScriptTokenizer::Token GDScriptParser::advance() {
+const GDScriptTokenizer::Token &GDScriptParser::advance() {
 	lambda_ended = false; // Empty marker since we're past the end in any case.
 
 	if (current.type == GDScriptTokenizer::Token::TK_EOF) {
 		ERR_FAIL_COND_V_MSG(current.type == GDScriptTokenizer::Token::TK_EOF, current, "GDScript parser bug: Trying to advance past the end of stream.");
 	}
-	previous = current;
+	previous = std::move(current);
 	current = tokenizer->scan();
 	while (current.type == GDScriptTokenizer::Token::ERROR) {
 		push_error(current.literal, current);
@@ -603,7 +603,7 @@ bool GDScriptParser::check(GDScriptTokenizer::Token::Type p_token_type) const {
 	return current.type == p_token_type;
 }
 
-bool GDScriptParser::consume(GDScriptTokenizer::Token::Type p_token_type, const String &p_error_message) {
+bool GDScriptParser::consume(GDScriptTokenizer::Token::Type p_token_type, const char *p_error_message) {
 	if (match(p_token_type)) {
 		return true;
 	}
@@ -670,7 +670,7 @@ bool GDScriptParser::is_statement_end() const {
 	return lambda_ended || in_lambda || is_statement_end_token();
 }
 
-void GDScriptParser::end_statement(const String &p_context) {
+void GDScriptParser::end_statement(const char *p_context) {
 	bool found = false;
 	while (is_statement_end() && !is_at_end()) {
 		// Remove sequential newlines/semicolons.
@@ -1599,7 +1599,7 @@ GDScriptParser::EnumNode *GDScriptParser::parse_enum(bool p_is_static) {
 	}
 
 	push_multiline(true);
-	consume(GDScriptTokenizer::Token::BRACE_OPEN, vformat(R"(Expected "{" after %s.)", named ? "enum name" : R"("enum")"));
+	consume(GDScriptTokenizer::Token::BRACE_OPEN, named ? R"(Expected "{" after enum name.)" : R"(Expected "{" after "enum".)");
 #ifdef TOOLS_ENABLED
 	int min_enum_value_doc_line = previous.end_line + 1;
 #endif
@@ -1738,7 +1738,9 @@ bool GDScriptParser::parse_function_signature(FunctionNode *p_function, SuiteNod
 	}
 
 	pop_multiline();
-	consume(GDScriptTokenizer::Token::PARENTHESIS_CLOSE, vformat(R"*(Expected closing ")" after %s parameters.)*", p_type));
+	if (!match(GDScriptTokenizer::Token::PARENTHESIS_CLOSE)) {
+		push_error(vformat(R"*(Expected closing ")" after %s parameters.)*", p_type));
+	}
 
 	if (match(GDScriptTokenizer::Token::FORWARD_ARROW)) {
 		make_completion_context(COMPLETION_TYPE_NAME_OR_VOID, p_function);
@@ -1935,7 +1937,7 @@ bool GDScriptParser::register_annotation(const MethodInfo &p_info, uint32_t p_ta
 	return true;
 }
 
-GDScriptParser::SuiteNode *GDScriptParser::parse_suite(const String &p_context, SuiteNode *p_suite, bool p_for_lambda) {
+GDScriptParser::SuiteNode *GDScriptParser::parse_suite(const char *p_context, SuiteNode *p_suite, bool p_for_lambda) {
 	SuiteNode *suite = p_suite != nullptr ? p_suite : alloc_node<SuiteNode>();
 	suite->parent_block = current_suite;
 	suite->parent_function = current_function;
@@ -1953,7 +1955,8 @@ GDScriptParser::SuiteNode *GDScriptParser::parse_suite(const String &p_context, 
 	}
 
 	if (multiline) {
-		if (!consume(GDScriptTokenizer::Token::INDENT, vformat(R"(Expected indented block after %s.)", p_context))) {
+		if (!match(GDScriptTokenizer::Token::INDENT)) {
+			push_error(vformat(R"(Expected indented block after %s.)", p_context));
 			current_suite = suite->parent_block;
 			complete_extents(suite);
 			return suite;
@@ -2013,13 +2016,16 @@ GDScriptParser::SuiteNode *GDScriptParser::parse_suite(const String &p_context, 
 
 	if (multiline) {
 		if (!lambda_ended) {
-			consume(GDScriptTokenizer::Token::DEDENT, vformat(R"(Missing unindent at the end of %s.)", p_context));
-
+			if (!match(GDScriptTokenizer::Token::DEDENT)) {
+				push_error(vformat(R"(Missing unindent at the end of %s.)", p_context));
+			}
 		} else {
 			match(GDScriptTokenizer::Token::DEDENT);
 		}
 	} else if (previous.type == GDScriptTokenizer::Token::SEMICOLON) {
-		consume(GDScriptTokenizer::Token::NEWLINE, vformat(R"(Expected newline after ";" at the end of %s.)", p_context));
+		if (!match(GDScriptTokenizer::Token::NEWLINE)) {
+			push_error(vformat(R"(Expected newline after ";" at the end of %s.)", p_context));
+		}
 	}
 
 	if (p_for_lambda) {
@@ -2360,17 +2366,17 @@ GDScriptParser::ForNode *GDScriptParser::parse_for() {
 	return n_for;
 }
 
-GDScriptParser::IfNode *GDScriptParser::parse_if(const String &p_token) {
+GDScriptParser::IfNode *GDScriptParser::parse_if(bool p_is_elif) {
 	IfNode *n_if = alloc_node<IfNode>();
 
 	n_if->condition = parse_expression(false);
 	if (n_if->condition == nullptr) {
-		push_error(vformat(R"(Expected conditional expression after "%s".)", p_token));
+		push_error(p_is_elif ? R"(Expected conditional expression after "elif".)" : R"(Expected conditional expression after "if".)");
 	}
 
-	consume(GDScriptTokenizer::Token::COLON, vformat(R"(Expected ":" after "%s" condition.)", p_token));
+	consume(GDScriptTokenizer::Token::COLON, p_is_elif ? R"(Expected ":" after "elif" condition.)" : R"(Expected ":" after "if" condition.)");
 
-	n_if->true_block = parse_suite(vformat(R"("%s" block)", p_token));
+	n_if->true_block = parse_suite(p_is_elif ? R"("elif" block)" : R"("if" block)");
 	n_if->true_block->parent_if = n_if;
 
 	if (n_if->true_block->has_continue) {
@@ -2385,7 +2391,7 @@ GDScriptParser::IfNode *GDScriptParser::parse_if(const String &p_token) {
 		SuiteNode *previous_suite = current_suite;
 		current_suite = else_block;
 
-		IfNode *elif = parse_if("elif");
+		IfNode *elif = parse_if(true);
 		else_block->statements.push_back(elif);
 		complete_extents(else_block);
 		n_if->false_block = else_block;
@@ -2543,7 +2549,7 @@ GDScriptParser::MatchBranchNode *GDScriptParser::parse_match_branch() {
 		branch->has_wildcard = false; // If it has a guard, the wildcard might still not match.
 	}
 
-	if (!consume(GDScriptTokenizer::Token::COLON, vformat(R"(Expected ":"%s after "match" %s.)", has_guard ? "" : R"( or "when")", has_guard ? "pattern guard" : "patterns"))) {
+	if (!consume(GDScriptTokenizer::Token::COLON, has_guard ? R"(Expected ":" after "match" pattern guard.)" : R"(Expected ":" or "when" after "match" patterns.)")) {
 		branch->block = alloc_recovery_suite();
 		complete_extents(branch);
 		// Consume the whole line and treat the next one as new match branch.
@@ -2764,9 +2770,8 @@ GDScriptParser::ExpressionNode *GDScriptParser::parse_precedence(Precedence p_pr
 	// Completion can appear whenever an expression is expected.
 	make_completion_context(COMPLETION_IDENTIFIER, nullptr, -1, false);
 
-	GDScriptTokenizer::Token token = current;
-	GDScriptTokenizer::Token::Type token_type = token.type;
-	if (token.is_identifier()) {
+	GDScriptTokenizer::Token::Type token_type = current.type;
+	if (current.is_identifier()) {
 		// Allow keywords that can be treated as identifiers.
 		token_type = GDScriptTokenizer::Token::IDENTIFIER;
 	}
@@ -2804,8 +2809,8 @@ GDScriptParser::ExpressionNode *GDScriptParser::parse_precedence(Precedence p_pr
 			default:
 				break; // Nothing to do.
 		}
-		token = advance();
-		ParseFunction infix_rule = get_rule(token.type)->infix;
+		token_type = advance().type;
+		ParseFunction infix_rule = get_rule(token_type)->infix;
 		previous_operand = (this->*infix_rule)(previous_operand, p_can_assign);
 	}
 
@@ -2834,13 +2839,14 @@ GDScriptParser::ExpressionNode *GDScriptParser::parse_identifier(ExpressionNode 
 	IdentifierNode *identifier = alloc_node<IdentifierNode>();
 	complete_extents(identifier);
 	identifier->name = previous.get_identifier();
-	if (identifier->name.operator String().is_empty()) {
+	if (identifier->name.is_empty()) {
 		print_line("Empty identifier found.");
 	}
 	identifier->suite = current_suite;
 
-	if (current_suite != nullptr && current_suite->has_local(identifier->name)) {
-		const SuiteNode::Local &declaration = current_suite->get_local(identifier->name);
+	const SuiteNode::Local *local = current_suite != nullptr ? &current_suite->get_local(identifier->name) : nullptr;
+	if (local != nullptr && local->type != SuiteNode::Local::UNDEFINED) {
+		const SuiteNode::Local &declaration = *local;
 
 		identifier->source_function = declaration.source_function;
 		switch (declaration.type) {
@@ -4382,11 +4388,11 @@ bool GDScriptParser::SuiteNode::has_local(const StringName &p_name) const {
 }
 
 const GDScriptParser::SuiteNode::Local &GDScriptParser::SuiteNode::get_local(const StringName &p_name) const {
-	if (locals_indices.has(p_name)) {
-		return locals[locals_indices[p_name]];
-	}
-	if (parent_block != nullptr) {
-		return parent_block->get_local(p_name);
+	for (const SuiteNode *suite = this; suite != nullptr; suite = suite->parent_block) {
+		const int *index = suite->locals_indices.getptr(p_name);
+		if (index != nullptr) {
+			return suite->locals[*index];
+		}
 	}
 	return empty;
 }
@@ -5573,14 +5579,14 @@ bool GDScriptParser::DataType::can_reference(const GDScriptParser::DataType &p_o
 }
 
 void GDScriptParser::complete_extents(Node *p_node) {
-	while (!nodes_in_progress.is_empty() && nodes_in_progress.back()->get() != p_node) {
+	while (!nodes_in_progress.is_empty() && nodes_in_progress[nodes_in_progress.size() - 1] != p_node) {
 		ERR_PRINT("Parser bug: Mismatch in extents tracking stack.");
-		nodes_in_progress.pop_back();
+		nodes_in_progress.remove_at_unordered(nodes_in_progress.size() - 1);
 	}
 	if (nodes_in_progress.is_empty()) {
 		ERR_PRINT("Parser bug: Extents tracking stack is empty.");
 	} else {
-		nodes_in_progress.pop_back();
+		nodes_in_progress.remove_at_unordered(nodes_in_progress.size() - 1);
 	}
 }
 
@@ -5589,7 +5595,7 @@ void GDScriptParser::update_extents(Node *p_node) {
 	p_node->end_column = previous.end_column;
 }
 
-void GDScriptParser::reset_extents(Node *p_node, GDScriptTokenizer::Token p_token) {
+void GDScriptParser::reset_extents(Node *p_node, const GDScriptTokenizer::Token &p_token) {
 	p_node->start_line = p_token.start_line;
 	p_node->end_line = p_token.end_line;
 	p_node->start_column = p_token.start_column;

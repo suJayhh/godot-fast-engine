@@ -47,9 +47,20 @@ public:
 	Vector<StringName> identifiers;
 	Vector<Variant> constants;
 	Vector<int> continuation_lines;
-	HashMap<int, int> token_lines;
-	HashMap<int, int> token_columns;
-	Vector<Token> tokens;
+
+	struct LineStart {
+		uint32_t token = 0;
+		int line = 0;
+		int column = 0;
+
+		_FORCE_INLINE_ bool operator<(const LineStart &p_other) const { return token < p_other.token; }
+	};
+
+	LocalVector<LineStart> line_starts; // Sorted by token.
+	uint32_t next_line_start = 0;
+
+	LocalVector<Token> tokens;
+	Variant token_names[Token::TK_MAX]; // The names are the literal for most of the tokens, so these are shared.
 	int current = 0;
 	uint32_t current_line = 1;
 
@@ -64,7 +75,7 @@ public:
 #endif // TOOLS_ENABLED
 
 	static int _token_to_binary(const Token &p_token, Vector<uint8_t> &r_buffer, int p_start, HashMap<StringName, uint32_t> &r_identifiers_map, HashMap<Variant, uint32_t> &r_constants_map);
-	Token _binary_to_token(const uint8_t *p_buffer);
+	void _binary_to_token(const uint8_t *p_buffer, Token &r_token);
 
 public:
 	Error set_code_buffer(const Vector<uint8_t> &p_buffer);

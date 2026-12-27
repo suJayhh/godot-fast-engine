@@ -36,6 +36,10 @@
 #include "core/math/transform_3d.h"
 #include "core/templates/paged_allocator.h"
 
+#ifdef MIMALLOC_ENABLED
+#include <mimalloc.h>
+#endif
+
 namespace VariantPools {
 union BucketSmall {
 	BucketSmall() {}
@@ -64,6 +68,38 @@ static_assert(sizeof(BucketLarge) == VariantPools::BUCKET_LARGE);
 static_assert(alignof(BucketLarge) == alignof(real_t));
 } //namespace VariantPools
 
+#if defined(MIMALLOC_ENABLED) && !defined(DEV_ENABLED)
+
+// Each thread has its own pages for each size, so there's no need for locks.
+
+void *VariantPools::alloc_small() {
+	return mi_malloc_small(sizeof(BucketSmall));
+}
+
+void *VariantPools::alloc_medium() {
+	return mi_malloc_small(sizeof(BucketMedium));
+}
+
+void *VariantPools::alloc_large() {
+	return mi_malloc_small(sizeof(BucketLarge));
+}
+
+void VariantPools::free_small(void *p_ptr) {
+	mi_free_small(p_ptr);
+}
+
+void VariantPools::free_medium(void *p_ptr) {
+	mi_free_small(p_ptr);
+}
+
+void VariantPools::free_large(void *p_ptr) {
+	mi_free_small(p_ptr);
+}
+
+#else
+
+// These also report leaks.
+
 static PagedAllocator<VariantPools::BucketSmall, true> _bucket_small;
 static PagedAllocator<VariantPools::BucketMedium, true> _bucket_medium;
 static PagedAllocator<VariantPools::BucketLarge, true> _bucket_large;
@@ -91,3 +127,5 @@ void VariantPools::free_medium(void *p_ptr) {
 void VariantPools::free_large(void *p_ptr) {
 	_bucket_large.free(static_cast<BucketLarge *>(p_ptr));
 }
+
+#endif

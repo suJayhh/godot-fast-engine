@@ -5912,28 +5912,17 @@ bool GDScriptAnalyzer::get_function_signature(GDScriptParser::Node *p_source, bo
 	}
 
 	if (p_base_type.kind == GDScriptParser::DataType::BUILTIN) {
-		// Construct a base type to get methods.
-		Callable::CallError err;
-		Variant dummy;
-		Variant::construct(p_base_type.builtin_type, dummy, nullptr, 0, err);
-		if (err.error != Callable::CallError::CALL_OK) {
-			ERR_FAIL_V_MSG(false, "Could not construct base Variant type.");
-		}
-		List<MethodInfo> methods;
-		dummy.get_method_list(&methods);
-
-		for (const MethodInfo &E : methods) {
-			if (E.name == p_function) {
-				function_signature_from_info(E, r_return_type, r_par_types, r_default_arg_count, r_method_flags);
-				// Cannot use non-const methods on enums.
-				if (!r_method_flags.has_flag(METHOD_FLAG_STATIC) && was_enum && !(E.flags & METHOD_FLAG_CONST)) {
-					push_error(vformat(R"*(Cannot call non-const Dictionary function "%s()" on enum "%s".)*", p_function, p_base_type.enum_type), p_source);
-				}
-				return true;
-			}
+		if (!Variant::has_builtin_method(p_base_type.builtin_type, p_function)) {
+			return false;
 		}
 
-		return false;
+		const MethodInfo info = Variant::get_builtin_method_info(p_base_type.builtin_type, p_function);
+		function_signature_from_info(info, r_return_type, r_par_types, r_default_arg_count, r_method_flags);
+		// Cannot use non-const methods on enums.
+		if (!r_method_flags.has_flag(METHOD_FLAG_STATIC) && was_enum && !(info.flags & METHOD_FLAG_CONST)) {
+			push_error(vformat(R"*(Cannot call non-const Dictionary function "%s()" on enum "%s".)*", p_function, p_base_type.enum_type), p_source);
+		}
+		return true;
 	}
 
 	StringName base_native = p_base_type.native_type;

@@ -232,6 +232,25 @@ public:
 			return !(*this == p_other);
 		}
 
+		void operator=(DataType &&p_other) {
+			kind = p_other.kind;
+			type_source = p_other.type_source;
+			is_read_only = p_other.is_read_only;
+			is_constant = p_other.is_constant;
+			is_meta_type = p_other.is_meta_type;
+			is_pseudo_type = p_other.is_pseudo_type;
+			is_coroutine = p_other.is_coroutine;
+			builtin_type = p_other.builtin_type;
+			native_type = std::move(p_other.native_type);
+			enum_type = std::move(p_other.enum_type);
+			script_type = std::move(p_other.script_type);
+			script_path = std::move(p_other.script_path);
+			class_type = p_other.class_type;
+			method_info = std::move(p_other.method_info);
+			enum_values = std::move(p_other.enum_values);
+			container_element_types = std::move(p_other.container_element_types);
+		}
+
 		void operator=(const DataType &p_other) {
 			kind = p_other.kind;
 			type_source = p_other.type_source;
@@ -255,6 +274,10 @@ public:
 
 		DataType(const DataType &p_other) {
 			*this = p_other;
+		}
+
+		DataType(DataType &&p_other) {
+			*this = std::move(p_other);
 		}
 
 		~DataType() {}
@@ -1462,10 +1485,10 @@ private:
 	};
 	static ParseRule *get_rule(GDScriptTokenizer::Token::Type p_token_type);
 
-	List<Node *> nodes_in_progress;
+	LocalVector<Node *> nodes_in_progress;
 	void complete_extents(Node *p_node);
 	void update_extents(Node *p_node);
-	void reset_extents(Node *p_node, GDScriptTokenizer::Token p_token);
+	void reset_extents(Node *p_node, const GDScriptTokenizer::Token &p_token);
 	void reset_extents(Node *p_node, Node *p_from);
 
 	template <typename T>
@@ -1527,14 +1550,14 @@ private:
 	void pop_completion_call();
 	void set_last_completion_call_arg(int p_argument);
 
-	GDScriptTokenizer::Token advance();
+	const GDScriptTokenizer::Token &advance(); // Returns the token that was consumed.
 	bool match(GDScriptTokenizer::Token::Type p_token_type);
 	bool check(GDScriptTokenizer::Token::Type p_token_type) const;
-	bool consume(GDScriptTokenizer::Token::Type p_token_type, const String &p_error_message);
+	bool consume(GDScriptTokenizer::Token::Type p_token_type, const char *p_error_message);
 	bool is_at_end() const;
 	bool is_statement_end_token() const;
 	bool is_statement_end() const;
-	void end_statement(const String &p_context);
+	void end_statement(const char *p_context);
 	void synchronize();
 	void push_multiline(bool p_state);
 	void pop_multiline();
@@ -1552,7 +1575,7 @@ private:
 	ParameterNode *parse_parameter();
 	FunctionNode *parse_function(bool p_is_static);
 	bool parse_function_signature(FunctionNode *p_function, SuiteNode *p_body, const String &p_type, int p_signature_start);
-	SuiteNode *parse_suite(const String &p_context, SuiteNode *p_suite = nullptr, bool p_for_lambda = false);
+	SuiteNode *parse_suite(const char *p_context, SuiteNode *p_suite = nullptr, bool p_for_lambda = false);
 	// Annotations
 	AnnotationNode *parse_annotation(uint32_t p_valid_targets);
 	static bool register_annotation(const MethodInfo &p_info, uint32_t p_target_kinds, AnnotationAction p_apply, const Vector<Variant> &p_default_arguments = Vector<Variant>(), bool p_is_vararg = false);
@@ -1585,7 +1608,7 @@ private:
 	BreakNode *parse_break();
 	ContinueNode *parse_continue();
 	ForNode *parse_for();
-	IfNode *parse_if(const String &p_token = "if");
+	IfNode *parse_if(bool p_is_elif = false);
 	MatchNode *parse_match();
 	MatchBranchNode *parse_match_branch();
 	PatternNode *parse_match_pattern(PatternNode *p_root_pattern = nullptr);

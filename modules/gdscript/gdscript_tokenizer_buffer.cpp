@@ -85,8 +85,8 @@ int GDScriptTokenizerBuffer::_token_to_binary(const Token &p_token, Vector<uint8
 	return token_len;
 }
 
-GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t *p_buffer) {
-	Token token;
+void GDScriptTokenizerBuffer::_binary_to_token(const uint8_t *p_buffer, Token &r_token) {
+	Token &token = r_token;
 	const uint8_t *b = p_buffer;
 
 	uint32_t token_type = decode_uint32(b);
@@ -99,21 +99,15 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t
 	token.start_line = decode_uint32(b);
 	token.end_line = token.start_line;
 
-	token.literal = token.get_name();
-	if (token.type == Token::CONST_NAN) {
-		token.literal = String("NAN"); // Special case since name and notation are different.
-	}
-
 	switch (token.type) {
 		case GDScriptTokenizer::Token::ANNOTATION:
 		case GDScriptTokenizer::Token::IDENTIFIER: {
 			// Get name from map.
 			int identifier_pos = token_type >> TOKEN_BITS;
 			if (unlikely(identifier_pos >= identifiers.size())) {
-				Token error;
-				error.type = Token::ERROR;
-				error.literal = "Identifier index out of bounds.";
-				return error;
+				token = Token(Token::ERROR);
+				token.literal = "Identifier index out of bounds.";
+				return;
 			}
 			token.literal = identifiers[identifier_pos];
 		} break;
@@ -122,18 +116,27 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t
 			// Get literal from map.
 			int constant_pos = token_type >> TOKEN_BITS;
 			if (unlikely(constant_pos >= constants.size())) {
-				Token error;
-				error.type = Token::ERROR;
-				error.literal = "Constant index out of bounds.";
-				return error;
+				token = Token(Token::ERROR);
+				token.literal = "Constant index out of bounds.";
+				return;
 			}
 			token.literal = constants[constant_pos];
 		} break;
-		default:
-			break;
+		default: {
+			if (unlikely(token.type >= Token::TK_MAX)) {
+				return; // The caller reports it.
+			}
+			Variant &name = token_names[token.type];
+			if (name.get_type() == Variant::NIL) {
+				if (token.type == Token::CONST_NAN) {
+					name = String("NAN"); // Special case since name and notation are different.
+				} else {
+					name = token.get_name();
+				}
+			}
+			token.literal = name;
+		} break;
 	}
-
-	return token;
 }
 
 Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer) {
@@ -165,48 +168,48 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer) 
 	total_len -= 16;
 
 	identifiers.resize(identifier_count);
+	StringName *identifiers_ptr = identifiers.ptrw();
+	LocalVector<char32_t> identifier;
 	for (uint32_t i = 0; i < identifier_count; i++) {
 		uint32_t len = decode_uint32(b);
 		total_len -= 4;
 		ERR_FAIL_COND_V((len * 4u) > (uint32_t)total_len, ERR_INVALID_DATA);
 		b += 4;
-		Vector<uint32_t> cs;
-		cs.resize(len);
+		identifier.resize_uninitialized(len);
 		for (uint32_t j = 0; j < len; j++) {
-			uint8_t tmp[4];
-			for (uint32_t k = 0; k < 4; k++) {
-				tmp[k] = b[j * 4 + k] ^ 0xb6;
-			}
-			cs.write[j] = decode_uint32(tmp);
+			identifier[j] = decode_uint32(&b[j * 4]) ^ 0xb6b6b6b6;
 		}
 
-		String s = String::utf32(Span(reinterpret_cast<const char32_t *>(cs.ptr()), len));
+		identifiers_ptr[i] = String::utf32(Span<char32_t>(identifier.ptr(), len));
 		b += len * 4;
 		total_len -= len * 4;
-		identifiers.write[i] = s;
 	}
 
 	constants.resize(constant_count);
+	Variant *constants_ptr = constants.ptrw();
 	for (uint32_t i = 0; i < constant_count; i++) {
-		Variant v;
 		int len;
-		Error err = decode_variant(v, b, total_len, &len, false);
+		Error err = decode_variant(constants_ptr[i], b, total_len, &len, false);
 		if (err) {
 			return err;
 		}
 		b += len;
 		total_len -= len;
-		constants.write[i] = v;
 	}
 
+	line_starts.clear();
+	next_line_start = 0;
+	bool line_starts_sorted = true;
 	for (uint32_t i = 0; i < token_line_count; i++) {
 		ERR_FAIL_COND_V(total_len < 8, ERR_INVALID_DATA);
-		uint32_t token_index = decode_uint32(b);
+		LineStart line_start;
+		line_start.token = decode_uint32(b);
 		b += 4;
-		uint32_t line = decode_uint32(b);
+		line_start.line = decode_uint32(b);
 		b += 4;
 		total_len -= 8;
-		token_lines[token_index] = line;
+		line_starts_sorted = line_starts_sorted && (i == 0 || line_starts[i - 1].token < line_start.token);
+		line_starts.push_back(line_start);
 	}
 	for (uint32_t i = 0; i < token_line_count; i++) {
 		ERR_FAIL_COND_V(total_len < 8, ERR_INVALID_DATA);
@@ -215,9 +218,15 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer) 
 		uint32_t column = decode_uint32(b);
 		b += 4;
 		total_len -= 8;
-		token_columns[token_index] = column;
+		// These are stored in the same order as the lines.
+		ERR_FAIL_COND_V(line_starts[i].token != token_index, ERR_INVALID_DATA);
+		line_starts[i].column = column;
+	}
+	if (unlikely(!line_starts_sorted)) {
+		line_starts.sort();
 	}
 
+	tokens.clear();
 	tokens.resize(token_count);
 	for (uint32_t i = 0; i < token_count; i++) {
 		int token_len = 5;
@@ -225,10 +234,9 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer) 
 			token_len = 8;
 		}
 		ERR_FAIL_COND_V(total_len < token_len, ERR_INVALID_DATA);
-		Token token = _binary_to_token(b);
+		_binary_to_token(b, tokens[i]);
 		b += token_len;
-		ERR_FAIL_INDEX_V(token.type, Token::TK_MAX, ERR_INVALID_DATA);
-		tokens.write[i] = token;
+		ERR_FAIL_INDEX_V(tokens[i].type, Token::TK_MAX, ERR_INVALID_DATA);
 		total_len -= token_len;
 	}
 
@@ -413,7 +421,7 @@ void GDScriptTokenizerBuffer::pop_expression_indented_block() {
 
 GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
 	// Add final newline.
-	if (current >= tokens.size() && !last_token_was_newline) {
+	if (current >= int(tokens.size()) && !last_token_was_newline) {
 		Token newline;
 		newline.type = Token::NEWLINE;
 		newline.start_line = current_line;
@@ -439,7 +447,7 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
 		return dedent;
 	}
 
-	if (current >= tokens.size()) {
+	if (current >= int(tokens.size())) {
 		if (!indent_stack.is_empty()) {
 			pending_indents -= indent_stack.size();
 			indent_stack.clear();
@@ -452,9 +460,13 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
 		return eof;
 	};
 
-	if (!last_token_was_newline && token_lines.has(current)) {
-		current_line = token_lines[current];
-		uint32_t current_column = token_columns[current];
+	while (next_line_start < line_starts.size() && line_starts[next_line_start].token < uint32_t(current)) {
+		next_line_start++;
+	}
+
+	if (!last_token_was_newline && next_line_start < line_starts.size() && line_starts[next_line_start].token == uint32_t(current)) {
+		current_line = line_starts[next_line_start].line;
+		uint32_t current_column = line_starts[next_line_start].column;
 
 		// Check if there's a need to indent/dedent.
 		if (!multiline_mode) {
@@ -488,6 +500,5 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
 
 	last_token_was_newline = false;
 
-	Token token = tokens[current++];
-	return token;
+	return std::move(tokens[current++]); // Tokens are never read again.
 }
