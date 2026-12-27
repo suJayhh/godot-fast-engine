@@ -575,8 +575,9 @@ Object *ClassDB::_instantiate_from_gdextension(ObjectGDExtension *p_object_gd_ex
 }
 
 Object *ClassDB::_instantiate_internal(const StringName &p_class, bool p_require_real_class, bool p_notify_postinitialize, bool p_exposed_only, bool p_with_refcount) {
-	ClassInfo *ti;
-	{
+	LookupCache::Query cache_query(p_class, p_class, LookupCache::KIND_CLASS);
+	ClassInfo *ti = static_cast<ClassInfo *>(const_cast<void *>(cache_query.get()));
+	if (!ti) {
 		Locker::Lock lock(Locker::STATE_READ);
 		ti = classes.getptr(p_class);
 		if (!_can_instantiate(ti, p_exposed_only)) {
@@ -596,6 +597,10 @@ Object *ClassDB::_instantiate_internal(const StringName &p_class, bool p_require
 			ERR_FAIL_COND_V_MSG(!ti->exposed, nullptr, vformat("Class '%s' isn't exposed.", String(p_class)));
 		}
 		ERR_FAIL_NULL_V_MSG(ti->creation_func, nullptr, vformat("Class '%s' or its base class cannot be instantiated.", String(p_class)));
+
+		if (ti->exposed && ti->gdtype->get_name() == p_class) {
+			cache_query.set(ti);
+		}
 	}
 
 #ifdef TOOLS_ENABLED

@@ -1244,12 +1244,14 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 		// Calls look up the method anyway, so for standard callables only check here that the target still exists,
 		// and whether the method does if the call says that it doesn't.
 		Object *standard_target = nullptr;
+		// Calling a bound callable already checks if it's valid.
+		const bool is_bound = callable.is_custom() && callable.get_custom()->get_direct_call_type() == CallableCustom::DIRECT_CALL_BIND && !(flags & (CONNECT_DEFERRED | CONNECT_APPEND_SOURCE_OBJECT));
 		if (callable.is_standard() && !(flags & (CONNECT_DEFERRED | CONNECT_APPEND_SOURCE_OBJECT))) {
 			standard_target = ObjectDB::get_instance(callable.get_object_id());
 			if (!standard_target) {
 				continue;
 			}
-		} else if (!callable.is_valid()) {
+		} else if (!is_bound && !callable.is_valid()) {
 			// Target might have been deleted during signal callback, this is expected and OK.
 			continue;
 		}
@@ -1298,6 +1300,9 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 
 			if (unlikely(ce.error != Callable::CallError::CALL_OK)) {
 				if (standard_target && ce.error == Callable::CallError::CALL_ERROR_INVALID_METHOD && !callable.is_valid()) {
+					continue;
+				}
+				if (is_bound && ce.error == Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL && !callable.is_valid()) {
 					continue;
 				}
 				Object *target = callable.get_object();

@@ -34,6 +34,7 @@
 
 #include <new> // IWYU pragma: keep // `new` operators.
 #include <type_traits>
+#include <utility>
 
 namespace Memory {
 constexpr size_t get_aligned_address(size_t p_address, size_t p_alignment) {

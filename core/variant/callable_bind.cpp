@@ -30,6 +30,8 @@
 
 #include "callable_bind.h"
 
+#include "core/object/object.h"
+
 //////////////////////////////////
 
 uint32_t CallableCustomBind::hash() const {
@@ -138,6 +140,22 @@ int CallableCustomBind::get_unbound_arguments_count() const {
 	return MAX(0, callable.get_unbound_arguments_count() - binds.size());
 }
 
+void CallableCustomBind::call_if_valid(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const {
+	// Calls to other callables already check if they are valid. Standard ones look up the method anyway,
+	// so only check here that the target still exists, and whether the method does if the call says that it doesn't.
+	if (likely(!callable.is_standard() || ObjectDB::get_instance(callable.get_object_id()))) {
+		call(p_arguments, p_argcount, r_return_value, r_call_error);
+		if (likely(!callable.is_standard() || r_call_error.error != Callable::CallError::CALL_ERROR_INVALID_METHOD || callable.is_valid())) {
+			return;
+		}
+	}
+
+	r_call_error.error = Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL;
+	r_call_error.argument = 0;
+	r_call_error.expected = 0;
+	r_return_value = Variant();
+}
+
 void CallableCustomBind::call(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const {
 	const Variant **args = (const Variant **)alloca(sizeof(Variant *) * (binds.size() + p_argcount));
 	for (int i = 0; i < p_argcount; i++) {
@@ -163,6 +181,7 @@ Error CallableCustomBind::rpc(int p_peer_id, const Variant **p_arguments, int p_
 }
 
 CallableCustomBind::CallableCustomBind(const Callable &p_callable, const Vector<Variant> &p_binds) {
+	direct_call_type = DIRECT_CALL_BIND;
 	callable = p_callable;
 	binds = p_binds;
 }

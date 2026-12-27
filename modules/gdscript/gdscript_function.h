@@ -41,6 +41,7 @@
 #include "core/templates/self_list.h"
 #include "core/variant/variant.h"
 
+class CallableCustomBind;
 class GDScriptInstance;
 class GDScript;
 
@@ -540,6 +541,7 @@ private:
 
 	String _get_call_error(const String &p_where, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
 	String _get_callable_call_error(const String &p_where, const Callable &p_callable, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
+	static void _call_bound(const CallableCustomBind *p_bind, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
 	static void _call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
 	Variant _get_default_variant_for_data_type(const GDScriptDataType &p_data_type);
 

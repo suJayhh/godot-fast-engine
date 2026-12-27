@@ -49,25 +49,6 @@ struct DictionaryPrivate {
 	Variant *typed_fallback = nullptr; // Allows a typed dictionary to return dummy values when attempting an invalid access.
 };
 
-// Validates a key or a value, which is only copied when validating it could convert it.
-struct ValidatedVariant {
-	const Variant *variant = nullptr;
-	Variant converted;
-	bool valid = true;
-
-	_FORCE_INLINE_ const Variant &operator*() const { return *variant; }
-
-	_FORCE_INLINE_ ValidatedVariant(const ContainerTypeValidate &p_type, const Variant &p_variant, const char *p_operation) {
-		if (likely(p_type.type == Variant::NIL || (p_type.type == p_variant.get_type() && p_type.type != Variant::OBJECT))) {
-			variant = &p_variant;
-		} else {
-			converted = p_variant;
-			valid = p_type.validate(converted, p_operation);
-			variant = &converted;
-		}
-	}
-};
-
 Dictionary::ConstIterator Dictionary::begin() const {
 	return _p->variant_map.begin();
 }

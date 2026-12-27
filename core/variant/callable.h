@@ -153,6 +153,7 @@ public:
 	enum DirectCallType : uint8_t {
 		DIRECT_CALL_NONE,
 		DIRECT_CALL_GDSCRIPT_LAMBDA,
+		DIRECT_CALL_BIND, // CallableCustomBind
 	};
 
 protected:

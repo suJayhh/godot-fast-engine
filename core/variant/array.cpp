@@ -37,10 +37,13 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, String);
 #include "core/math/math_funcs.h"
 #include "core/object/script_language.h"
 #include "core/templates/hashfuncs.h"
+#include "core/templates/local_vector.h"
+#include "core/templates/sort_array.h"
 #include "core/templates/vector.h"
 #include "core/variant/callable.h"
 #include "core/variant/container_type_validate.h"
 #include "core/variant/dictionary.h"
+#include "core/variant/variant_internal.h"
 
 struct ArrayPrivate {
 	SafeRefCount refcount;
@@ -344,11 +347,53 @@ void Array::fill(const Variant &p_value) {
 	_p->array.fill(std::move(value));
 }
 
+// The first element equal to the value, or -1.
+// Strings are also equal to a `StringName` with the same text if `STRING_LIKE`.
+template <bool STRING_LIKE>
+static int64_t _find_element(const Variant *p_elements, int64_t p_size, const Variant &p_value, int64_t p_from) {
+	switch (p_value.get_type()) {
+		case Variant::INT: {
+			const int64_t value = *VariantInternal::get_int(&p_value);
+			for (int64_t i = p_from; i < p_size; i++) {
+				if (p_elements[i].get_type() == Variant::INT && *VariantInternal::get_int(&p_elements[i]) == value) {
+					return i;
+				}
+			}
+			return -1;
+		}
+		case Variant::OBJECT: {
+			if (!p_value.get_validated_object()) {
+				break; // All of the freed objects are equal.
+			}
+			// The object exists, so only elements with the same ID can be equal to it.
+			const ObjectID id = VariantInternal::get_object_id(&p_value);
+			for (int64_t i = p_from; i < p_size; i++) {
+				if (p_elements[i].get_type() == Variant::OBJECT && VariantInternal::get_object_id(&p_elements[i]) == id) {
+					return i;
+				}
+			}
+			return -1;
+		}
+		default: {
+		} break;
+	}
+
+	for (int64_t i = p_from; i < p_size; i++) {
+		if (STRING_LIKE ? StringLikeVariantComparator::compare(p_elements[i], p_value) : p_elements[i] == p_value) {
+			return i;
+		}
+	}
+	return -1;
+}
+
 void Array::erase(const Variant &p_value) {
 	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
-	Variant value = p_value;
-	ERR_FAIL_COND(!_p->typed.validate(value, "erase"));
-	_p->array.erase(value);
+	const ValidatedVariant value(_p->typed, p_value, "erase");
+	ERR_FAIL_COND(!value.valid);
+	const int64_t index = _find_element<false>(_p->array.ptr(), _p->array.size(), *value, 0);
+	if (index != -1) {
+		_p->array.remove_at(index);
+	}
 }
 
 Variant Array::front() const {
@@ -370,23 +415,14 @@ int Array::find(const Variant &p_value, int p_from) const {
 	if (_p->array.is_empty()) {
 		return -1;
 	}
-	Variant value = p_value;
-	ERR_FAIL_COND_V(!_p->typed.validate(value, "find"), -1);
+	const ValidatedVariant value(_p->typed, p_value, "find");
+	ERR_FAIL_COND_V(!value.valid, -1);
 
-	int ret = -1;
-
-	if (p_from < 0 || size() == 0) {
-		return ret;
+	if (p_from < 0) {
+		return -1;
 	}
 
-	for (int i = p_from; i < size(); i++) {
-		if (StringLikeVariantComparator::compare(_p->array[i], value)) {
-			ret = i;
-			break;
-		}
-	}
-
-	return ret;
+	return _find_element<true>(_p->array.ptr(), _p->array.size(), *value, p_from);
 }
 
 int Array::find_custom(const Callable &p_callable, int p_from) const {
@@ -495,10 +531,10 @@ int Array::count(const Variant &p_value) const {
 }
 
 bool Array::has(const Variant &p_value) const {
-	Variant value = p_value;
-	ERR_FAIL_COND_V(!_p->typed.validate(value, "use 'has'"), false);
+	const ValidatedVariant value(_p->typed, p_value, "use 'has'");
+	ERR_FAIL_COND_V(!value.valid, false);
 
-	return find(value) != -1;
+	return _find_element<true>(_p->array.ptr(), _p->array.size(), *value, 0) != -1;
 }
 
 void Array::remove_at(int p_pos) {
@@ -730,9 +766,76 @@ struct _ArrayVariantSort {
 	}
 };
 
+struct _ArrayVariantPointerSort {
+	_FORCE_INLINE_ bool operator()(const Variant *p_l, const Variant *p_r) const {
+		if (p_l->get_type() == Variant::STRING && p_r->get_type() == Variant::STRING) {
+			return *VariantInternal::get_string(p_l) < *VariantInternal::get_string(p_r);
+		}
+		return _ArrayVariantSort()(*p_l, *p_r);
+	}
+};
+
+// Sorting a copy of the values, or pointers to the elements, avoids moving the elements themselves around.
+// The order only depends on the results of the comparisons, so it's the same as when sorting the elements.
+template <typename T>
+static void _sort_values(Variant *p_elements, int64_t p_size) {
+	LocalVector<T, int64_t> values;
+	values.resize_uninitialized(p_size);
+	for (int64_t i = 0; i < p_size; i++) {
+		values[i] = VariantInternalAccessor<T>::get(&p_elements[i]);
+	}
+
+	SortArray<T> sorter;
+	sorter.sort(values.ptr(), p_size);
+
+	for (int64_t i = 0; i < p_size; i++) {
+		VariantInternalAccessor<T>::get(&p_elements[i]) = values[i];
+	}
+}
+
 void Array::sort() {
 	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
-	_p->array.sort_custom<_ArrayVariantSort>();
+
+	const int64_t array_size = _p->array.size();
+	if (array_size < 2) {
+		return;
+	}
+
+	Variant *elements = _p->array.ptrw();
+	const Variant::Type type = elements[0].get_type();
+	if (type == Variant::INT || type == Variant::FLOAT) {
+		int64_t same_type_count = 1;
+		while (same_type_count < array_size && elements[same_type_count].get_type() == type) {
+			same_type_count++;
+		}
+
+		if (same_type_count == array_size) {
+			if (type == Variant::INT) {
+				_sort_values<int64_t>(elements, array_size);
+			} else {
+				_sort_values<double>(elements, array_size);
+			}
+			return;
+		}
+	}
+
+	LocalVector<const Variant *, int64_t> order;
+	order.resize_uninitialized(array_size);
+	for (int64_t i = 0; i < array_size; i++) {
+		order[i] = &elements[i];
+	}
+
+	SortArray<const Variant *, _ArrayVariantPointerSort> sorter;
+	sorter.sort(order.ptr(), array_size);
+
+	// Relocate the elements, like `CowData` does.
+	const size_t bytes = array_size * sizeof(Variant);
+	Variant *sorted = (Variant *)memalloc(bytes);
+	for (int64_t i = 0; i < array_size; i++) {
+		memcpy((void *)&sorted[i], (const void *)order[i], sizeof(Variant));
+	}
+	memcpy((void *)elements, (const void *)sorted, bytes);
+	memfree(sorted);
 }
 
 void Array::sort_custom(const Callable &p_callable) {

@@ -33,6 +33,7 @@
 TEST_FORCE_LINK(test_array)
 
 #include "core/object/callable_mp.h"
+#include "core/object/ref_counted.h"
 #include "core/variant/array.h"
 #include "core/variant/typed_array.h"
 #include "tests/test_tools.h"
@@ -228,6 +229,78 @@ TEST_CASE("[Array] sort() and bsearch()") {
 
 static bool _order_descending(int p_a, int p_b) {
 	return p_b < p_a;
+}
+
+TEST_CASE("[Array] sort() gives the same order for each type as comparing the elements") {
+	const auto is_sorted = [](const Array &p_array) {
+		for (int i = 1; i < p_array.size(); i++) {
+			if (bool(Variant::evaluate(Variant::OP_LESS, p_array[i], p_array[i - 1]))) {
+				return false;
+			}
+		}
+		return true;
+	};
+
+	Array ints, floats, strings, numbers;
+	for (int i = 0; i < 200; i++) {
+		const int value = (i * 7919) % 101 - 50;
+		ints.push_back(value);
+		floats.push_back(value * 0.5);
+		strings.push_back(itos(value));
+		numbers.push_back(i % 2 ? Variant(value) : Variant(value * 0.25));
+	}
+
+	for (Array array : { ints, floats, strings, numbers }) {
+		const Array original = array.duplicate();
+		array.sort();
+		CHECK(is_sorted(array));
+		CHECK(array.size() == original.size());
+		for (const Variant &element : original) {
+			CHECK(array.count(element) == original.count(element));
+		}
+	}
+
+	// Other arrays sharing the same elements aren't affected.
+	Array shared = { 3, 1, 2 };
+	const Array slice = shared.slice(0);
+	shared.sort();
+	CHECK(shared == Array({ 1, 2, 3 }));
+	CHECK(slice == Array({ 3, 1, 2 }));
+}
+
+TEST_CASE("[Array] Searching objects") {
+	Object *first = memnew(Object);
+	Object *second = memnew(Object);
+	Object *freed = memnew(Object);
+	Ref<RefCounted> ref;
+	ref.instantiate();
+
+	Array array = { 1, first, "text", freed, second, ref, Variant() };
+	memdelete(freed);
+
+	CHECK(array.find(first) == 1);
+	CHECK(array.find(second) == 4);
+	CHECK(array.find(ref) == 5);
+	CHECK(array.has(second));
+	CHECK_FALSE(array.has(Ref<RefCounted>(memnew(RefCounted))));
+	// A freed object is equal to a null one, but not to a null value.
+	CHECK(array.find((Object *)nullptr) == 3);
+	CHECK(array.find(Variant()) == 6);
+
+	array.erase(first);
+	CHECK(array.size() == 6);
+	CHECK_FALSE(array.has(first));
+
+	memdelete(first);
+	memdelete(second);
+}
+
+TEST_CASE("[Array] erase() doesn't treat different types of strings as equal") {
+	Array array = { StringName("a"), "a" };
+	CHECK(array.find("a") == 0);
+	array.erase("a");
+	CHECK(array.size() == 1);
+	CHECK(array[0].get_type() == Variant::STRING_NAME);
 }
 
 TEST_CASE("[Array] sort_custom() and bsearch_custom()") {

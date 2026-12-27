@@ -56,8 +56,11 @@ public:
 	virtual int get_bound_arguments_count() const override;
 	virtual void get_bound_arguments(Vector<Variant> &r_arguments) const override;
 	virtual int get_unbound_arguments_count() const override;
-	Callable get_callable() { return callable; }
-	Vector<Variant> get_binds() { return binds; }
+	const Callable &get_callable() const { return callable; }
+	const Vector<Variant> &get_binds() const { return binds; }
+
+	// Same as `call()`, but it's an error if it isn't valid. Doesn't look up the method twice.
+	void call_if_valid(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const;
 
 	CallableCustomBind(const Callable &p_callable, const Vector<Variant> &p_binds);
 };

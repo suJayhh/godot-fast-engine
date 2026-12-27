@@ -35,6 +35,7 @@
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
+#include "core/variant/callable_bind.h"
 
 #ifdef DEBUG_ENABLED
 
@@ -565,6 +566,39 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 	return nullptr;
 }
 
+// Not inlined, as the memory from `alloca()` is only released when returning.
+_NO_INLINE_ void GDScriptFunction::_call_bound(const CallableCustomBind *p_bind, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
+	const Callable &callable = p_bind->get_callable();
+	Object *obj = callable.is_standard() ? ObjectDB::get_instance(callable.get_object_id()) : nullptr;
+	if (likely(obj)) {
+		const InlineCache::Entry *entry = p_cache.find_callable(obj, callable.get_standard_method());
+		if (likely(entry)) {
+			const Vector<Variant> &binds = p_bind->get_binds();
+			const int bind_count = binds.size();
+			const Variant *binds_ptr = binds.ptr();
+			const Variant **args = (const Variant **)alloca(sizeof(Variant *) * (p_argcount + bind_count));
+			for (int i = 0; i < p_argcount; i++) {
+				args[i] = p_args[i];
+			}
+			for (int i = 0; i < bind_count; i++) {
+				args[p_argcount + i] = &binds_ptr[i];
+			}
+
+#ifdef DEBUG_ENABLED
+			_ObjectDebugLock debug_lock(obj);
+#endif
+			if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+				r_ret = entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), args, p_argcount + bind_count, r_err);
+			} else {
+				r_ret = entry->method->call(obj, args, p_argcount + bind_count, r_err);
+			}
+			return;
+		}
+		p_cache.add_callable(obj, callable.get_standard_method());
+	}
+	p_bind->call_if_valid(p_args, p_argcount, r_ret, r_err);
+}
+
 // Same as calling the method through `Variant::callp()`.
 _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
 	if (p_base->get_type() == Variant::OBJECT) {
@@ -610,10 +644,16 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 				}
 				p_cache.add_callable(obj, callable.get_standard_method());
 			}
-		} else if (callable.is_custom() && callable.get_custom()->get_direct_call_type() == CallableCustom::DIRECT_CALL_GDSCRIPT_LAMBDA) {
-			GDScriptFunction *function = static_cast<const GDScriptLambdaCallable *>(callable.get_custom())->get_direct_function();
-			if (likely(function)) {
-				r_ret = function->call(nullptr, p_args, p_argcount, r_err);
+		} else if (callable.is_custom()) {
+			const CallableCustom *custom = callable.get_custom();
+			if (custom->get_direct_call_type() == CallableCustom::DIRECT_CALL_GDSCRIPT_LAMBDA) {
+				GDScriptFunction *function = static_cast<const GDScriptLambdaCallable *>(custom)->get_direct_function();
+				if (likely(function)) {
+					r_ret = function->call(nullptr, p_args, p_argcount, r_err);
+					return;
+				}
+			} else if (custom->get_direct_call_type() == CallableCustom::DIRECT_CALL_BIND) {
+				_call_bound(static_cast<const CallableCustomBind *>(custom), p_cache, p_args, p_argcount, r_ret, r_err);
 				return;
 			}
 		}

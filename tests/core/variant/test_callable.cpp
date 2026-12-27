@@ -195,4 +195,37 @@ TEST_CASE("[Callable] Bound and unbound argument count") {
 	memdelete(test_instance);
 }
 
+TEST_CASE("[Callable] Calling bound callables that aren't valid") {
+	TestBoundUnboundArgumentCount *test_instance = memnew(TestBoundUnboundArgumentCount);
+	const Variant arg = 7;
+	const Variant *args[] = { &arg };
+	Variant ret;
+	Callable::CallError error;
+
+	const Callable valid = Callable(test_instance, "test_func").bind(1);
+	valid.callp(args, 1, ret, error);
+	CHECK(error.error == Callable::CallError::CALL_OK);
+
+	const Callable missing_method = Callable(test_instance, "missing").bind(1);
+	CHECK_FALSE(missing_method.is_valid());
+	missing_method.callp(args, 1, ret, error);
+	CHECK(error.error == Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL);
+	CHECK(ret == Variant());
+
+	// The method exists, but the one it's asked to call doesn't.
+	const Callable indirect = Callable(test_instance, "call").bind(1);
+	const Variant missing_name = StringName("missing");
+	const Variant *indirect_args[] = { &missing_name };
+	indirect.callp(indirect_args, 1, ret, error);
+	CHECK(error.error == Callable::CallError::CALL_ERROR_INVALID_METHOD);
+
+	const Callable null_callable = Callable().bind(1);
+	null_callable.callp(args, 1, ret, error);
+	CHECK(error.error == Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL);
+
+	memdelete(test_instance);
+	valid.callp(args, 1, ret, error);
+	CHECK(error.error == Callable::CallError::CALL_ERROR_INSTANCE_IS_NULL);
+}
+
 } // namespace TestCallable
