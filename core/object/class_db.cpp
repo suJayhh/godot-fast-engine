@@ -236,9 +236,22 @@ bool ClassDB::_is_parent_class(const StringName &p_class, const StringName &p_in
 }
 
 bool ClassDB::is_parent_class(const StringName &p_class, const StringName &p_inherits) {
+	static constexpr bool RESULTS[2] = { false, true };
+
+	LookupCache::Query cache_query(p_class, p_inherits, LookupCache::KIND_INHERITS);
+	const bool *cached_result = static_cast<const bool *>(cache_query.get());
+	if (likely(cached_result)) {
+		return *cached_result;
+	}
+
 	Locker::Lock lock(Locker::STATE_READ);
 
-	return _is_parent_class(p_class, p_inherits);
+	const bool result = _is_parent_class(p_class, p_inherits);
+	// Only classes keep their names alive.
+	if (classes.has(p_class) && classes.has(p_inherits)) {
+		cache_query.set(&RESULTS[result]);
+	}
+	return result;
 }
 
 // This function only sorts items added by this function.

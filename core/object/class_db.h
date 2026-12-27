@@ -200,6 +200,7 @@ public:
 			KIND_METHOD, // MethodBind
 			KIND_PROPERTY_SET, // PropertySetGet
 			KIND_PROPERTY_GET, // PropertySetGet
+			KIND_INHERITS, // A `bool`, whether the class with the first name inherits the one with the second.
 			KIND_CLASS, // ClassInfo, only the exposed ones that can be instantiated. The name is also the one of the class.
 		};
 

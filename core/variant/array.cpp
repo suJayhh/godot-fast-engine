@@ -756,6 +756,10 @@ bool Array::all(const Callable &p_callable) const {
 
 struct _ArrayVariantSort {
 	_FORCE_INLINE_ bool operator()(const Variant &p_l, const Variant &p_r) const {
+		if (p_l.get_type() == Variant::STRING && p_r.get_type() == Variant::STRING) {
+			return *VariantInternal::get_string(&p_l) < *VariantInternal::get_string(&p_r);
+		}
+
 		bool valid = false;
 		Variant res;
 		Variant::evaluate(Variant::OP_LESS, p_l, p_r, res, valid);
@@ -766,17 +770,58 @@ struct _ArrayVariantSort {
 	}
 };
 
-struct _ArrayVariantPointerSort {
-	_FORCE_INLINE_ bool operator()(const Variant *p_l, const Variant *p_r) const {
-		if (p_l->get_type() == Variant::STRING && p_r->get_type() == Variant::STRING) {
-			return *VariantInternal::get_string(p_l) < *VariantInternal::get_string(p_r);
-		}
-		return _ArrayVariantSort()(*p_l, *p_r);
-	}
+// Sorting pointers to the elements, or a copy of their values, avoids moving the elements themselves around.
+// The order only depends on the results of the comparisons, so it's the same as when sorting the elements.
+// They are always validated, as not all of the values can be ordered (e.g. NaN, or ones with different types).
+
+template <typename Comparator>
+struct _PointedVariantComparator {
+	Comparator compare;
+
+	_FORCE_INLINE_ bool operator()(const Variant *p_l, const Variant *p_r) const { return compare(*p_l, *p_r); }
 };
 
-// Sorting a copy of the values, or pointers to the elements, avoids moving the elements themselves around.
-// The order only depends on the results of the comparisons, so it's the same as when sorting the elements.
+template <typename Comparator>
+static void _sort_elements(Vector<Variant> &r_array, const Comparator &p_comparator) {
+	// This reference keeps the elements in place, even if comparing them ends up modifying the array.
+	Vector<Variant> elements = r_array;
+	const Variant *elements_ptr = elements.ptr();
+	const int64_t size = elements.size();
+
+	LocalVector<const Variant *, int64_t> order;
+	order.resize_uninitialized(size);
+	for (int64_t i = 0; i < size; i++) {
+		order[i] = &elements_ptr[i];
+	}
+
+	SortArray<const Variant *, _PointedVariantComparator<Comparator>, true> sorter{ { p_comparator } };
+	sorter.sort(order.ptr(), size);
+
+	if (unlikely(r_array.ptr() != elements_ptr)) {
+		// It was modified, so the elements can't be reused.
+		Vector<Variant> sorted;
+		sorted.resize(size);
+		Variant *sorted_ptr = sorted.ptrw();
+		for (int64_t i = 0; i < size; i++) {
+			sorted_ptr[i] = *order[i];
+		}
+		r_array = sorted;
+		return;
+	}
+
+	elements = Vector<Variant>();
+	Variant *array_ptr = r_array.ptrw(); // Not the same as before if there are more references.
+
+	// Relocate the elements, like `CowData` does.
+	const size_t bytes = size * sizeof(Variant);
+	uint8_t *sorted = (uint8_t *)memalloc(bytes);
+	for (int64_t i = 0; i < size; i++) {
+		memcpy(sorted + i * sizeof(Variant), (const void *)&array_ptr[order[i] - elements_ptr], sizeof(Variant));
+	}
+	memcpy((void *)array_ptr, sorted, bytes);
+	memfree(sorted);
+}
+
 template <typename T>
 static void _sort_values(Variant *p_elements, int64_t p_size) {
 	LocalVector<T, int64_t> values;
@@ -785,7 +830,7 @@ static void _sort_values(Variant *p_elements, int64_t p_size) {
 		values[i] = VariantInternalAccessor<T>::get(&p_elements[i]);
 	}
 
-	SortArray<T> sorter;
+	SortArray<T, Comparator<T>, true> sorter;
 	sorter.sort(values.ptr(), p_size);
 
 	for (int64_t i = 0; i < p_size; i++) {
@@ -819,28 +864,15 @@ void Array::sort() {
 		}
 	}
 
-	LocalVector<const Variant *, int64_t> order;
-	order.resize_uninitialized(array_size);
-	for (int64_t i = 0; i < array_size; i++) {
-		order[i] = &elements[i];
-	}
-
-	SortArray<const Variant *, _ArrayVariantPointerSort> sorter;
-	sorter.sort(order.ptr(), array_size);
-
-	// Relocate the elements, like `CowData` does.
-	const size_t bytes = array_size * sizeof(Variant);
-	Variant *sorted = (Variant *)memalloc(bytes);
-	for (int64_t i = 0; i < array_size; i++) {
-		memcpy((void *)&sorted[i], (const void *)order[i], sizeof(Variant));
-	}
-	memcpy((void *)elements, (const void *)sorted, bytes);
-	memfree(sorted);
+	_sort_elements(_p->array, _ArrayVariantSort());
 }
 
 void Array::sort_custom(const Callable &p_callable) {
 	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
-	_p->array.sort_custom<CallableComparator, true>(p_callable);
+	if (_p->array.size() < 2) {
+		return;
+	}
+	_sort_elements(_p->array, CallableComparator{ p_callable });
 }
 
 void Array::shuffle() {
