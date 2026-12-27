@@ -429,24 +429,51 @@ void ResourceLoaderText::_count_resources() {
 	resources_total = 0;
 	resource_current = 0;
 
+	// Only count resources that contribute to progress
+	// (ext_resources are loaded asynchronously and don't count).
+	// Note: nodes are all parsed together as part of the main resource (PackedScene),
+	// so they only contribute 1 to the progress count, not one per node.
+	const Span<char> sub_resource_tag("[sub_resource ", 14);
+	const Span<char> main_resource_tag("[resource]", 10);
+	const Span<char> node_tag("[node ", 6);
 	bool has_main_resource = false;
-	while (!scan_f->eof_reached()) {
-		String line = scan_f->get_line().strip_edges();
 
-		// Only count resources that contribute to progress
-		// (ext_resources are loaded asynchronously and don't count).
-		// Note: nodes are all parsed together as part of the main resource (PackedScene),
-		// so they only contribute 1 to the progress count, not one per node.
-		if (line.begins_with("[sub_resource ")) {
+	// Only the start of each line matters, so read the file in blocks instead of line by line.
+	constexpr uint32_t LINE_START_SIZE = 14;
+	char line_start[LINE_START_SIZE];
+	uint32_t line_start_length = 0;
+
+	auto is_tag = [&](const Span<char> &p_tag) {
+		return line_start_length >= p_tag.size() && memcmp(line_start, p_tag.ptr(), p_tag.size()) == 0;
+	};
+	auto end_line = [&]() {
+		if (is_tag(sub_resource_tag)) {
 			resources_total++;
-		} else if (line.begins_with("[resource]") || line.begins_with("[node ")) {
+		} else if (!has_main_resource && (is_tag(main_resource_tag) || is_tag(node_tag))) {
 			// Main resource or scene with nodes - only count once.
-			if (!has_main_resource) {
-				resources_total++;
-				has_main_resource = true;
+			resources_total++;
+			has_main_resource = true;
+		}
+		line_start_length = 0;
+	};
+
+	LocalVector<uint8_t> buffer;
+	buffer.resize(65536);
+	while (true) {
+		const uint64_t length = scan_f->get_buffer(buffer.ptr(), buffer.size());
+		if (length == 0 || length > buffer.size()) {
+			break;
+		}
+		for (uint64_t i = 0; i < length; i++) {
+			const uint8_t c = buffer[i];
+			if (c == '\n' || c == '\r' || c == '\0') {
+				end_line();
+			} else if (line_start_length < LINE_START_SIZE && (line_start_length > 0 || c > 32)) { // Skip the indentation.
+				line_start[line_start_length++] = c;
 			}
 		}
 	}
+	end_line();
 }
 
 Error ResourceLoaderText::load() {
@@ -920,8 +947,8 @@ void ResourceLoaderText::set_translation_remapped(bool p_remapped) {
 	translation_remapped = p_remapped;
 }
 
-ResourceLoaderText::ResourceLoaderText() :
-		stream(false), format_version(FORMAT_VERSION) {}
+ResourceLoaderText::ResourceLoaderText(bool p_readahead_enabled) :
+		stream(p_readahead_enabled), format_version(FORMAT_VERSION) {}
 
 void ResourceLoaderText::get_dependencies(Ref<FileAccess> p_f, List<String> *p_dependencies, bool p_add_types) {
 	open(p_f);
@@ -1601,7 +1628,7 @@ Error ResourceFormatLoaderText::rename_dependencies(const String &p_path, const 
 			ERR_FAIL_V(ERR_CANT_OPEN);
 		}
 
-		ResourceLoaderText loader;
+		ResourceLoaderText loader(false); // The position in the file is needed, so it can't read ahead.
 		loader.local_path = ProjectSettings::get_singleton()->localize_path(p_path);
 		loader.res_path = loader.local_path;
 		err = loader.rename_dependencies(f, p_path, p_map);
