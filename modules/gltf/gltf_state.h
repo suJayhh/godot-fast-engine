@@ -107,6 +107,7 @@ protected:
 	Vector<Ref<GLTFCamera>> cameras;
 	Vector<Ref<GLTFLight>> lights;
 	HashSet<String> unique_names;
+	HashMap<String, int> next_unique_name_index; // All lower indices are already in use.
 	HashSet<String> unique_animation_names;
 
 	Vector<Ref<GLTFSkeleton>> skeletons;
@@ -291,7 +292,10 @@ public:
 	void set_lights_bind(const TypedArray<GLTFLight> &p_lights);
 
 	const HashSet<String> &get_unique_names() const { return unique_names; }
-	void set_unique_names(const HashSet<String> &p_unique_names) { unique_names = p_unique_names; }
+	void set_unique_names(const HashSet<String> &p_unique_names) {
+		unique_names = p_unique_names;
+		next_unique_name_index.clear();
+	}
 	TypedArray<String> get_unique_names_bind() const;
 	void set_unique_names_bind(const TypedArray<String> &p_unique_names);
 

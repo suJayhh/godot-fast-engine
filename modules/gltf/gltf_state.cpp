@@ -332,6 +332,7 @@ TypedArray<String> GLTFState::get_unique_names_bind() const {
 
 void GLTFState::set_unique_names_bind(const TypedArray<String> &p_unique_names) {
 	GLTFTemplateConvert::set_from_array(unique_names, p_unique_names);
+	next_unique_name_index.clear();
 }
 
 TypedArray<String> GLTFState::get_unique_animation_names_bind() const {
