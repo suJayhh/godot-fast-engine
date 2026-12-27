@@ -255,9 +255,24 @@ JoltJobSystem::JoltJobSystem() :
 }
 
 JoltJobSystem::~JoltJobSystem() {
-	for (const int64_t task_id : worker_tasks) {
+	// Workers can still start another one until they're done, so check again after each of them.
+	while (true) {
+		int64_t task_id = 0;
+
+		{
+			MutexLock lock(queue_mutex);
+			if (worker_tasks.is_empty()) {
+				break;
+			}
+			task_id = worker_tasks[worker_tasks.size() - 1];
+			worker_tasks.resize(worker_tasks.size() - 1);
+		}
+
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id);
 	}
+
+	// The list of completed jobs outlives this job system, so don't leave any of its jobs in there.
+	_reclaim_jobs();
 }
 
 void JoltJobSystem::pre_step() {
