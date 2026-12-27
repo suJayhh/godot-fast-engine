@@ -73,6 +73,7 @@ private:
 	bool _static = true;
 
 	SelfList<GodotCollisionObject2D> pending_shape_update_list;
+	bool _shape_aabbs_outdated = false;
 
 	void _update_shapes();
 
@@ -84,6 +85,8 @@ protected:
 		transform = p_transform;
 		if (p_update_shapes) {
 			_update_shapes();
+		} else {
+			_shape_aabbs_outdated = true;
 		}
 	}
 	_FORCE_INLINE_ void _set_inv_transform(const Transform2D &p_transform) { inv_transform = p_transform; }
@@ -128,6 +131,8 @@ public:
 		CRASH_BAD_INDEX(p_index, shapes.size());
 		return shapes[p_index].aabb_cache;
 	}
+	// Whether the shapes are where their bounding boxes say, which isn't the case until the next update after some changes.
+	_FORCE_INLINE_ bool are_shape_aabbs_up_to_date() const { return !_shape_aabbs_outdated && !pending_shape_update_list.in_list(); }
 
 	_FORCE_INLINE_ const Transform2D &get_transform() const { return transform; }
 	_FORCE_INLINE_ const Transform2D &get_inv_transform() const { return inv_transform; }

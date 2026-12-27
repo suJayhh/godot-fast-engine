@@ -33,16 +33,23 @@
 #include "godot_area_3d.h"
 #include "godot_collision_object_3d.h"
 
+#include "core/templates/local_vector.h"
+#include "core/templates/pair.h"
 #include "core/templates/vset.h"
 
 class GodotConstraint3D;
 class GodotPhysicsDirectBodyState3D;
 
 class GodotBody3D : public GodotCollisionObject3D {
+	// These are the ones needed when going through the constraints of a space, so keep them together.
+	uint64_t island_step = 0;
 	PhysicsServer3D::BodyMode mode = PhysicsServer3D::BODY_MODE_RIGID;
 
 	Vector3 linear_velocity;
 	Vector3 angular_velocity;
+
+	Vector3 biased_linear_velocity;
+	Vector3 biased_angular_velocity;
 
 	Vector3 prev_linear_velocity;
 	Vector3 prev_angular_velocity;
@@ -50,8 +57,6 @@ class GodotBody3D : public GodotCollisionObject3D {
 	Vector3 constant_linear_velocity;
 	Vector3 constant_angular_velocity;
 
-	Vector3 biased_linear_velocity;
-	Vector3 biased_angular_velocity;
 	real_t mass = 1.0;
 	real_t bounce = 0.0;
 	real_t friction = 1.0;
@@ -111,7 +116,7 @@ class GodotBody3D : public GodotCollisionObject3D {
 	virtual void _shapes_changed() override;
 	Transform3D new_transform;
 
-	HashMap<GodotConstraint3D *, int> constraint_map;
+	LocalVector<Pair<GodotConstraint3D *, int>> constraint_list;
 
 	Vector<AreaCMP> areas;
 
@@ -142,8 +147,6 @@ class GodotBody3D : public GodotCollisionObject3D {
 	ForceIntegrationCallbackData *fi_callback_data = nullptr;
 
 	GodotPhysicsDirectBodyState3D *direct_state = nullptr;
-
-	uint64_t island_step = 0;
 
 	void _update_transform_dependent();
 
@@ -195,10 +198,25 @@ public:
 	_FORCE_INLINE_ uint64_t get_island_step() const { return island_step; }
 	_FORCE_INLINE_ void set_island_step(uint64_t p_step) { island_step = p_step; }
 
-	_FORCE_INLINE_ void add_constraint(GodotConstraint3D *p_constraint, int p_pos) { constraint_map[p_constraint] = p_pos; }
-	_FORCE_INLINE_ void remove_constraint(GodotConstraint3D *p_constraint) { constraint_map.erase(p_constraint); }
-	const HashMap<GodotConstraint3D *, int> &get_constraint_map() const { return constraint_map; }
-	_FORCE_INLINE_ void clear_constraint_map() { constraint_map.clear(); }
+	_FORCE_INLINE_ void add_constraint(GodotConstraint3D *p_constraint, int p_pos) {
+		// The same body can be on both sides, but in that case this is called right after the first one.
+		if (!constraint_list.is_empty() && constraint_list[constraint_list.size() - 1].first == p_constraint) {
+			constraint_list[constraint_list.size() - 1].second = p_pos;
+			return;
+		}
+		constraint_list.push_back({ p_constraint, p_pos });
+	}
+	_FORCE_INLINE_ void remove_constraint(GodotConstraint3D *p_constraint) {
+		const uint32_t constraint_count = constraint_list.size();
+		for (uint32_t i = 0; i < constraint_count; i++) {
+			if (constraint_list[i].first == p_constraint) {
+				constraint_list.remove_at(i);
+				return;
+			}
+		}
+	}
+	const LocalVector<Pair<GodotConstraint3D *, int>> &get_constraint_list() const { return constraint_list; }
+	_FORCE_INLINE_ void clear_constraint_list() { constraint_list.clear(); }
 
 	_FORCE_INLINE_ void set_omit_force_integration(bool p_omit_force_integration) { omit_force_integration = p_omit_force_integration; }
 	_FORCE_INLINE_ bool get_omit_force_integration() const { return omit_force_integration; }
@@ -219,6 +237,9 @@ public:
 
 	_FORCE_INLINE_ const Vector3 &get_biased_linear_velocity() const { return biased_linear_velocity; }
 	_FORCE_INLINE_ const Vector3 &get_biased_angular_velocity() const { return biased_angular_velocity; }
+
+	_FORCE_INLINE_ void set_biased_linear_velocity(const Vector3 &p_velocity) { biased_linear_velocity = p_velocity; }
+	_FORCE_INLINE_ void set_biased_angular_velocity(const Vector3 &p_velocity) { biased_angular_velocity = p_velocity; }
 
 	_FORCE_INLINE_ void apply_central_impulse(const Vector3 &p_impulse) {
 		linear_velocity += p_impulse * _inv_mass;

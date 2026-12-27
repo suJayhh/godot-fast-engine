@@ -33,7 +33,7 @@
 #include "godot_area_2d.h"
 #include "godot_collision_object_2d.h"
 
-#include "core/templates/list.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/pair.h"
 #include "core/templates/vset.h"
 
@@ -41,6 +41,8 @@ class GodotConstraint2D;
 class GodotPhysicsDirectBodyState2D;
 
 class GodotBody2D : public GodotCollisionObject2D {
+	// These are the ones needed when going through the constraints of a space, so keep them together.
+	uint64_t island_step = 0;
 	PhysicsServer2D::BodyMode mode = PhysicsServer2D::BODY_MODE_RIGID;
 
 	Vector2 biased_linear_velocity;
@@ -105,7 +107,7 @@ class GodotBody2D : public GodotCollisionObject2D {
 	virtual void _shapes_changed() override;
 	Transform2D new_transform;
 
-	List<Pair<GodotConstraint2D *, int>> constraint_list;
+	LocalVector<Pair<GodotConstraint2D *, int>> constraint_list;
 
 	struct AreaCMP {
 		GodotArea2D *area = nullptr;
@@ -148,8 +150,6 @@ class GodotBody2D : public GodotCollisionObject2D {
 	ForceIntegrationCallbackData *fi_callback_data = nullptr;
 
 	GodotPhysicsDirectBodyState2D *direct_state = nullptr;
-
-	uint64_t island_step = 0;
 
 	void _update_transform_dependent();
 
@@ -204,7 +204,7 @@ public:
 
 	_FORCE_INLINE_ void add_constraint(GodotConstraint2D *p_constraint, int p_pos) { constraint_list.push_back({ p_constraint, p_pos }); }
 	_FORCE_INLINE_ void remove_constraint(GodotConstraint2D *p_constraint, int p_pos) { constraint_list.erase({ p_constraint, p_pos }); }
-	const List<Pair<GodotConstraint2D *, int>> &get_constraint_list() const { return constraint_list; }
+	const LocalVector<Pair<GodotConstraint2D *, int>> &get_constraint_list() const { return constraint_list; }
 	_FORCE_INLINE_ void clear_constraint_list() { constraint_list.clear(); }
 
 	_FORCE_INLINE_ void set_omit_force_integration(bool p_omit_force_integration) { omit_force_integration = p_omit_force_integration; }

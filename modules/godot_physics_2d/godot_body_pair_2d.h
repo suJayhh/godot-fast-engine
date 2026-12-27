@@ -55,33 +55,43 @@ class GodotBodyPair2D : public GodotConstraint2D {
 	GodotSpace2D *space = nullptr;
 
 	struct Contact {
-		Vector2 position;
+		// The ones used by `solve()` come first, so they share as few cache lines as possible.
 		Vector2 normal;
-		Vector2 local_A, local_B;
-		Vector2 acc_impulse; // accumulated impulse
+		Vector2 rA, rB;
+		Vector2 lever_A, lever_B; // Same as the ones above, but as seen when applying an impulse.
 		real_t acc_normal_impulse = 0.0; // accumulated normal impulse (Pn)
 		real_t acc_tangent_impulse = 0.0; // accumulated tangent impulse (Pt)
 		real_t acc_bias_impulse = 0.0; // accumulated normal impulse for position bias (Pnb)
 		real_t acc_bias_impulse_center_of_mass = 0.0; // accumulated normal impulse for position bias applied to com
+		Vector2 acc_impulse; // accumulated impulse
 		real_t mass_normal, mass_tangent = 0.0;
 		real_t bias = 0.0;
-
-		real_t depth = 0.0;
-		bool active = false;
-		bool used = false;
-		Vector2 rA, rB;
 		real_t bounce = 0.0;
+		bool active = false;
+
+		bool used = false;
+		real_t depth = 0.0;
+		Vector2 local_A, local_B;
 	};
 
-	Vector2 offset_B; //use local A coordinates to avoid numerical issues on collision detection
-
-	Vector2 sep_axis;
-	Contact contacts[MAX_CONTACTS];
 	int contact_count = 0;
 	bool collided = false;
 	bool check_ccd = false;
 	bool oneway_disabled = false;
 	bool report_contacts_only = false;
+
+	// Set by `pre_solve()` for the solver.
+	real_t solve_inv_mass_A = 0.0;
+	real_t solve_inv_mass_B = 0.0;
+	real_t solve_inv_inertia_A = 0.0;
+	real_t solve_inv_inertia_B = 0.0;
+	real_t solve_friction = 0.0;
+
+	Contact contacts[MAX_CONTACTS];
+
+	Vector2 offset_B; //use local A coordinates to avoid numerical issues on collision detection
+
+	Vector2 sep_axis;
 
 	bool _test_ccd(real_t p_step, GodotBody2D *p_A, int p_shape_A, const Transform2D &p_xform_A, GodotBody2D *p_B, int p_shape_B, const Transform2D &p_xform_B);
 	void _validate_contacts();

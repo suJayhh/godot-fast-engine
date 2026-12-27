@@ -32,6 +32,8 @@
 
 #include "godot_body_2d.h"
 
+#include "core/os/prefetch.h"
+
 class GodotConstraint2D {
 	GodotBody2D **_body_ptr;
 	int _body_count;
@@ -58,6 +60,13 @@ public:
 
 	_FORCE_INLINE_ void disable_collisions_between_bodies(const bool p_disabled) { disabled_collisions_between_bodies = p_disabled; }
 	_FORCE_INLINE_ bool is_disabled_collisions_between_bodies() const { return disabled_collisions_between_bodies; }
+
+	// The first cache lines are the ones which are always needed.
+	_FORCE_INLINE_ void prefetch_for_solve() const {
+		prefetch_read(this);
+		prefetch_read((const uint8_t *)this + 64);
+		prefetch_read((const uint8_t *)this + 128);
+	}
 
 	virtual bool setup(real_t p_step) = 0;
 	virtual bool pre_solve(real_t p_step) = 0;

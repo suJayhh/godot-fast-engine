@@ -34,12 +34,14 @@
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/os/prefetch.h"
 
 #define BODY_ISLAND_COUNT_RESERVE 128
 #define BODY_ISLAND_SIZE_RESERVE 512
 #define ISLAND_COUNT_RESERVE 128
 #define ISLAND_SIZE_RESERVE 512
 #define CONSTRAINT_COUNT_RESERVE 1024
+#define PREFETCH_DISTANCE 4
 
 void GodotStep3D::_populate_island(GodotBody3D *p_body, LocalVector<GodotBody3D *> &p_body_island, LocalVector<GodotConstraint3D *> &p_constraint_island) {
 	p_body->set_island_step(_step);
@@ -49,8 +51,15 @@ void GodotStep3D::_populate_island(GodotBody3D *p_body, LocalVector<GodotBody3D 
 		p_body_island.push_back(p_body);
 	}
 
-	for (const KeyValue<GodotConstraint3D *, int> &E : p_body->get_constraint_map()) {
-		GodotConstraint3D *constraint = E.key;
+	const LocalVector<Pair<GodotConstraint3D *, int>> &constraint_list = p_body->get_constraint_list();
+	const uint32_t constraint_count = constraint_list.size();
+	for (uint32_t index = 0; index < constraint_count; index++) {
+		if (index + PREFETCH_DISTANCE < constraint_count) {
+			prefetch_read(constraint_list[index + PREFETCH_DISTANCE].first);
+		}
+
+		const Pair<GodotConstraint3D *, int> &E = constraint_list[index];
+		GodotConstraint3D *constraint = E.first;
 		if (constraint->get_island_step() == _step) {
 			continue; // Already processed.
 		}
@@ -61,7 +70,7 @@ void GodotStep3D::_populate_island(GodotBody3D *p_body, LocalVector<GodotBody3D 
 
 		// Find connected rigid bodies.
 		for (int i = 0; i < constraint->get_body_count(); i++) {
-			if (i == E.value) {
+			if (i == E.second) {
 				continue;
 			}
 			GodotBody3D *other_body = constraint->get_body_ptr()[i];
@@ -140,6 +149,9 @@ void GodotStep3D::_solve_island(uint32_t p_island_index, void *p_userdata) {
 		for (int i = 0; i < iterations; i++) {
 			// Go through all iterations.
 			for (uint32_t constraint_index = 0; constraint_index < constraint_count; ++constraint_index) {
+				if (constraint_index + 1 < constraint_count) {
+					constraint_island[constraint_index + 1]->prefetch_for_solve();
+				}
 				constraint_island[constraint_index]->solve(delta);
 			}
 		}

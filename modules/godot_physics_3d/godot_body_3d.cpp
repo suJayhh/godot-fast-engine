@@ -738,13 +738,13 @@ void GodotBody3D::integrate_velocities(real_t p_step) {
 }
 
 void GodotBody3D::wakeup_neighbours() {
-	for (const KeyValue<GodotConstraint3D *, int> &E : constraint_map) {
-		const GodotConstraint3D *c = E.key;
+	for (const Pair<GodotConstraint3D *, int> &E : constraint_list) {
+		const GodotConstraint3D *c = E.first;
 		GodotBody3D **n = c->get_body_ptr();
 		int bc = c->get_body_count();
 
 		for (int i = 0; i < bc; i++) {
-			if (i == E.value) {
+			if (i == E.second) {
 				continue;
 			}
 			GodotBody3D *b = n[i];

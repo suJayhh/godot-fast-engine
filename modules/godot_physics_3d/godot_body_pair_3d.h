@@ -39,23 +39,24 @@
 class GodotBodyContact3D : public GodotConstraint3D {
 protected:
 	struct Contact {
-		Vector3 position;
+		// The ones used by `solve()` come first, so they share as few cache lines as possible.
 		Vector3 normal;
-		int index_A = 0, index_B = 0;
-		Vector3 local_A, local_B;
+		Vector3 rA, rB; // Offset in world orientation with respect to center of mass
+		Vector3 lever_A, lever_B; // Same as the ones above, but as seen when applying an impulse.
 		Vector3 acc_impulse; // accumulated impulse - only one of the object's impulse is needed as impulse_a == -impulse_b
-		real_t acc_normal_impulse = 0.0; // accumulated normal impulse (Pn)
 		Vector3 acc_tangent_impulse; // accumulated tangent impulse (Pt)
+		real_t acc_normal_impulse = 0.0; // accumulated normal impulse (Pn)
 		real_t acc_bias_impulse = 0.0; // accumulated normal impulse for position bias (Pnb)
 		real_t acc_bias_impulse_center_of_mass = 0.0; // accumulated normal impulse for position bias applied to com
 		real_t mass_normal = 0.0;
 		real_t bias = 0.0;
 		real_t bounce = 0.0;
-
-		real_t depth = 0.0;
 		bool active = false;
+
 		bool used = false;
-		Vector3 rA, rB; // Offset in world orientation with respect to center of mass
+		real_t depth = 0.0;
+		int index_A = 0, index_B = 0;
+		Vector3 local_A, local_B;
 	};
 
 	Vector3 sep_axis;
@@ -91,10 +92,10 @@ class GodotBodyPair3D : public GodotBodyContact3D {
 
 	bool report_contacts_only = false;
 
-	Vector3 offset_B; //use local A coordinates to avoid numerical issues on collision detection
-
-	Contact contacts[MAX_CONTACTS];
 	int contact_count = 0;
+	Contact contacts[MAX_CONTACTS];
+
+	Vector3 offset_B; //use local A coordinates to avoid numerical issues on collision detection
 
 	static void _contact_added_callback(const Vector3 &p_point_A, int p_index_A, const Vector3 &p_point_B, int p_index_B, const Vector3 &normal, void *p_userdata);
 

@@ -115,6 +115,20 @@ int GodotPhysicsDirectSpaceState2D::intersect_point(const PointParameters &p_par
 	return cc;
 }
 
+// The projection of the first point that a ray could have in common with a bounding box on its direction.
+// It's a bit less than that, for it to be safe to ignore everything that's further away than the closest result.
+static _FORCE_INLINE_ real_t _get_min_ray_projection(const Vector2 &p_from, const Vector2 &p_inv_direction, real_t p_from_projection, const Rect2 &p_aabb) {
+	real_t distance = 0;
+	for (int i = 0; i < 2; i++) {
+		// It's infinite if there's almost no movement in this axis, as that wouldn't be precise enough.
+		if (p_inv_direction[i] < (real_t)Math::INF) {
+			const real_t near_side = p_inv_direction[i] >= 0 ? p_aabb.position[i] : p_aabb.position[i] + p_aabb.size[i];
+			distance = MAX(distance, (near_side - p_from[i]) * p_inv_direction[i]);
+		}
+	}
+	return p_from_projection + distance - (real_t)0.0001 * (1 + p_from.length() + distance);
+}
+
 bool GodotPhysicsDirectSpaceState2D::intersect_ray(const RayParameters &p_parameters, RayResult &r_result) {
 	ERR_FAIL_COND_V(space->locked, false);
 
@@ -126,15 +140,40 @@ bool GodotPhysicsDirectSpaceState2D::intersect_ray(const RayParameters &p_parame
 
 	int amount = space->broadphase->cull_segment(begin, end, space->intersection_query_results, GodotSpace2D::INTERSECTION_QUERY_MAX, space->intersection_query_subindex_results);
 
-	//todo, create another array that references results, compute AABBs and check closest point to ray origin, sort, and stop evaluating results when beyond first collision
-
 	bool collided = false;
 	Vector2 res_point, res_normal;
 	int res_shape = -1;
 	const GodotCollisionObject2D *res_obj = nullptr;
 	real_t min_d = 1e10;
+	int res_index = -1;
 
-	for (int i = 0; i < amount; i++) {
+	// Start with the one that's most likely to be the closest, as then most of the others don't need to be tested.
+	// When the ray can hit from inside, the result is the first one that it starts inside of, so the order can't change.
+	const bool ignore_far = amount > 1 && !p_parameters.hit_from_inside;
+	real_t min_projections[GodotSpace2D::INTERSECTION_QUERY_MAX];
+	int first = 0;
+	if (ignore_far) {
+		const real_t begin_projection = normal.dot(begin);
+		Vector2 inv_normal;
+		for (int i = 0; i < 2; i++) {
+			inv_normal[i] = Math::abs(normal[i]) > (real_t)0.01 ? 1 / normal[i] : (real_t)Math::INF;
+		}
+		for (int i = 0; i < amount; i++) {
+			const GodotCollisionObject2D *col_obj = space->intersection_query_results[i];
+			min_projections[i] = _get_min_ray_projection(begin, inv_normal, begin_projection, col_obj->get_shape_aabb(space->intersection_query_subindex_results[i]));
+			if (min_projections[i] < min_projections[first]) {
+				first = i;
+			}
+		}
+	}
+
+	for (int n = 0; n < amount; n++) {
+		const int i = n == 0 ? first : (n <= first ? n - 1 : n);
+
+		if (ignore_far && min_projections[i] > min_d && space->intersection_query_results[i]->are_shape_aabbs_up_to_date()) {
+			continue;
+		}
+
 		if (!_can_collide_with(space->intersection_query_results[i], p_parameters.collision_mask, p_parameters.collide_with_bodies, p_parameters.collide_with_areas)) {
 			continue;
 		}
@@ -177,8 +216,9 @@ bool GodotPhysicsDirectSpaceState2D::intersect_ray(const RayParameters &p_parame
 
 			real_t ld = normal.dot(shape_point);
 
-			if (ld < min_d) {
+			if (ld < min_d || (ld == min_d && i < res_index)) {
 				min_d = ld;
+				res_index = i;
 				res_point = shape_point;
 				res_normal = inv_xform.basis_xform_inv(shape_normal).normalized();
 				res_shape = shape_idx;

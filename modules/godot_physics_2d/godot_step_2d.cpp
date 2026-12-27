@@ -34,12 +34,14 @@
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/os/prefetch.h"
 
 #define BODY_ISLAND_COUNT_RESERVE 128
 #define BODY_ISLAND_SIZE_RESERVE 512
 #define ISLAND_COUNT_RESERVE 128
 #define ISLAND_SIZE_RESERVE 512
 #define CONSTRAINT_COUNT_RESERVE 1024
+#define PREFETCH_DISTANCE 4
 
 void GodotStep2D::_populate_island(GodotBody2D *p_body, LocalVector<GodotBody2D *> &p_body_island, LocalVector<GodotConstraint2D *> &p_constraint_island) {
 	p_body->set_island_step(_step);
@@ -49,7 +51,14 @@ void GodotStep2D::_populate_island(GodotBody2D *p_body, LocalVector<GodotBody2D 
 		p_body_island.push_back(p_body);
 	}
 
-	for (const Pair<GodotConstraint2D *, int> &E : p_body->get_constraint_list()) {
+	const LocalVector<Pair<GodotConstraint2D *, int>> &constraint_list = p_body->get_constraint_list();
+	const uint32_t constraint_count = constraint_list.size();
+	for (uint32_t index = 0; index < constraint_count; index++) {
+		if (index + PREFETCH_DISTANCE < constraint_count) {
+			prefetch_read(constraint_list[index + PREFETCH_DISTANCE].first);
+		}
+
+		const Pair<GodotConstraint2D *, int> &E = constraint_list[index];
 		GodotConstraint2D *constraint = E.first;
 		if (constraint->get_island_step() == _step) {
 			continue; // Already processed.
@@ -94,10 +103,13 @@ void GodotStep2D::_pre_solve_island(LocalVector<GodotConstraint2D *> &p_constrai
 
 void GodotStep2D::_solve_island(uint32_t p_island_index, void *p_userdata) const {
 	const LocalVector<GodotConstraint2D *> &constraint_island = constraint_islands[p_island_index];
+	const uint32_t constraint_count = constraint_island.size();
 
 	for (int i = 0; i < iterations; i++) {
-		uint32_t constraint_count = constraint_island.size();
 		for (uint32_t constraint_index = 0; constraint_index < constraint_count; ++constraint_index) {
+			if (constraint_index + 1 < constraint_count) {
+				constraint_island[constraint_index + 1]->prefetch_for_solve();
+			}
 			constraint_island[constraint_index]->solve(delta);
 		}
 	}

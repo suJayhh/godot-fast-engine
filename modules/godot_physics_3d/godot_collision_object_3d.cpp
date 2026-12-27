@@ -157,6 +157,8 @@ void GodotCollisionObject3D::_update_shapes() {
 		return;
 	}
 
+	_shape_aabbs_outdated = false;
+
 	for (int i = 0; i < shapes.size(); i++) {
 		Shape &s = shapes.write[i];
 		if (s.disabled) {

@@ -418,6 +418,13 @@ bool GodotBodyPair2D::pre_solve(real_t p_step) {
 	real_t inv_mass_A = collide_A ? A->get_inv_mass() : 0.0;
 	real_t inv_mass_B = collide_B ? B->get_inv_mass() : 0.0;
 
+	// None of these are going to change until the solver is done.
+	solve_inv_mass_A = inv_mass_A;
+	solve_inv_mass_B = inv_mass_B;
+	solve_inv_inertia_A = inv_inertia_A;
+	solve_inv_inertia_B = inv_inertia_B;
+	solve_friction = combine_friction(A, B);
+
 	for (int i = 0; i < contact_count; i++) {
 		Contact &c = contacts[i];
 		c.active = false;
@@ -441,6 +448,8 @@ bool GodotBodyPair2D::pre_solve(real_t p_step) {
 
 		c.rA = global_A - A->get_center_of_mass();
 		c.rB = global_B - B->get_center_of_mass() - offset_B;
+		c.lever_A = (c.rA + A->get_center_of_mass()) - A->get_center_of_mass();
+		c.lever_B = (c.rB + B->get_center_of_mass()) - B->get_center_of_mass();
 
 		// Precompute normal mass, tangent mass, and bias.
 		real_t rnA = c.rA.dot(c.normal);
@@ -513,8 +522,20 @@ void GodotBodyPair2D::solve(real_t p_step) {
 
 	const real_t max_bias_av = MAX_BIAS_ROTATION / p_step;
 
-	real_t inv_mass_A = collide_A ? A->get_inv_mass() : 0.0;
-	real_t inv_mass_B = collide_B ? B->get_inv_mass() : 0.0;
+	const real_t inv_mass_A = solve_inv_mass_A;
+	const real_t inv_mass_B = solve_inv_mass_B;
+	const real_t inv_inertia_A = solve_inv_inertia_A;
+	const real_t inv_inertia_B = solve_inv_inertia_B;
+
+	// Work on copies of the state of the bodies, so there's no need to go through memory after each step.
+	Vector2 linear_velocity_A = A->get_linear_velocity();
+	Vector2 linear_velocity_B = B->get_linear_velocity();
+	real_t angular_velocity_A = A->get_angular_velocity();
+	real_t angular_velocity_B = B->get_angular_velocity();
+	Vector2 biased_linear_velocity_A = A->get_biased_linear_velocity();
+	Vector2 biased_linear_velocity_B = B->get_biased_linear_velocity();
+	real_t biased_angular_velocity_A = A->get_biased_angular_velocity();
+	real_t biased_angular_velocity_B = B->get_biased_angular_velocity();
 
 	for (int i = 0; i < contact_count; ++i) {
 		Contact &c = contacts[i];
@@ -523,76 +544,102 @@ void GodotBodyPair2D::solve(real_t p_step) {
 			continue;
 		}
 
+		const Vector2 normal = c.normal;
+		const Vector2 rA = c.rA;
+		const Vector2 rB = c.rB;
+
 		// Relative velocity at contact
 
-		Vector2 crA(-A->get_angular_velocity() * c.rA.y, A->get_angular_velocity() * c.rA.x);
-		Vector2 crB(-B->get_angular_velocity() * c.rB.y, B->get_angular_velocity() * c.rB.x);
-		Vector2 dv = B->get_linear_velocity() + crB - A->get_linear_velocity() - crA;
+		Vector2 crA(-angular_velocity_A * rA.y, angular_velocity_A * rA.x);
+		Vector2 crB(-angular_velocity_B * rB.y, angular_velocity_B * rB.x);
+		Vector2 dv = linear_velocity_B + crB - linear_velocity_A - crA;
 
-		Vector2 crbA(-A->get_biased_angular_velocity() * c.rA.y, A->get_biased_angular_velocity() * c.rA.x);
-		Vector2 crbB(-B->get_biased_angular_velocity() * c.rB.y, B->get_biased_angular_velocity() * c.rB.x);
-		Vector2 dbv = B->get_biased_linear_velocity() + crbB - A->get_biased_linear_velocity() - crbA;
+		Vector2 crbA(-biased_angular_velocity_A * rA.y, biased_angular_velocity_A * rA.x);
+		Vector2 crbB(-biased_angular_velocity_B * rB.y, biased_angular_velocity_B * rB.x);
+		Vector2 dbv = biased_linear_velocity_B + crbB - biased_linear_velocity_A - crbA;
 
-		real_t vn = dv.dot(c.normal);
-		real_t vbn = dbv.dot(c.normal);
+		real_t vn = dv.x * normal.x + dv.y * normal.y;
+		real_t vbn = dbv.x * normal.x + dbv.y * normal.y;
 
-		Vector2 tangent = c.normal.orthogonal();
-		real_t vt = dv.dot(tangent);
+		const Vector2 tangent = normal.orthogonal();
+		real_t vt = dv.x * tangent.x + dv.y * tangent.y;
 
 		real_t jbn = (c.bias - vbn) * c.mass_normal;
 		real_t jbnOld = c.acc_bias_impulse;
-		c.acc_bias_impulse = MAX(jbnOld + jbn, 0.0f);
+		const real_t acc_bias_impulse = MAX(jbnOld + jbn, 0.0f);
+		c.acc_bias_impulse = acc_bias_impulse;
 
-		Vector2 jb = c.normal * (c.acc_bias_impulse - jbnOld);
+		Vector2 jb = normal * (acc_bias_impulse - jbnOld);
 
 		if (collide_A) {
-			A->apply_bias_impulse(-jb, c.rA + A->get_center_of_mass(), max_bias_av);
+			biased_linear_velocity_A += -jb * inv_mass_A;
+			real_t delta_av = inv_inertia_A * (c.lever_A.x * -jb.y - c.lever_A.y * -jb.x);
+			biased_angular_velocity_A += delta_av > max_bias_av ? max_bias_av : delta_av;
 		}
 		if (collide_B) {
-			B->apply_bias_impulse(jb, c.rB + B->get_center_of_mass(), max_bias_av);
+			biased_linear_velocity_B += jb * inv_mass_B;
+			real_t delta_av = inv_inertia_B * (c.lever_B.x * jb.y - c.lever_B.y * jb.x);
+			biased_angular_velocity_B += delta_av > max_bias_av ? max_bias_av : delta_av;
 		}
 
-		crbA = Vector2(-A->get_biased_angular_velocity() * c.rA.y, A->get_biased_angular_velocity() * c.rA.x);
-		crbB = Vector2(-B->get_biased_angular_velocity() * c.rB.y, B->get_biased_angular_velocity() * c.rB.x);
-		dbv = B->get_biased_linear_velocity() + crbB - A->get_biased_linear_velocity() - crbA;
+		crbA = Vector2(-biased_angular_velocity_A * rA.y, biased_angular_velocity_A * rA.x);
+		crbB = Vector2(-biased_angular_velocity_B * rB.y, biased_angular_velocity_B * rB.x);
+		dbv = biased_linear_velocity_B + crbB - biased_linear_velocity_A - crbA;
 
-		vbn = dbv.dot(c.normal);
+		vbn = dbv.x * normal.x + dbv.y * normal.y;
 
 		if (Math::abs(-vbn + c.bias) > MIN_VELOCITY) {
 			real_t jbn_com = (-vbn + c.bias) / (inv_mass_A + inv_mass_B);
 			real_t jbnOld_com = c.acc_bias_impulse_center_of_mass;
-			c.acc_bias_impulse_center_of_mass = MAX(jbnOld_com + jbn_com, 0.0f);
+			const real_t acc_bias_impulse_com = MAX(jbnOld_com + jbn_com, 0.0f);
+			c.acc_bias_impulse_center_of_mass = acc_bias_impulse_com;
 
-			Vector2 jb_com = c.normal * (c.acc_bias_impulse_center_of_mass - jbnOld_com);
+			Vector2 jb_com = normal * (acc_bias_impulse_com - jbnOld_com);
 
 			if (collide_A) {
-				A->apply_bias_impulse(-jb_com, A->get_center_of_mass(), 0.0f);
+				biased_linear_velocity_A += -jb_com * inv_mass_A;
 			}
 			if (collide_B) {
-				B->apply_bias_impulse(jb_com, B->get_center_of_mass(), 0.0f);
+				biased_linear_velocity_B += jb_com * inv_mass_B;
 			}
 		}
 
 		real_t jn = -(c.bounce + vn) * c.mass_normal;
 		real_t jnOld = c.acc_normal_impulse;
-		c.acc_normal_impulse = MAX(jnOld + jn, 0.0f);
+		const real_t acc_normal_impulse = MAX(jnOld + jn, 0.0f);
+		c.acc_normal_impulse = acc_normal_impulse;
 
-		real_t friction = combine_friction(A, B);
-
-		real_t jtMax = friction * c.acc_normal_impulse;
+		real_t jtMax = solve_friction * acc_normal_impulse;
 		real_t jt = -vt * c.mass_tangent;
 		real_t jtOld = c.acc_tangent_impulse;
-		c.acc_tangent_impulse = CLAMP(jtOld + jt, -jtMax, jtMax);
+		const real_t acc_tangent_impulse = CLAMP(jtOld + jt, -jtMax, jtMax);
+		c.acc_tangent_impulse = acc_tangent_impulse;
 
-		Vector2 j = c.normal * (c.acc_normal_impulse - jnOld) + tangent * (c.acc_tangent_impulse - jtOld);
+		Vector2 j = normal * (acc_normal_impulse - jnOld) + tangent * (acc_tangent_impulse - jtOld);
 
 		if (collide_A) {
-			A->apply_impulse(-j, c.rA + A->get_center_of_mass());
+			linear_velocity_A += -j * inv_mass_A;
+			angular_velocity_A += inv_inertia_A * (c.lever_A.x * -j.y - c.lever_A.y * -j.x);
 		}
 		if (collide_B) {
-			B->apply_impulse(j, c.rB + B->get_center_of_mass());
+			linear_velocity_B += j * inv_mass_B;
+			angular_velocity_B += inv_inertia_B * (c.lever_B.x * j.y - c.lever_B.y * j.x);
 		}
 		c.acc_impulse -= j;
+	}
+
+	// Bodies which aren't affected by the contacts can be shared by many islands, which are being solved at the same time.
+	if (collide_A) {
+		A->set_linear_velocity(linear_velocity_A);
+		A->set_angular_velocity(angular_velocity_A);
+		A->set_biased_linear_velocity(biased_linear_velocity_A);
+		A->set_biased_angular_velocity(biased_angular_velocity_A);
+	}
+	if (collide_B) {
+		B->set_linear_velocity(linear_velocity_B);
+		B->set_angular_velocity(angular_velocity_B);
+		B->set_biased_linear_velocity(biased_linear_velocity_B);
+		B->set_biased_angular_velocity(biased_angular_velocity_B);
 	}
 }
 
