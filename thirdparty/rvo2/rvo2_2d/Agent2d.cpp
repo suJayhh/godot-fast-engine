@@ -439,7 +439,8 @@ namespace RVO2D {
 		/* Keep the copy of the position in the tree up to date. */
 		KdTree2D *const kdTree = sim_->kdTree_;
 		if (treeIndex_ < kdTree->agents_.size() && kdTree->agents_[treeIndex_] == this) {
-			kdTree->agentPositions_[treeIndex_] = position_;
+			kdTree->agentPositionsX_[treeIndex_] = position_.x();
+			kdTree->agentPositionsY_[treeIndex_] = position_.y();
 		}
 	}
 
@@ -556,7 +557,9 @@ namespace RVO2D {
 		for (size_t i = beginLine; i < lines.size(); ++i) {
 			if (det(lines[i].direction, lines[i].point - result) > distance) {
 				/* Result does not satisfy constraint of line i. */
-				std::vector<Line> projLines(lines.begin(), lines.begin() + static_cast<ptrdiff_t>(numObstLines));
+				std::vector<Line> projLines;
+				projLines.reserve(i);
+				projLines.assign(lines.begin(), lines.begin() + static_cast<ptrdiff_t>(numObstLines));
 
 				for (size_t j = numObstLines; j < i; ++j) {
 					Line line;

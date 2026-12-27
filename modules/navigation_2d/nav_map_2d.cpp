@@ -527,7 +527,7 @@ void NavMap2D::compute_single_avoidance_step(uint32_t p_index, NavAgent2D **p_ag
 
 void NavMap2D::step(double p_delta_time) {
 	rvo_simulation.setTimeStep(float(p_delta_time));
-	rvo_simulation.kdTree_->updateAgentPositions();
+	rvo_simulation.kdTree_->updateAgentCopies();
 
 	if (active_avoidance_agents.size() > 0) {
 		if (use_threads && avoidance_use_multiple_threads) {

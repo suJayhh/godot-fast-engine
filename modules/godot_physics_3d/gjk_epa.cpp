@@ -67,6 +67,11 @@ GJK-EPA collision solver by Nathanael Presson, 2008
 #define GJK_ACCURACY		((real_t)0.0001)
 #define GJK_MIN_DISTANCE	((real_t)0.0001)
 #define GJK_DUPLICATED_EPS	((real_t)0.0001)
+// -- GODOT start --
+// The shapes are certainly separated when they are further away than this along any axis.
+// Must be greater than `GJK_MIN_DISTANCE`, so it isn't affected by how the closest points are found.
+#define GJK_SEPARATION_EPS	((real_t)0.001)
+// -- GODOT end --
 #define GJK_SIMPLEX2_EPS	((real_t)0.0)
 #define GJK_SIMPLEX3_EPS	((real_t)0.0)
 #define GJK_SIMPLEX4_EPS	((real_t)0.0)
@@ -212,7 +217,10 @@ struct	GJK
 			m_current	=	0;
 			m_distance	=	0;
 		}
-		eStatus::_			Evaluate(const tShape& shapearg,const Vector3& guess)
+		// -- GODOT start --
+		// If only the status is needed, it doesn't have to find the closest points to know that the shapes are separated.
+		eStatus::_			Evaluate(const tShape& shapearg,const Vector3& guess,bool status_only=false)
+		// -- GODOT end --
 		{
 			U			iterations=0;
 			real_t	sqdist=0;
@@ -274,6 +282,12 @@ struct	GJK
 				/* Check for termination				*/
 				const real_t	omega=vec3_dot(m_ray,w)/rl;
 				alpha=MAX(omega,alpha);
+				// -- GODOT start --
+				if(status_only&&alpha>GJK_SEPARATION_EPS)
+				{
+					return(m_status);
+				}
+				// -- GODOT end --
 				if(((rl-alpha)-(GJK_ACCURACY*rl))<=0)
 				{/* Return old simplex				*/
 					removevertice(m_simplices[m_current]);
@@ -992,6 +1006,13 @@ bool Penetration(	const GodotShape3D*	shape0,
 } // end of namespace
 
 /* clang-format on */
+
+bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B) {
+	GjkEpa2::tShape shape;
+	shape.Initialize(p_shape_A, p_transform_A, 0.0, p_shape_B, p_transform_B, 0.0);
+	GjkEpa2::GJK gjk;
+	return gjk.Evaluate(shape, p_transform_B.origin - p_transform_A.origin, true) == GjkEpa2::GJK::eStatus::Valid;
+}
 
 bool gjk_epa_calculate_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 &r_result_A, Vector3 &r_result_B) {
 	GjkEpa2::sResults res;

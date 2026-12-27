@@ -1338,7 +1338,16 @@ void GodotNavigationServer3D::set_active(bool p_active) {
 	active = p_active;
 }
 
+bool GodotNavigationServer3D::is_physics_process_needed() const {
+	// The statistics need to be updated after the last map is gone.
+	return !commands.is_empty() || !active_maps.is_empty() || pm_region_count || pm_agent_count || pm_link_count || pm_polygon_count || pm_obstacle_count;
+}
+
 void GodotNavigationServer3D::flush_queries() {
+	if (commands.is_empty()) {
+		return; // Called several times per frame, avoid locking if there's nothing to do.
+	}
+
 	MutexLock lock(commands_mutex);
 	if (commands.is_empty()) {
 		return;

@@ -148,12 +148,14 @@ bool GodotPhysicsDirectSpaceState2D::intersect_ray(const RayParameters &p_parame
 	int res_index = -1;
 
 	// Start with the one that's most likely to be the closest, as then most of the others don't need to be tested.
+	// The ones at the starting point are more likely to be ignored for starting inside of them, so these aren't chosen.
 	// When the ray can hit from inside, the result is the first one that it starts inside of, so the order can't change.
 	const bool ignore_far = amount > 1 && !p_parameters.hit_from_inside;
 	real_t min_projections[GodotSpace2D::INTERSECTION_QUERY_MAX];
 	int first = 0;
 	if (ignore_far) {
 		const real_t begin_projection = normal.dot(begin);
+		real_t first_projection = Math::INF;
 		Vector2 inv_normal;
 		for (int i = 0; i < 2; i++) {
 			inv_normal[i] = Math::abs(normal[i]) > (real_t)0.01 ? 1 / normal[i] : (real_t)Math::INF;
@@ -161,7 +163,8 @@ bool GodotPhysicsDirectSpaceState2D::intersect_ray(const RayParameters &p_parame
 		for (int i = 0; i < amount; i++) {
 			const GodotCollisionObject2D *col_obj = space->intersection_query_results[i];
 			min_projections[i] = _get_min_ray_projection(begin, inv_normal, begin_projection, col_obj->get_shape_aabb(space->intersection_query_subindex_results[i]));
-			if (min_projections[i] < min_projections[first]) {
+			if (min_projections[i] > begin_projection && min_projections[i] < first_projection) {
+				first_projection = min_projections[i];
 				first = i;
 			}
 		}

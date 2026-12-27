@@ -330,6 +330,7 @@ public:
 
 	virtual void process(double p_delta_time) override;
 	virtual void physics_process(double p_delta_time) override;
+	virtual bool is_physics_process_needed() const override;
 	virtual void init() override;
 	virtual void sync() override;
 	virtual void finish() override;

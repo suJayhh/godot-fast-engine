@@ -41,6 +41,8 @@
 #include "Definitions.h"
 #include "RVOSimulator2d.h"
 
+#include <limits>
+
 namespace RVO2D {
 	/**
 	 * \brief      Defines an agent in the simulation.
@@ -107,6 +109,8 @@ namespace RVO2D {
 
 		size_t id_;
 		size_t treeIndex_ = 0;
+		/* The squared distance of the furthest neighbor in the previous step, if there were as many as possible. */
+		float previousRangeSq_ = std::numeric_limits<float>::infinity();
 
 		friend class KdTree2D;
 		friend class RVOSimulator2D;

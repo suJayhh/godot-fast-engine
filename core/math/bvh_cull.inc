@@ -219,6 +219,8 @@ bool _cull_segment_iterative(uint32_t p_node_id, CullParams &r_params) {
 
 	CullSegParams csp;
 
+	const typename BVHABB_CLASS::SegmentTester segment_tester(r_params.segment);
+
 	// while there are still more nodes on the stack
 	while (ii.pop(csp)) {
 		TNode &tnode = _nodes[csp.node_id];
@@ -231,15 +233,15 @@ bool _cull_segment_iterative(uint32_t p_node_id, CullParams &r_params) {
 
 			TLeaf &leaf = _node_get_leaf(tnode);
 
-			// test children individually
-			for (int n = 0; n < leaf.num_items; n++) {
-				const BVHABB_CLASS &aabb = leaf.get_aabb(n);
+			for (int from = 0; from < leaf.num_items; from += 32) {
+				uint32_t hits = segment_tester.test_batch(&leaf.get_aabb(from), MIN(leaf.num_items - from, 32));
 
-				if (aabb.intersects_segment(r_params.segment)) {
-					uint32_t child_id = leaf.get_item_ref_id(n);
+				while (hits) {
+					const int n = from + _bvh_count_trailing_zeros(hits);
+					hits &= hits - 1;
 
 					// register hit
-					_cull_hit(child_id, r_params);
+					_cull_hit(leaf.get_item_ref_id(n), r_params);
 				}
 			}
 		} else {
@@ -248,7 +250,7 @@ bool _cull_segment_iterative(uint32_t p_node_id, CullParams &r_params) {
 				uint32_t child_id = tnode.children[n];
 				const BVHABB_CLASS &child_abb = _nodes[child_id].aabb;
 
-				if (child_abb.intersects_segment(r_params.segment)) {
+				if (segment_tester.test(child_abb)) {
 					// add to the stack
 					CullSegParams *child = ii.request();
 					child->node_id = child_id;

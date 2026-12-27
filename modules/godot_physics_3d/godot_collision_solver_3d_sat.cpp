@@ -33,6 +33,8 @@
 #include "gjk_epa.h"
 
 #include "core/math/geometry_3d.h"
+#include "core/math/simd_config.h"
+#include "core/templates/local_vector.h"
 
 #define fallback_collision_solver gjk_epa_calculate_penetration
 
@@ -614,12 +616,178 @@ static void _generate_contacts_from_supports(const Vector3 *p_points_A, int p_po
 	contacts_func(points_A, pointcount_A, points_B, pointcount_B, p_callback);
 }
 
+// Projects a shape on many axes. These give the same results as `project_range()`,
+// but without a virtual call and without repeating the work that doesn't depend on the axis.
+template <typename Shape>
+class ShapeProjector {
+	const Shape *shape = nullptr;
+	const Transform3D *transform = nullptr;
+
+public:
+	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
+		shape->Shape::project_range(p_normal, *transform, r_min, r_max);
+	}
+
+	_FORCE_INLINE_ ShapeProjector(const Shape *p_shape, const Transform3D &p_transform) :
+			shape(p_shape), transform(&p_transform) {}
+};
+
+template <>
+class ShapeProjector<GodotSphereShape3D> {
+	const real_t radius;
+	const Transform3D *transform = nullptr;
+
+public:
+	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
+		const real_t distance = p_normal.dot(transform->origin);
+		const real_t scale = transform->basis.xform_inv(p_normal).length();
+		r_min = distance - radius * scale;
+		r_max = distance + radius * scale;
+	}
+
+	_FORCE_INLINE_ ShapeProjector(const GodotSphereShape3D *p_shape, const Transform3D &p_transform) :
+			radius(p_shape->get_radius()), transform(&p_transform) {}
+};
+
+template <>
+class ShapeProjector<GodotBoxShape3D> {
+	const Vector3 half_extents;
+	const Transform3D *transform = nullptr;
+
+public:
+	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
+		const real_t length = transform->basis.xform_inv(p_normal).abs().dot(half_extents);
+		const real_t distance = p_normal.dot(transform->origin);
+		r_min = distance - length;
+		r_max = distance + length;
+	}
+
+	_FORCE_INLINE_ ShapeProjector(const GodotBoxShape3D *p_shape, const Transform3D &p_transform) :
+			half_extents(p_shape->get_half_extents()), transform(&p_transform) {}
+};
+
+template <>
+class ShapeProjector<GodotCapsuleShape3D> {
+	const real_t radius;
+	const real_t half_height;
+	const Transform3D *transform = nullptr;
+
+public:
+	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
+		Vector3 n = transform->basis.xform_inv(p_normal).normalized();
+		n *= radius;
+		n.y += (n.y > 0) ? half_height : -half_height;
+
+		r_max = p_normal.dot(transform->xform(n));
+		r_min = p_normal.dot(transform->xform(-n));
+	}
+
+	_FORCE_INLINE_ ShapeProjector(const GodotCapsuleShape3D *p_shape, const Transform3D &p_transform) :
+			radius(p_shape->get_radius()), half_height(p_shape->get_height() * 0.5 - p_shape->get_radius()), transform(&p_transform) {}
+};
+
+template <>
+class ShapeProjector<GodotFaceShape3D> {
+	Vector3 vertices[3];
+
+public:
+	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
+		const real_t a = p_normal.dot(vertices[0]);
+		const real_t b = p_normal.dot(vertices[1]);
+		const real_t c = p_normal.dot(vertices[2]);
+		r_min = MIN(MIN(a, b), c);
+		r_max = MAX(MAX(a, b), c);
+	}
+
+	_FORCE_INLINE_ ShapeProjector(const GodotFaceShape3D *p_shape, const Transform3D &p_transform) {
+		for (int i = 0; i < 3; i++) {
+			vertices[i] = p_transform.xform(p_shape->vertex[i]);
+		}
+	}
+};
+
+template <>
+class ShapeProjector<GodotConvexPolygonShape3D> {
+	// Most of the shapes have few vertices. These are kept for each axis, to be able to project several at once.
+	static constexpr uint32_t MAX_VERTICES = 64;
+
+	const GodotConvexPolygonShape3D *shape = nullptr;
+	const Transform3D *transform = nullptr;
+	// Always a multiple of 4, the last vertex is repeated. It's 0 if these can't be used.
+	mutable uint32_t vertex_count = 0;
+	mutable bool initialized = false;
+	alignas(16) mutable real_t vertices_x[MAX_VERTICES];
+	alignas(16) mutable real_t vertices_y[MAX_VERTICES];
+	alignas(16) mutable real_t vertices_z[MAX_VERTICES];
+
+	_NO_INLINE_ void _initialize() const {
+		initialized = true;
+
+		const Vector<Vector3>::Size count = shape->mesh.vertices.size();
+		// Large meshes are faster with the original method, which doesn't check all of the vertices.
+		if (count == 0 || count > MAX_VERTICES || count > 3 * shape->extreme_vertices.size()) {
+			return;
+		}
+
+		vertex_count = (count + 3) & ~3u;
+		for (uint32_t i = 0; i < vertex_count; i++) {
+			const Vector3 vertex = transform->xform(shape->mesh.vertices[MIN(i, uint32_t(count) - 1)]);
+			vertices_x[i] = vertex.x;
+			vertices_y[i] = vertex.y;
+			vertices_z[i] = vertex.z;
+		}
+	}
+
+public:
+	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
+		if (unlikely(!initialized)) {
+			_initialize();
+		}
+
+		if (unlikely(vertex_count == 0)) {
+			shape->GodotConvexPolygonShape3D::project_range(p_normal, *transform, r_min, r_max);
+			return;
+		}
+
+#ifdef MATH_SSE2
+		const __m128 normal_x = _mm_set1_ps(p_normal.x);
+		const __m128 normal_y = _mm_set1_ps(p_normal.y);
+		const __m128 normal_z = _mm_set1_ps(p_normal.z);
+		__m128 min = _mm_set1_ps(Math::INF);
+		__m128 max = _mm_set1_ps(-Math::INF);
+		for (uint32_t i = 0; i < vertex_count; i += 4) {
+			const __m128 xy = _mm_add_ps(_mm_mul_ps(normal_x, _mm_load_ps(vertices_x + i)), _mm_mul_ps(normal_y, _mm_load_ps(vertices_y + i)));
+			const __m128 distance = _mm_add_ps(xy, _mm_mul_ps(normal_z, _mm_load_ps(vertices_z + i)));
+			min = _mm_min_ps(min, distance);
+			max = _mm_max_ps(max, distance);
+		}
+		min = _mm_min_ps(min, _mm_movehl_ps(min, min));
+		max = _mm_max_ps(max, _mm_movehl_ps(max, max));
+		r_min = _mm_cvtss_f32(_mm_min_ss(min, _mm_shuffle_ps(min, min, _MM_SHUFFLE(1, 1, 1, 1))));
+		r_max = _mm_cvtss_f32(_mm_max_ss(max, _mm_shuffle_ps(max, max, _MM_SHUFFLE(1, 1, 1, 1))));
+#else
+		r_min = Math::INF;
+		r_max = -Math::INF;
+		for (uint32_t i = 0; i < vertex_count; i++) {
+			const real_t distance = p_normal.dot(Vector3(vertices_x[i], vertices_y[i], vertices_z[i]));
+			r_min = MIN(r_min, distance);
+			r_max = MAX(r_max, distance);
+		}
+#endif
+	}
+
+	_FORCE_INLINE_ ShapeProjector(const GodotConvexPolygonShape3D *p_shape, const Transform3D &p_transform) :
+			shape(p_shape), transform(&p_transform) {}
+};
+
 template <typename ShapeA, typename ShapeB, bool withMargin = false>
 class SeparatorAxisTest {
 	const ShapeA *shape_A = nullptr;
 	const ShapeB *shape_B = nullptr;
 	const Transform3D *transform_A = nullptr;
 	const Transform3D *transform_B = nullptr;
+	const ShapeProjector<ShapeA> projector_A;
+	const ShapeProjector<ShapeB> projector_B;
 	real_t best_depth = 1e15;
 	_CollectorCallback *callback = nullptr;
 	real_t margin_A = 0.0;
@@ -647,8 +815,8 @@ public:
 
 		real_t min_A = 0.0, max_A = 0.0, min_B = 0.0, max_B = 0.0;
 
-		shape_A->project_range(axis, *transform_A, min_A, max_A);
-		shape_B->project_range(axis, *transform_B, min_B, max_B);
+		projector_A.project_range(axis, min_A, max_A);
+		projector_B.project_range(axis, min_B, max_B);
 
 		if (withMargin) {
 			min_A -= margin_A;
@@ -754,7 +922,8 @@ public:
 		callback->collided = true;
 	}
 
-	_FORCE_INLINE_ SeparatorAxisTest(const ShapeA *p_shape_A, const Transform3D &p_transform_A, const ShapeB *p_shape_B, const Transform3D &p_transform_B, _CollectorCallback *p_callback, real_t p_margin_A = 0, real_t p_margin_B = 0) {
+	_FORCE_INLINE_ SeparatorAxisTest(const ShapeA *p_shape_A, const Transform3D &p_transform_A, const ShapeB *p_shape_B, const Transform3D &p_transform_B, _CollectorCallback *p_callback, real_t p_margin_A = 0, real_t p_margin_B = 0) :
+			projector_A(p_shape_A, p_transform_A), projector_B(p_shape_B, p_transform_B) {
 		shape_A = p_shape_A;
 		shape_B = p_shape_B;
 		transform_A = &p_transform_A;
@@ -2092,6 +2261,22 @@ static void _collision_convex_polygon_convex_polygon(const GodotShape3D *p_a, co
 
 	// A<->B edges
 
+	struct EdgeB {
+		Vector3 direction;
+		Vector3 normal_a;
+		Vector3 normal_b;
+	};
+	thread_local LocalVector<EdgeB> transformed_edges_B; // Only to keep the memory.
+	transformed_edges_B.resize_uninitialized(edge_count_B);
+	for (int i = 0; i < edge_count_B; i++) {
+		Vector3 p2 = p_transform_b.xform(vertices_B[edges_B[i].vertex_a]);
+		Vector3 q2 = p_transform_b.xform(vertices_B[edges_B[i].vertex_b]);
+		EdgeB &edge = transformed_edges_B[i];
+		edge.direction = q2 - p2;
+		edge.normal_a = p_transform_b.basis.xform(faces_B[edges_B[i].face_a].plane.normal).normalized();
+		edge.normal_b = p_transform_b.basis.xform(faces_B[edges_B[i].face_b].plane.normal).normalized();
+	}
+
 	for (int i = 0; i < edge_count_A; i++) {
 		Vector3 p1 = p_transform_a.xform(vertices_A[edges_A[i].vertex_a]);
 		Vector3 q1 = p_transform_a.xform(vertices_A[edges_A[i].vertex_b]);
@@ -2099,15 +2284,9 @@ static void _collision_convex_polygon_convex_polygon(const GodotShape3D *p_a, co
 		Vector3 u1 = p_transform_a.basis.xform(faces_A[edges_A[i].face_a].plane.normal).normalized();
 		Vector3 v1 = p_transform_a.basis.xform(faces_A[edges_A[i].face_b].plane.normal).normalized();
 
-		for (int j = 0; j < edge_count_B; j++) {
-			Vector3 p2 = p_transform_b.xform(vertices_B[edges_B[j].vertex_a]);
-			Vector3 q2 = p_transform_b.xform(vertices_B[edges_B[j].vertex_b]);
-			Vector3 e2 = q2 - p2;
-			Vector3 u2 = p_transform_b.basis.xform(faces_B[edges_B[j].face_a].plane.normal).normalized();
-			Vector3 v2 = p_transform_b.basis.xform(faces_B[edges_B[j].face_b].plane.normal).normalized();
-
-			if (is_minkowski_face(u1, v1, -e1, -u2, -v2, -e2)) {
-				Vector3 axis = e1.cross(e2).normalized();
+		for (const EdgeB &edge : transformed_edges_B) {
+			if (is_minkowski_face(u1, v1, -e1, -edge.normal_a, -edge.normal_b, -edge.direction)) {
+				Vector3 axis = e1.cross(edge.direction).normalized();
 
 				if (!separator.test_axis(axis)) {
 					return;

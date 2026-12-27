@@ -305,6 +305,8 @@ public:
 	virtual void set_active(bool p_active) = 0;
 	virtual void process(double p_delta_time) = 0;
 	virtual void physics_process(double p_delta_time) = 0;
+	// Whether calling `physics_process()` would do something.
+	virtual bool is_physics_process_needed() const { return true; }
 	virtual void init() = 0;
 	virtual void sync() = 0;
 	virtual void finish() = 0;

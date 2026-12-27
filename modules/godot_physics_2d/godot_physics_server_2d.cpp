@@ -1315,7 +1315,8 @@ void GodotPhysicsServer2D::flush_queries() {
 
 	flushing_queries = true;
 
-	uint64_t time_beg = OS::get_singleton()->get_ticks_usec();
+	const bool profiling = EngineDebugger::is_profiling(SNAME("servers"));
+	const uint64_t time_beg = profiling ? OS::get_singleton()->get_ticks_usec() : 0;
 
 	for (GodotSpace2D *E : active_spaces) {
 		E->call_queries();
@@ -1323,7 +1324,7 @@ void GodotPhysicsServer2D::flush_queries() {
 
 	flushing_queries = false;
 
-	if (EngineDebugger::is_profiling("servers")) {
+	if (profiling) {
 		uint64_t total_time[GodotSpace2D::ELAPSED_TIME_MAX];
 		static const char *time_name[GodotSpace2D::ELAPSED_TIME_MAX] = {
 			"integrate_forces",

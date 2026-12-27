@@ -203,6 +203,7 @@ public:
 	void set_active(bool p_active) override {}
 	void process(double p_delta_time) override {}
 	void physics_process(double p_delta_time) override {}
+	bool is_physics_process_needed() const override { return false; }
 	void init() override {}
 	void sync() override {}
 	void finish() override {}

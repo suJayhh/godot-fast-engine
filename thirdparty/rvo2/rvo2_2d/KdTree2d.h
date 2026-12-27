@@ -40,6 +40,8 @@
 
 #include "Definitions.h"
 
+#include <cstdint>
+
 namespace RVO2D {
 	/**
 	 * \brief      Defines <i>k</i>d-trees for agents and static obstacles in the
@@ -132,13 +134,15 @@ namespace RVO2D {
 
 		void buildAgentTreeRecursive(size_t begin, size_t end, size_t node);
 
+		void buildAgentQueryTreeRecursive(size_t node);
+
 		/**
-		 * \brief      Updates the copies of the positions of the agents, that are
-		 *             kept to find neighbors without having to access each agent.
-		 *             Must be called after moving agents and before computing
+		 * \brief      Updates the copies of the data of the agents, that are kept
+		 *             to find neighbors without having to access each agent.
+		 *             Must be called after changing agents and before computing
 		 *             neighbors.
 		 */
-		void updateAgentPositions();
+		void updateAgentCopies();
 
 		/**
 		 * \brief      Builds an obstacle <i>k</i>d-tree.
@@ -196,9 +200,47 @@ namespace RVO2D {
 									  float radius,
 									  const ObstacleTreeNode *node) const;
 
+		/**
+		 * \brief      The parts of the agents that are needed to find neighbors.
+		 */
+		struct AgentFilter {
+			uint32_t avoidanceLayers;
+			float avoidancePriority;
+			float bottom;
+			float top;
+		};
+
+		/**
+		 * \brief      A compact version of the tree nodes, to query them quickly.
+		 */
+		struct AgentQueryNode {
+			/* The bounds of the left node (x and y), and then of the right one. */
+			float childrenMin[4];
+			float childrenMax[4];
+			uint32_t right;
+			uint32_t begin;
+			uint32_t end;
+			bool isLeaf;
+		};
+
+		struct AgentQuery;
+
+		struct AgentBuildEntry {
+			float x;
+			float y;
+			Agent2D *agent;
+		};
+
 		std::vector<Agent2D *> agents_;
-		std::vector<Vector2> agentPositions_;
+		std::vector<AgentBuildEntry> agentBuildEntries_;
+
+		/* These have extra elements at the end, so they can always be read in groups. */
+		std::vector<float> agentPositionsX_;
+		std::vector<float> agentPositionsY_;
+		std::vector<AgentFilter> agentFilters_;
+
 		std::vector<AgentTreeNode> agentTree_;
+		std::vector<AgentQueryNode> agentQueryTree_;
 		ObstacleTreeNode *obstacleTree_;
 		RVOSimulator2D *sim_;
 

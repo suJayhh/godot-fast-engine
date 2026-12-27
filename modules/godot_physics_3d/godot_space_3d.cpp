@@ -141,12 +141,14 @@ bool GodotPhysicsDirectSpaceState3D::intersect_ray(const RayParameters &p_parame
 	int res_index = -1;
 
 	// Start with the one that's most likely to be the closest, as then most of the others don't need to be tested.
+	// The ones at the starting point are more likely to be ignored for starting inside of them, so these aren't chosen.
 	// When the ray can hit from inside, the result is the first one that it starts inside of, so the order can't change.
 	const bool ignore_far = amount > 1 && !p_parameters.hit_from_inside;
 	real_t min_projections[GodotSpace3D::INTERSECTION_QUERY_MAX];
 	int first = 0;
 	if (ignore_far) {
 		const real_t begin_projection = normal.dot(begin);
+		real_t first_projection = Math::INF;
 		Vector3 inv_normal;
 		for (int i = 0; i < 3; i++) {
 			inv_normal[i] = Math::abs(normal[i]) > (real_t)0.01 ? 1 / normal[i] : (real_t)Math::INF;
@@ -154,7 +156,8 @@ bool GodotPhysicsDirectSpaceState3D::intersect_ray(const RayParameters &p_parame
 		for (int i = 0; i < amount; i++) {
 			const GodotCollisionObject3D *col_obj = space->intersection_query_results[i];
 			min_projections[i] = _get_min_ray_projection(begin, inv_normal, begin_projection, col_obj->get_shape_aabb(space->intersection_query_subindex_results[i]));
-			if (min_projections[i] < min_projections[first]) {
+			if (min_projections[i] > begin_projection && min_projections[i] < first_projection) {
+				first_projection = min_projections[i];
 				first = i;
 			}
 		}
@@ -322,8 +325,6 @@ bool GodotPhysicsDirectSpaceState3D::cast_motion(const ShapeParameters &p_parame
 
 	bool best_first = true;
 
-	Vector3 motion_normal = p_parameters.motion.normalized();
-
 	Vector3 closest_A, closest_B;
 
 	for (int i = 0; i < amount; i++) {
@@ -339,18 +340,16 @@ bool GodotPhysicsDirectSpaceState3D::cast_motion(const ShapeParameters &p_parame
 		int shape_idx = space->intersection_query_subindex_results[i];
 
 		Vector3 point_A, point_B;
-		Vector3 sep_axis = motion_normal;
 
 		Transform3D col_obj_xform = col_obj->get_transform() * col_obj->get_shape_transform(shape_idx);
 		//test initial overlap, does it collide if going all the way?
-		if (GodotCollisionSolver3D::solve_distance(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, aabb, &sep_axis)) {
+		if (GodotCollisionSolver3D::are_separated(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb)) {
 			continue;
 		}
 
 		//test initial overlap, ignore objects it's inside of.
-		sep_axis = motion_normal;
-
-		if (!GodotCollisionSolver3D::solve_distance(shape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, aabb, &sep_axis)) {
+		// The closest points are only needed when requesting more information.
+		if (!(r_info ? GodotCollisionSolver3D::solve_distance(shape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, aabb) : GodotCollisionSolver3D::are_separated(shape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb))) {
 			continue;
 		}
 
@@ -364,8 +363,7 @@ bool GodotPhysicsDirectSpaceState3D::cast_motion(const ShapeParameters &p_parame
 			mshape.motion = xform_inv.basis.xform(p_parameters.motion * fraction);
 
 			Vector3 lA, lB;
-			Vector3 sep = motion_normal; //important optimization for this to work fast enough
-			bool collided = !GodotCollisionSolver3D::solve_distance(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, lA, lB, aabb, &sep);
+			bool collided = !(r_info ? GodotCollisionSolver3D::solve_distance(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, lA, lB, aabb) : GodotCollisionSolver3D::are_separated(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb));
 
 			if (collided) {
 				hi = fraction;
@@ -736,7 +734,6 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
 	real_t min_contact_depth = margin * TEST_MOTION_MIN_CONTACT_DEPTH_FACTOR;
 
 	real_t motion_length = p_parameters.motion.length();
-	Vector3 motion_normal = p_parameters.motion / motion_length;
 
 	Transform3D body_transform = p_parameters.from;
 
@@ -887,18 +884,13 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
 
 				int shape_idx = intersection_query_subindex_results[i];
 
-				//test initial overlap, does it collide if going all the way?
-				Vector3 point_A, point_B;
-				Vector3 sep_axis = motion_normal;
-
 				Transform3D col_obj_xform = col_obj->get_transform() * col_obj->get_shape_transform(shape_idx);
 				//test initial overlap, does it collide if going all the way?
-				if (GodotCollisionSolver3D::solve_distance(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, motion_aabb, &sep_axis)) {
+				if (GodotCollisionSolver3D::are_separated(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb)) {
 					continue;
 				}
-				sep_axis = motion_normal;
 
-				if (!GodotCollisionSolver3D::solve_distance(body_shape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, motion_aabb, &sep_axis)) {
+				if (!GodotCollisionSolver3D::are_separated(body_shape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb)) {
 					stuck = true;
 					break;
 				}
@@ -912,9 +904,7 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
 
 					mshape.motion = body_shape_xform_inv.basis.xform(p_parameters.motion * fraction);
 
-					Vector3 lA, lB;
-					Vector3 sep = motion_normal; //important optimization for this to work fast enough
-					bool collided = !GodotCollisionSolver3D::solve_distance(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, lA, lB, motion_aabb, &sep);
+					bool collided = !GodotCollisionSolver3D::are_separated(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb);
 
 					if (collided) {
 						hi = fraction;
@@ -927,8 +917,6 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
 							fraction_coeff = 0.25;
 						}
 					} else {
-						point_A = lA;
-						point_B = lB;
 						low = fraction;
 						if ((k == 0) || (hi < 1.0)) { // Did it collide before?
 							// When alternating or first iteration, use dichotomy.
