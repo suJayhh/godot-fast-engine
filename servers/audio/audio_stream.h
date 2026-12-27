@@ -137,6 +137,8 @@ class AudioStreamPlaybackResampled : public AudioStreamPlayback {
 	unsigned int internal_buffer_end = -1;
 	uint64_t mix_offset = 0;
 
+	void _resample(AudioFrame *p_buffer, int p_frames, uint64_t p_increment);
+
 protected:
 	void begin_resample();
 	// Returns the number of frames that were mixed.

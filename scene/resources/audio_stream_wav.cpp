@@ -93,6 +93,22 @@ void AudioStreamPlaybackWAV::seek(double p_time) {
 
 template <typename Depth, bool is_stereo, bool is_ima_adpcm, bool is_qoa>
 void AudioStreamPlaybackWAV::decode_samples(const Depth *p_src, AudioFrame *p_dst, int64_t &p_offset, int8_t &p_increment, uint32_t p_amount, IMA_ADPCM_State *p_ima_adpcm, QOA_State *p_qoa) {
+	if constexpr (!is_ima_adpcm && !is_qoa) {
+		if (p_increment == 1) {
+			// By far the most common case, and simple enough to be vectorized.
+			const Depth *src = p_src + (p_offset << (is_stereo ? 1 : 0));
+			for (uint32_t i = 0; i < p_amount; i++) {
+				const int32_t left = src[is_stereo ? i * 2 : i] * (sizeof(Depth) == 1 ? 256 : 1);
+				const int32_t right = is_stereo ? src[i * 2 + 1] * (sizeof(Depth) == 1 ? 256 : 1) : left;
+				// The samples and the divisor can be represented exactly, so this is the same as using doubles.
+				p_dst[i].left = left / 32767.0f;
+				p_dst[i].right = right / 32767.0f;
+			}
+			p_offset += p_amount;
+			return;
+		}
+	}
+
 	// this function will be compiled branchless by any decent compiler
 
 	int32_t final = 0, final_r = 0;
@@ -207,8 +223,9 @@ void AudioStreamPlaybackWAV::decode_samples(const Depth *p_src, AudioFrame *p_ds
 			final_r = final; //copy to right channel if stereo
 		}
 
-		p_dst->left = final / 32767.0;
-		p_dst->right = final_r / 32767.0;
+		// The samples and the divisor can be represented exactly, so this is the same as using doubles.
+		p_dst->left = final / 32767.0f;
+		p_dst->right = final_r / 32767.0f;
 		p_dst++;
 
 		p_offset += p_increment;
