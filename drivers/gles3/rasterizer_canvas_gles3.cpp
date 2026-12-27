@@ -1326,7 +1326,7 @@ void RasterizerCanvasGLES3::_render_batch(Light *p_lights, uint32_t p_index, Ren
 		case Item::Command::TYPE_POLYGON: {
 			const Item::CommandPolygon *polygon = static_cast<const Item::CommandPolygon *>(state.canvas_instance_batches[p_index].command);
 
-			PolygonBuffers *pb = polygon_buffers.polygons.getptr(polygon->polygon.polygon_id);
+			PolygonBuffers *pb = _get_polygon_buffers(polygon->polygon.polygon_id);
 			ERR_FAIL_NULL(pb);
 
 			glBindVertexArray(pb->vertex_array);
@@ -2435,7 +2435,8 @@ RendererCanvasRender::PolygonID RasterizerCanvasGLES3::request_polygon(const Vec
 		stride += 4;
 	}
 
-	PolygonBuffers pb;
+	PolygonBuffers *polygon_buffers = memnew(PolygonBuffers);
+	PolygonBuffers &pb = *polygon_buffers;
 	glGenBuffers(1, &pb.vertex_buffer);
 	glGenVertexArrays(1, &pb.vertex_array);
 	glBindVertexArray(pb.vertex_array);
@@ -2564,15 +2565,11 @@ RendererCanvasRender::PolygonID RasterizerCanvasGLES3::request_polygon(const Vec
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
-	PolygonID id = polygon_buffers.last_id++;
-
-	polygon_buffers.polygons[id] = pb;
-
-	return id;
+	return PolygonID(reinterpret_cast<uintptr_t>(polygon_buffers));
 }
 
 void RasterizerCanvasGLES3::free_polygon(PolygonID p_polygon) {
-	PolygonBuffers *pb_ptr = polygon_buffers.polygons.getptr(p_polygon);
+	PolygonBuffers *pb_ptr = _get_polygon_buffers(p_polygon);
 	ERR_FAIL_NULL(pb_ptr);
 
 	PolygonBuffers &pb = *pb_ptr;
@@ -2584,7 +2581,7 @@ void RasterizerCanvasGLES3::free_polygon(PolygonID p_polygon) {
 	glDeleteVertexArrays(1, &pb.vertex_array);
 	GLES3::Utilities::get_singleton()->buffer_free_data(pb.vertex_buffer);
 
-	polygon_buffers.polygons.erase(p_polygon);
+	memdelete(pb_ptr);
 }
 
 // Creates a new uniform buffer and uses it right away
@@ -2652,7 +2649,6 @@ RasterizerCanvasGLES3::RasterizerCanvasGLES3() {
 
 	glVertexAttrib4f(RSE::ARRAY_COLOR, 1.0, 1.0, 1.0, 1.0);
 
-	polygon_buffers.last_id = 1;
 	// quad buffer
 	{
 		glGenBuffers(1, &data.canvas_quad_vertices);

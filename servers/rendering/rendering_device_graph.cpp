@@ -298,6 +298,9 @@ int32_t RenderingDeviceGraph::_add_to_write_list(int32_t p_command_index, Rect2i
 // Ensures all commands are 8-byte aligned.
 #define GRAPH_ALIGN(x) (((x) + 7u) & 0xFFFFFFF8u)
 
+// Draw lists with at least this much data aren't copied to the rest of the commands.
+static constexpr uint32_t EXTERNAL_DRAW_LIST_DATA_MIN_SIZE = 16384;
+
 RenderingDeviceGraph::RecordedCommand *RenderingDeviceGraph::_allocate_command(uint32_t p_command_size, int32_t &r_command_index) {
 	uint32_t command_data_offset = command_data.size();
 	command_data_offset = GRAPH_ALIGN(command_data_offset);
@@ -1776,6 +1779,7 @@ void RenderingDeviceGraph::begin() {
 	frames[frame].secondary_command_buffers_used = 0;
 	draw_instruction_list.index = 0;
 	compute_instruction_list.index = 0;
+	external_draw_list_data_used = 0;
 	tracking_frame++;
 
 #ifdef DEV_ENABLED
@@ -2170,14 +2174,15 @@ void RenderingDeviceGraph::add_draw_list_bind_uniform_sets(RDD::ShaderID p_shade
 	}
 }
 
-void RenderingDeviceGraph::add_draw_list_bind_vertex_buffers(Span<RDD::BufferID> p_vertex_buffers, Span<uint64_t> p_vertex_buffer_offsets) {
+void RenderingDeviceGraph::add_draw_list_bind_vertex_buffers(Span<RDD::BufferID> p_vertex_buffers, Span<uint64_t> p_vertex_buffer_offsets, bool p_has_dynamic_buffers) {
 	DEV_ASSERT(p_vertex_buffers.size() == p_vertex_buffer_offsets.size());
+	DEV_ASSERT(p_has_dynamic_buffers || driver->buffer_get_dynamic_offsets(p_vertex_buffers) == 0);
 
 	uint32_t instruction_size = sizeof(DrawListBindVertexBuffersInstruction) + sizeof(RDD::BufferID) * p_vertex_buffers.size() + sizeof(uint64_t) * p_vertex_buffer_offsets.size();
 	DrawListBindVertexBuffersInstruction *instruction = reinterpret_cast<DrawListBindVertexBuffersInstruction *>(_allocate_draw_list_instruction(instruction_size));
 	instruction->type = DrawListInstruction::TYPE_BIND_VERTEX_BUFFERS;
 	instruction->vertex_buffers_count = p_vertex_buffers.size();
-	instruction->dynamic_offsets_mask = driver->buffer_get_dynamic_offsets(p_vertex_buffers);
+	instruction->dynamic_offsets_mask = p_has_dynamic_buffers ? driver->buffer_get_dynamic_offsets(p_vertex_buffers) : 0;
 
 	RDD::BufferID *vertex_buffers = instruction->vertex_buffers();
 	uint64_t *vertex_buffer_offsets = instruction->vertex_buffer_offsets();
@@ -2328,7 +2333,8 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	uint32_t trackers_count = framebuffer_cache != nullptr ? framebuffer_cache->trackers.size() : 0;
 	uint32_t trackers_and_ops_size = (sizeof(ResourceTracker *) + sizeof(RDD::AttachmentLoadOp) + sizeof(RDD::AttachmentStoreOp)) * trackers_count;
 	uint32_t instruction_data_size = draw_instruction_list.data.size();
-	uint32_t command_size = sizeof(RecordedDrawListCommand) + clear_values_size + trackers_and_ops_size + instruction_data_size;
+	const bool use_external_data = instruction_data_size >= EXTERNAL_DRAW_LIST_DATA_MIN_SIZE;
+	uint32_t command_size = sizeof(RecordedDrawListCommand) + clear_values_size + trackers_and_ops_size + (use_external_data ? 0 : instruction_data_size);
 	RecordedDrawListCommand *command = static_cast<RecordedDrawListCommand *>(_allocate_command(command_size, command_index));
 	command->type = RecordedCommand::TYPE_DRAW_LIST;
 	command->self_stages = draw_instruction_list.stages;
@@ -2381,7 +2387,19 @@ void RenderingDeviceGraph::add_draw_list_end() {
 		clear_values[i] = draw_instruction_list.attachment_clear_values[i];
 	}
 
-	memcpy(command->instruction_data(), draw_instruction_list.data.ptr(), instruction_data_size);
+	if (use_external_data) {
+		// Keep the data where it is, and use the memory of a previous frame for the next draw list.
+		if (external_draw_list_data_used == external_draw_list_data.size()) {
+			external_draw_list_data.push_back(LocalVector<uint8_t>());
+		}
+		LocalVector<uint8_t> &external_data = external_draw_list_data[external_draw_list_data_used++];
+		SWAP(external_data, draw_instruction_list.data);
+		draw_instruction_list.data.clear();
+		command->external_instruction_data = external_data.ptr();
+	} else {
+		command->external_instruction_data = nullptr;
+		memcpy(command->instruction_data(), draw_instruction_list.data.ptr(), instruction_data_size);
+	}
 	_add_command_to_graph(draw_instruction_list.command_trackers.ptr(), draw_instruction_list.command_tracker_usages.ptr(), draw_instruction_list.command_trackers.size(), command_index, command);
 }
 

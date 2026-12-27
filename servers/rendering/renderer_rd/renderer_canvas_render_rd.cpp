@@ -36,6 +36,7 @@
 #include "core/math/math_defs.h"
 #include "core/math/math_funcs.h"
 #include "core/math/transform_interpolator.h"
+#include "core/os/prefetch.h"
 #include "core/templates/fixed_vector.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -305,7 +306,8 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 	RD::VertexFormatID vertex_id = RD::get_singleton()->vertex_format_create(descriptions);
 	ERR_FAIL_COND_V(vertex_id == RD::INVALID_ID, 0);
 
-	PolygonBuffers pb;
+	PolygonBuffers *polygon_buffers = memnew(PolygonBuffers);
+	PolygonBuffers &pb = *polygon_buffers;
 	pb.vertex_buffer = RD::get_singleton()->vertex_buffer_create(polygon_buffer.size(), polygon_buffer);
 	for (int i = 0; i < descriptions.size(); i++) {
 		if (buffers[i] == RID()) { //if put in vertex, use as vertex
@@ -331,15 +333,11 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 
 	pb.vertex_format_id = vertex_id;
 
-	PolygonID id = polygon_buffers.last_id++;
-
-	polygon_buffers.polygons[id] = pb;
-
-	return id;
+	return PolygonID(reinterpret_cast<uintptr_t>(polygon_buffers));
 }
 
 void RendererCanvasRenderRD::free_polygon(PolygonID p_polygon) {
-	PolygonBuffers *pb_ptr = polygon_buffers.polygons.getptr(p_polygon);
+	PolygonBuffers *pb_ptr = _get_polygon_buffers(p_polygon);
 	ERR_FAIL_NULL(pb_ptr);
 
 	PolygonBuffers &pb = *pb_ptr;
@@ -354,7 +352,7 @@ void RendererCanvasRenderRD::free_polygon(PolygonID p_polygon) {
 	RD::get_singleton()->free_rid(pb.vertex_array);
 	RD::get_singleton()->free_rid(pb.vertex_buffer);
 
-	polygon_buffers.polygons.erase(p_polygon);
+	memdelete(pb_ptr);
 }
 
 ////////////////////
@@ -500,14 +498,16 @@ RID RendererCanvasRenderRD::_get_pipeline_specialization_or_ubershader(CanvasSha
 
 		bool wait_for_compilation = r_pipeline_key.ubershader || ubershader_iterations == 1;
 		RSE::PipelineSource source = RSE::PIPELINE_SOURCE_CANVAS;
-		if (state.current_pipeline_shader_data == p_shader_data && state.current_pipeline_key == r_pipeline_key) {
-			return state.current_pipeline;
+		const uint32_t recent_index = (uint32_t(r_pipeline_key.vertex_format_id) + uint32_t(r_pipeline_key.render_primitive) * 3) & (State::RECENT_PIPELINES_SIZE - 1);
+		State::RecentPipeline &recent_pipeline = state.recent_pipelines[recent_index];
+		if (recent_pipeline.shader_data == p_shader_data && recent_pipeline.key == r_pipeline_key) {
+			return recent_pipeline.pipeline;
 		}
 		RID pipeline = p_shader_data->pipeline_hash_map.get_pipeline(r_pipeline_key, r_pipeline_key.hash(), wait_for_compilation, source);
 		if (pipeline.is_valid()) {
-			state.current_pipeline_shader_data = p_shader_data;
-			state.current_pipeline_key = r_pipeline_key;
-			state.current_pipeline = pipeline;
+			recent_pipeline.shader_data = p_shader_data;
+			recent_pipeline.key = r_pipeline_key;
+			recent_pipeline.pipeline = pipeline;
 			return pipeline;
 		}
 
@@ -1949,11 +1949,6 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 		state.shadow_sampler = RD::get_singleton()->sampler_create(shadow_sampler_state);
 	}
 
-	{
-		//polygon buffers
-		polygon_buffers.last_id = 1;
-	}
-
 	{ // default index buffer
 
 		Vector<uint8_t> pv;
@@ -2321,10 +2316,19 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 	Item *current_clip = nullptr;
 	state.current_batch_uniform_set = RID();
 	state.current_batch_tex_info = nullptr;
-	state.current_pipeline_shader_data = nullptr;
+	for (State::RecentPipeline &recent_pipeline : state.recent_pipelines) {
+		recent_pipeline.shader_data = nullptr;
+	}
 
+	constexpr uint32_t POLYGON_PREFETCH_DISTANCE = 4;
 	for (uint32_t i = 0; i <= state.current_batch_index; i++) {
 		Batch *current_batch = &state.canvas_instance_batches[i];
+		if (i + POLYGON_PREFETCH_DISTANCE <= state.current_batch_index) {
+			const Batch &next_batch = state.canvas_instance_batches[i + POLYGON_PREFETCH_DISTANCE];
+			if (next_batch.command_type == Item::Command::TYPE_POLYGON && next_batch.instance_count != 0) {
+				prefetch_read(_get_polygon_buffers(static_cast<const Item::CommandPolygon *>(next_batch.command)->polygon.polygon_id));
+			}
+		}
 		// Skipping when there is no instances.
 		if (current_batch->instance_count == 0) {
 			continue;
@@ -3143,7 +3147,7 @@ void RendererCanvasRenderRD::_render_batch(RD::DrawListID p_draw_list, CanvasSha
 
 			const Item::CommandPolygon *polygon = static_cast<const Item::CommandPolygon *>(p_batch->command);
 
-			PolygonBuffers *pb = polygon_buffers.polygons.getptr(polygon->polygon.polygon_id);
+			PolygonBuffers *pb = _get_polygon_buffers(polygon->polygon.polygon_id);
 			ERR_FAIL_NULL(pb);
 
 			pipeline_key.vertex_format_id = pb->vertex_format_id;
@@ -3333,14 +3337,16 @@ RendererCanvasRenderRD::Batch *RendererCanvasRenderRD::_new_batch(bool &r_batch_
 
 	r_batch_broken = true;
 
-	// Copy the properties of the current batch, we will manually update the things that changed.
-	Batch new_batch = state.canvas_instance_batches[state.current_batch_index];
+	// Copy the properties of the current batch (except for the push data), we will manually update the things that changed.
+	static_assert(std::is_trivially_copyable_v<Batch>);
+	state.canvas_instance_batches.resize_uninitialized(state.current_batch_index + 2);
+	const Batch &previous_batch = state.canvas_instance_batches[state.current_batch_index];
+	state.current_batch_index++;
+	Batch &new_batch = state.canvas_instance_batches[state.current_batch_index];
+	memcpy((void *)&new_batch, (const void *)&previous_batch, offsetof(Batch, push_data));
 	new_batch.instance_count = 0;
 	new_batch.start = state.instance_data_index;
-	memset(&new_batch.push_data, 0, sizeof(new_batch.push_data));
-	state.current_batch_index++;
-	state.canvas_instance_batches.push_back(new_batch);
-	return &state.canvas_instance_batches[state.current_batch_index];
+	return &new_batch;
 }
 
 void RendererCanvasRenderRD::_add_to_batch(bool &r_batch_broken, Batch *&r_current_batch) {

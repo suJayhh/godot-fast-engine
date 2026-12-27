@@ -815,8 +815,12 @@ private:
 
 	HashMap<VertexFormatID, VertexDescriptionCache> vertex_formats;
 	// Only used by the render thread.
-	const VertexDescriptionCache *last_bound_vertex_description = nullptr;
-	VertexFormatID last_bound_vertex_format = INVALID_ID;
+	struct BoundVertexFormat {
+		const VertexDescriptionCache *description = nullptr;
+		VertexFormatID format = INVALID_ID;
+	};
+	static constexpr uint32_t BOUND_VERTEX_FORMATS_SIZE = 8; // Must be a power of 2.
+	BoundVertexFormat bound_vertex_formats[BOUND_VERTEX_FORMATS_SIZE];
 
 	struct VertexArray {
 		RID buffer;
@@ -830,6 +834,7 @@ private:
 		Vector<int32_t> transfer_worker_indices;
 		Vector<uint64_t> transfer_worker_operations;
 		HashSet<RID> untracked_buffers;
+		bool has_dynamic_buffers = false;
 	};
 
 	RID_Owner<VertexArray, true> vertex_array_owner;
@@ -1658,6 +1663,26 @@ private:
 			uint8_t push_constant_data[MAX_PUSH_CONSTANT_SIZE] = {};
 			uint32_t push_constant_size = 0;
 			uint32_t dispatch_count = 0;
+			uint32_t touched_set_count = 0; // The rest of the sets still have the default values.
+
+			// Same as assigning a new one, but only what was used is written.
+			// There can be thousands of lists per frame, as each GPU particle system uses more than one.
+			void reset() {
+				for (uint32_t i = 0; i < touched_set_count; i++) {
+					sets[i] = SetState();
+				}
+				set_count = 0;
+				pipeline = RID();
+				pipeline_shader = RID();
+				pipeline_shader_driver_id = RDD::ShaderID();
+				pipeline_shader_layout_hash = 0;
+				local_group_size[0] = 0;
+				local_group_size[1] = 0;
+				local_group_size[2] = 0;
+				push_constant_size = 0;
+				dispatch_count = 0;
+				touched_set_count = 0;
+			}
 		} state;
 
 #ifdef DEBUG_ENABLED
@@ -1673,6 +1698,14 @@ private:
 			bool pipeline_push_constant_supplied = false;
 		} validation;
 #endif
+
+		void reset() {
+			active = false;
+			state.reset();
+#ifdef DEBUG_ENABLED
+			validation = Validation();
+#endif
+		}
 	};
 
 	ComputeList compute_list;

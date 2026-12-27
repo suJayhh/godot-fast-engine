@@ -247,10 +247,8 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		uint32_t primitive_count = 0;
 	};
 
-	struct {
-		HashMap<PolygonID, PolygonBuffers> polygons;
-		PolygonID last_id;
-	} polygon_buffers;
+	// The IDs are the addresses of the buffers, as there can be many polygons to look up in each frame.
+	_FORCE_INLINE_ static PolygonBuffers *_get_polygon_buffers(PolygonID p_polygon) { return reinterpret_cast<PolygonBuffers *>(uintptr_t(p_polygon)); }
 
 	/********************/
 	/**** PRIMITIVES ****/
@@ -530,10 +528,8 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		uint32_t instance_count = 0;
 		/// Resource ID of the instance buffer for this batch.
 		RID instance_buffer; // UMA
-		/// Push-constant payload for non-VAO draws.
-		InstanceData push_data = {};
 
-		TextureInfo *tex_info;
+		TextureInfo *tex_info = nullptr;
 
 		Color modulate = Color(1.0, 1.0, 1.0, 1.0);
 		float msdf_pix_range = 0.0;
@@ -561,6 +557,9 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 			uint32_t mesh_instance_count;
 		};
 		uint32_t flags = 0;
+
+		/// Push-constant payload for non-VAO draws. It's not initialized for the other ones, and must be the last member.
+		InstanceData push_data;
 
 		_FORCE_INLINE_ PushConstant push_constant() const {
 			PushConstant pc;
@@ -638,9 +637,13 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 
 		// The previous batch often uses the same texture and pipeline, so the last lookups are kept while rendering a list of batches.
 		const TextureInfo *current_batch_tex_info = nullptr;
-		CanvasShaderData *current_pipeline_shader_data = nullptr;
-		PipelineKey current_pipeline_key;
-		RID current_pipeline;
+		struct RecentPipeline {
+			CanvasShaderData *shader_data = nullptr;
+			PipelineKey key;
+			RID pipeline;
+		};
+		static constexpr uint32_t RECENT_PIPELINES_SIZE = 8; // Must be a power of 2.
+		RecentPipeline recent_pipelines[RECENT_PIPELINES_SIZE];
 
 		LightUniform *light_uniforms = nullptr;
 

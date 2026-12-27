@@ -3987,6 +3987,7 @@ RID RenderingDevice::vertex_array_create(uint32_t p_vertex_count, VertexFormatID
 		}
 
 		vertex_array.buffers.write[atf.binding] = buffer->driver_id;
+		vertex_array.has_dynamic_buffers = vertex_array.has_dynamic_buffers || buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT);
 
 		if (unique_buffers.has(buf)) {
 			// No need to add dependencies multiple times.
@@ -5837,7 +5838,7 @@ void RenderingDevice::draw_list_bind_vertex_array(DrawListID p_list, RID p_verte
 #endif
 	draw_list.validation.vertex_array_size = vertex_array->vertex_count;
 
-	draw_graph.add_draw_list_bind_vertex_buffers(vertex_array->buffers, vertex_array->offsets);
+	draw_graph.add_draw_list_bind_vertex_buffers(vertex_array->buffers, vertex_array->offsets, vertex_array->has_dynamic_buffers);
 
 	for (int i = 0; i < vertex_array->draw_trackers.size(); i++) {
 		draw_graph.add_draw_list_usage(vertex_array->draw_trackers[i], RDG::RESOURCE_USAGE_VERTEX_BUFFER_READ);
@@ -5850,14 +5851,15 @@ void RenderingDevice::draw_list_bind_vertex_buffers_format(DrawListID p_list, Ve
 	ERR_FAIL_COND(!draw_list.active);
 
 	// The vertex formats are never freed while rendering, so the lookup can be skipped if it's the same as last time.
-	if (last_bound_vertex_description == nullptr || last_bound_vertex_format != p_vertex_format) {
+	BoundVertexFormat &bound_vertex_format = bound_vertex_formats[p_vertex_format & (BOUND_VERTEX_FORMATS_SIZE - 1)];
+	if (bound_vertex_format.description == nullptr || bound_vertex_format.format != p_vertex_format) {
 		_THREAD_SAFE_METHOD_
-		last_bound_vertex_description = vertex_formats.getptr(p_vertex_format);
-		last_bound_vertex_format = p_vertex_format;
+		bound_vertex_format.description = vertex_formats.getptr(p_vertex_format);
+		bound_vertex_format.format = p_vertex_format;
 	}
-	ERR_FAIL_NULL_MSG(last_bound_vertex_description, "Supplied vertex format does not exist.");
+	ERR_FAIL_NULL_MSG(bound_vertex_format.description, "Supplied vertex format does not exist.");
 #if DEBUG_ENABLED
-	const VertexDescriptionCache *vertex_description = last_bound_vertex_description;
+	const VertexDescriptionCache *vertex_description = bound_vertex_format.description;
 #endif
 
 	Span<uint64_t> offsets_span = p_offsets;
@@ -5874,6 +5876,7 @@ void RenderingDevice::draw_list_bind_vertex_buffers_format(DrawListID p_list, Ve
 	driver_buffers.resize_initialized(p_vertex_buffers.size());
 
 	FixedVector<RDG::ResourceTracker *, 32> draw_trackers;
+	bool has_dynamic_buffers = false;
 
 #if DEBUG_ENABLED
 	uint32_t max_instances_allowed = 0xFFFFFFFF;
@@ -5924,6 +5927,7 @@ void RenderingDevice::draw_list_bind_vertex_buffers_format(DrawListID p_list, Ve
 #endif
 
 		driver_buffers[i] = buffer->driver_id;
+		has_dynamic_buffers = has_dynamic_buffers || buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT);
 
 		if (buffer->draw_tracker != nullptr) {
 			draw_trackers.push_back(buffer->draw_tracker);
@@ -5932,7 +5936,7 @@ void RenderingDevice::draw_list_bind_vertex_buffers_format(DrawListID p_list, Ve
 
 	draw_list.state.vertex_array = RID();
 
-	draw_graph.add_draw_list_bind_vertex_buffers(driver_buffers, offsets_span);
+	draw_graph.add_draw_list_bind_vertex_buffers(driver_buffers, offsets_span, has_dynamic_buffers);
 
 	for (RDG::ResourceTracker *tracker : draw_trackers) {
 		draw_graph.add_draw_list_usage(tracker, RDG::RESOURCE_USAGE_VERTEX_BUFFER_READ);
@@ -6056,10 +6060,7 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 		}
 	}
 #endif
-	RDD::UniformSetID valid_descriptor_ids[MAX_UNIFORM_SETS];
-	uint32_t valid_set_count = 0;
 	uint32_t first_set_index = 0;
-	uint32_t last_set_index = 0;
 	bool found_first_set = false;
 
 	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
@@ -6077,47 +6078,50 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 		}
 	}
 
-	// Bind descriptor sets.
-	for (uint32_t i = first_set_index; i < draw_list.state.set_count; i++) {
-		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
-			continue; // Nothing expected by this pipeline.
-		}
+	if (found_first_set) {
+		// Bind descriptor sets.
+		FixedVector<RDD::UniformSetID, MAX_UNIFORM_SETS> valid_descriptor_ids;
+		uint32_t last_set_index = first_set_index;
+		for (uint32_t i = first_set_index; i < draw_list.state.set_count; i++) {
+			if (draw_list.state.sets[i].pipeline_expected_format == 0) {
+				continue; // Nothing expected by this pipeline.
+			}
 
-		if (!draw_list.state.sets[i].bound) {
-			// Batch contiguous descriptor sets in a single call.
-			if (descriptor_set_batching) {
-				// All good, see if this requires re-binding.
-				if (i - last_set_index > 1) {
-					// If the descriptor sets are not contiguous, bind the previous ones and start a new batch.
-					draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, VectorView(valid_descriptor_ids, valid_set_count), first_set_index, valid_set_count);
+			if (!draw_list.state.sets[i].bound) {
+				// Batch contiguous descriptor sets in a single call.
+				if (descriptor_set_batching) {
+					// All good, see if this requires re-binding.
+					if (i - last_set_index > 1) {
+						// If the descriptor sets are not contiguous, bind the previous ones and start a new batch.
+						draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, VectorView(valid_descriptor_ids.ptr(), valid_descriptor_ids.size()), first_set_index, valid_descriptor_ids.size());
 
-					first_set_index = i;
-					valid_set_count = 1;
-					valid_descriptor_ids[0] = draw_list.state.sets[i].uniform_set_driver_id;
+						first_set_index = i;
+						valid_descriptor_ids.clear();
+						valid_descriptor_ids.push_back(draw_list.state.sets[i].uniform_set_driver_id);
+					} else {
+						// Otherwise, keep storing in the current batch.
+						valid_descriptor_ids.push_back(draw_list.state.sets[i].uniform_set_driver_id);
+					}
+
+					UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
+					ERR_FAIL_NULL(uniform_set);
+					_uniform_set_update_shared(uniform_set);
+					_uniform_set_update_clears(uniform_set);
+
+					draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
+					draw_list.state.sets[i].bound = true;
+
+					last_set_index = i;
 				} else {
-					// Otherwise, keep storing in the current batch.
-					valid_descriptor_ids[valid_set_count] = draw_list.state.sets[i].uniform_set_driver_id;
-					valid_set_count++;
+					draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
 				}
-
-				UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
-				ERR_FAIL_NULL(uniform_set);
-				_uniform_set_update_shared(uniform_set);
-				_uniform_set_update_clears(uniform_set);
-
-				draw_graph.add_draw_list_usages(uniform_set->draw_trackers, uniform_set->draw_trackers_usage);
-				draw_list.state.sets[i].bound = true;
-
-				last_set_index = i;
-			} else {
-				draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
 			}
 		}
-	}
 
-	// Bind the remaining batch.
-	if (descriptor_set_batching && valid_set_count > 0) {
-		draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, VectorView(valid_descriptor_ids, valid_set_count), first_set_index, valid_set_count);
+		// Bind the remaining batch.
+		if (descriptor_set_batching && !valid_descriptor_ids.is_empty()) {
+			draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, VectorView(valid_descriptor_ids.ptr(), valid_descriptor_ids.size()), first_set_index, valid_descriptor_ids.size());
+		}
 	}
 
 	if (p_use_indices) {
@@ -6732,6 +6736,7 @@ void RenderingDevice::compute_list_bind_compute_pipeline(ComputeListID p_list, R
 		}
 
 		compute_list.state.set_count = pcount; // Update set count.
+		compute_list.state.touched_set_count = MAX(compute_list.state.touched_set_count, pcount);
 
 		if (pipeline->push_constant_size) {
 #ifdef DEBUG_ENABLED
@@ -6772,6 +6777,7 @@ void RenderingDevice::compute_list_bind_uniform_set(ComputeListID p_list, RID p_
 		compute_list.state.set_count = p_index;
 	}
 
+	compute_list.state.touched_set_count = MAX(compute_list.state.touched_set_count, p_index + 1);
 	compute_list.state.sets[p_index].uniform_set_driver_id = uniform_set->driver_id; // Update set pointer.
 	compute_list.state.sets[p_index].bound = false; // Needs rebind.
 	compute_list.state.sets[p_index].uniform_set_format = uniform_set->format;
@@ -6865,13 +6871,8 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 		}
 	}
 #endif
-	thread_local LocalVector<RDD::UniformSetID> valid_descriptor_ids;
-	valid_descriptor_ids.clear();
-	valid_descriptor_ids.resize(compute_list.state.set_count);
-
-	uint32_t valid_set_count = 0;
+	FixedVector<RDD::UniformSetID, MAX_UNIFORM_SETS> valid_descriptor_ids;
 	uint32_t first_set_index = 0;
-	uint32_t last_set_index = 0;
 	bool found_first_set = false;
 
 	for (uint32_t i = 0; i < compute_list.state.set_count; i++) {
@@ -6885,13 +6886,14 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 			found_first_set = true;
 		}
 		// Prepare descriptor sets if the API doesn't use pipeline barriers.
-		if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+		if (unlikely(!driver_honors_pipeline_barriers)) {
 			draw_graph.add_compute_list_uniform_set_prepare_for_use(compute_list.state.pipeline_shader_driver_id, compute_list.state.sets[i].uniform_set_driver_id, i);
 		}
 	}
 
 	// Bind descriptor sets.
-	for (uint32_t i = first_set_index; i < compute_list.state.set_count; i++) {
+	uint32_t last_set_index = first_set_index;
+	for (uint32_t i = found_first_set ? first_set_index : compute_list.state.set_count; i < compute_list.state.set_count; i++) {
 		if (compute_list.state.sets[i].pipeline_expected_format == 0) {
 			continue; // Nothing expected by this pipeline.
 		}
@@ -6902,15 +6904,14 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 				// All good, see if this requires re-binding.
 				if (i - last_set_index > 1) {
 					// If the descriptor sets are not contiguous, bind the previous ones and start a new batch.
-					draw_graph.add_compute_list_bind_uniform_sets(compute_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
+					draw_graph.add_compute_list_bind_uniform_sets(compute_list.state.pipeline_shader_driver_id, VectorView(valid_descriptor_ids.ptr(), valid_descriptor_ids.size()), first_set_index, valid_descriptor_ids.size());
 
 					first_set_index = i;
-					valid_set_count = 1;
-					valid_descriptor_ids[0] = compute_list.state.sets[i].uniform_set_driver_id;
+					valid_descriptor_ids.clear();
+					valid_descriptor_ids.push_back(compute_list.state.sets[i].uniform_set_driver_id);
 				} else {
 					// Otherwise, keep storing in the current batch.
-					valid_descriptor_ids[valid_set_count] = compute_list.state.sets[i].uniform_set_driver_id;
-					valid_set_count++;
+					valid_descriptor_ids.push_back(compute_list.state.sets[i].uniform_set_driver_id);
 				}
 
 				last_set_index = i;
@@ -6927,8 +6928,8 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 	}
 
 	// Bind the remaining batch.
-	if (valid_set_count > 0) {
-		draw_graph.add_compute_list_bind_uniform_sets(compute_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
+	if (!valid_descriptor_ids.is_empty()) {
+		draw_graph.add_compute_list_bind_uniform_sets(compute_list.state.pipeline_shader_driver_id, VectorView(valid_descriptor_ids.ptr(), valid_descriptor_ids.size()), first_set_index, valid_descriptor_ids.size());
 	}
 	draw_graph.add_compute_list_dispatch(p_x_groups, p_y_groups, p_z_groups);
 	compute_list.state.dispatch_count++;
@@ -7107,7 +7108,7 @@ void RenderingDevice::compute_list_end() {
 
 	draw_graph.add_compute_list_end();
 
-	compute_list = ComputeList();
+	compute_list.reset();
 }
 
 #ifndef DISABLE_DEPRECATED
@@ -8589,7 +8590,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	}
 
 	draw_list = DrawList();
-	compute_list = ComputeList();
+	compute_list.reset();
 	raytracing_list = RaytracingList();
 
 	bool project_pipeline_cache_enable = GLOBAL_GET("rendering/rendering_device/pipeline_cache/enable");
@@ -8979,7 +8980,9 @@ void RenderingDevice::finalize() {
 		driver->buffer_free(download_staging_buffers.blocks[i].driver_id);
 	}
 
-	last_bound_vertex_description = nullptr;
+	for (BoundVertexFormat &bound_vertex_format : bound_vertex_formats) {
+		bound_vertex_format = BoundVertexFormat();
+	}
 	while (vertex_formats.size()) {
 		HashMap<VertexFormatID, VertexDescriptionCache>::Iterator temp = vertex_formats.begin();
 		driver->vertex_format_free(temp->value.driver_id);
