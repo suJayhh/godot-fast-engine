@@ -142,6 +142,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				incr += 5;
 			} break;
+			// clang-format off
 #define CASE_OPCODE(m_opcode) case m_opcode:
 #define CASE_ARITHMETIC(m_name, ...) GDSCRIPT_FAST_ARITHMETIC_OPCODES(CASE_OPCODE, m_name)
 #define CASE_COMPARISON(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(CASE_OPCODE, m_name)
@@ -164,6 +165,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 #undef CASE_OPCODE
 #undef CASE_ARITHMETIC
 #undef CASE_COMPARISON
+				// clang-format on
 			case OPCODE_TYPE_TEST_BUILTIN: {
 				text += "type test ";
 				text += DADDR(1);
@@ -280,6 +282,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				incr += 5;
 			} break;
+			// clang-format off
 #define CASE_GET(m_name, ...) case OPCODE_GET_INDEXED_FAST_##m_name:
 #define CASE_SET(m_name, ...) case OPCODE_SET_INDEXED_FAST_##m_name:
 #define CASE_SIZE(m_name, ...) case OPCODE_GET_SIZE_FAST_##m_name:
@@ -316,6 +319,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 #undef CASE_GET
 #undef CASE_SET
 #undef CASE_SIZE
+				// clang-format on
 			case OPCODE_SET_INDEXED_VALIDATED: {
 				text += "set indexed validated ";
 				text += DADDR(1);

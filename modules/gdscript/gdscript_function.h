@@ -153,6 +153,7 @@ public:
 	enum Opcode {
 		OPCODE_OPERATOR,
 		OPCODE_OPERATOR_VALIDATED,
+	// clang-format off
 #define LIST_OPCODE(m_opcode) m_opcode,
 #define LIST_ARITHMETIC(m_name, ...) GDSCRIPT_FAST_ARITHMETIC_OPCODES(LIST_OPCODE, m_name)
 #define LIST_COMPARISON(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(LIST_OPCODE, m_name)
@@ -165,6 +166,7 @@ public:
 #undef LIST_OPCODE
 #undef LIST_ARITHMETIC
 #undef LIST_COMPARISON
+		// clang-format on
 		OPCODE_TYPE_TEST_BUILTIN,
 		OPCODE_TYPE_TEST_ARRAY,
 		OPCODE_TYPE_TEST_DICTIONARY,

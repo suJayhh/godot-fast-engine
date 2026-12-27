@@ -261,6 +261,7 @@ void (*type_init_function_table[])(Variant *) = {
 #define LIST_FAST_COMPARISON_LABELS(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(LIST_LABEL, m_name)
 #define LIST_FAST_PACKED_ARRAY_LABELS(m_name, ...) GDSCRIPT_FAST_PACKED_ARRAY_OPCODES(LIST_LABEL, m_name)
 
+// clang-format off
 #define OPCODES_TABLE \
 	static const void *switch_table_ops[] = { \
 		&&OPCODE_OPERATOR, \
@@ -428,6 +429,7 @@ void (*type_init_function_table[])(Variant *) = {
 		&&OPCODE_END \
 	}; \
 	static_assert(std_size(switch_table_ops) == (OPCODE_END + 1), "Opcodes in jump table aren't the same as opcodes in enum.");
+// clang-format on
 
 #define OPCODE(m_op) \
 	m_op:
@@ -1347,7 +1349,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		int64_t int_index = *VariantInternal::get_int((const Variant *)index); \
 		int_index += int_index < 0 ? size : 0; \
 		CHECK_FAST_INDEX("set", dst) \
-		array.ptrw()[int_index] = (m_element)*VariantInternal::OP_GET_##m_variant((const Variant *)value); \
+		array.ptrw()[int_index] = m_element(*VariantInternal::OP_GET_##m_variant((const Variant *)value)); \
 		ip += 5; \
 	} \
 	DISPATCH_OPCODE; \

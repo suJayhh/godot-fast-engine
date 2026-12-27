@@ -39,6 +39,8 @@
 // it's one that consumes the result. That second instruction is still present in the bytecode (it's just skipped),
 // so jumping to it keeps working.
 
+// clang-format off
+
 // Parameters: name, operator, type of the left operand, type of the right operand, type of the result, expression.
 #define GDSCRIPT_FAST_ARITHMETIC_OPERATORS(X) \
 	X(ADD_INT_INT, OP_ADD, INT, INT, INT, l + r) \
@@ -87,6 +89,8 @@
 	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, FLOAT, FLOAT) \
 	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, INT, FLOAT) \
 	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, FLOAT, INT)
+
+// clang-format on
 
 // Packed arrays, whose elements can be accessed directly when both the array and the index have a known type.
 //

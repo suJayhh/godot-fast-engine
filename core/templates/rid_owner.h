@@ -333,7 +333,6 @@ public:
 		return (current_validator & 0x7FFFFFFF) == validator;
 	}
 
-
 	_FORCE_INLINE_ void free(const RID &p_rid) {
 		if constexpr (THREAD_SAFE) {
 			mutex.lock();

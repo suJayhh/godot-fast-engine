@@ -677,6 +677,7 @@ bool GDScriptByteCodeGenerator::write_fast_operator(const Address &p_target, Var
 		bool is_comparison;
 	};
 
+	// clang-format off
 	static constexpr Definition definitions[] = {
 #define DEFINE_ARITHMETIC(m_name, m_op, m_left, m_right, m_result, m_expression) { Variant::m_op, Variant::m_left, Variant::m_right, GDScriptFunction::OPCODE_OPERATOR_FAST_##m_name, false },
 #define DEFINE_COMPARISON(m_name, m_op, m_left, m_right, m_expression) { Variant::m_op, Variant::m_left, Variant::m_right, GDScriptFunction::OPCODE_OPERATOR_FAST_##m_name, true },
@@ -686,6 +687,7 @@ bool GDScriptByteCodeGenerator::write_fast_operator(const Address &p_target, Var
 #undef DEFINE_ARITHMETIC
 #undef DEFINE_COMPARISON
 	};
+	// clang-format on
 
 	for (const Definition &definition : definitions) {
 		if (definition.op != p_operator || definition.left != p_left_operand.type.builtin_type || definition.right != p_right_operand.type.builtin_type) {
