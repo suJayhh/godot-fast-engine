@@ -232,21 +232,59 @@ static bool _is_exact_type(const PropertyInfo &p_par_type, const GDScriptDataTyp
 	}
 }
 
-static bool _can_use_validate_call(const MethodBind *p_method, const Vector<GDScriptCodeGenerator::Address> &p_arguments) {
+// The arguments that weren't provided are added to `r_arguments`.
+static bool _can_use_validate_call(GDScriptCodeGenerator *p_generator, const MethodBind *p_method, const Vector<GDScriptCodeGenerator::Address> &p_arguments, Vector<GDScriptCodeGenerator::Address> &r_arguments) {
 	if (p_method->is_vararg()) {
 		// Validated call won't work with vararg methods.
 		return false;
 	}
-	if (p_method->get_argument_count() != p_arguments.size()) {
-		// Validated call won't work with default arguments.
+	if (p_arguments.size() > p_method->get_argument_count() || p_arguments.size() < p_method->get_argument_count() - p_method->get_default_argument_count()) {
 		return false;
 	}
 	MethodInfo info;
 	ClassDB::get_method_info(p_method->get_instance_class(), p_method->get_name(), &info);
-	for (int64_t i = 0; i < info.arguments.size(); ++i) {
+	if (info.arguments.size() != p_method->get_argument_count()) {
+		return false;
+	}
+	for (int64_t i = 0; i < p_arguments.size(); ++i) {
+		if (info.arguments[i].type == Variant::NIL && p_method->get_argument_type(i) == Variant::NIL) {
+			continue; // Takes a `Variant`.
+		}
+		if (info.arguments[i].type == Variant::FLOAT && p_arguments[i].type.kind == GDScriptDataType::BUILTIN && p_arguments[i].type.builtin_type == Variant::INT) {
+			continue; // Gets converted by the generator.
+		}
 		if (!_is_exact_type(info.arguments[i], p_arguments[i].type)) {
 			return false;
 		}
+	}
+
+	// The validated calls need to have all of the arguments, so include the default ones.
+	Vector<Variant> default_values;
+	for (int i = p_arguments.size(); i < p_method->get_argument_count(); i++) {
+		const Variant::Type argument_type = p_method->get_argument_type(i);
+		Variant value = p_method->get_default_argument(i);
+		if (value.get_type() != argument_type && argument_type != Variant::NIL) {
+			if (value.get_type() == Variant::INT && argument_type == Variant::FLOAT) {
+				value = double(value);
+			} else if (value.get_type() == Variant::NIL && argument_type == Variant::OBJECT) {
+				value = static_cast<Object *>(nullptr);
+			} else if (value.get_type() == Variant::STRING && argument_type == Variant::STRING_NAME) {
+				value = StringName(String(value));
+			} else if (value.get_type() == Variant::STRING && argument_type == Variant::NODE_PATH) {
+				value = NodePath(String(value));
+			} else {
+				return false;
+			}
+		}
+		default_values.push_back(value);
+	}
+
+	r_arguments = p_arguments;
+	for (const Variant &value : default_values) {
+		GDScriptDataType type;
+		type.kind = GDScriptDataType::BUILTIN;
+		type.builtin_type = value.get_type();
+		r_arguments.push_back(GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::CONSTANT, p_generator->add_or_get_constant(value), type));
 	}
 	return true;
 }
@@ -644,9 +682,10 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 							self.mode = GDScriptCodeGenerator::Address::SELF;
 							MethodBind *method = ClassDB::get_method(codegen.script->native->get_name(), call->function_name);
 
-							if (_can_use_validate_call(method, arguments)) {
+							Vector<GDScriptCodeGenerator::Address> validated_arguments;
+							if (_can_use_validate_call(gen, method, arguments, validated_arguments)) {
 								// Exact arguments, use validated call.
-								gen->write_call_method_bind_validated(result, self, method, arguments);
+								gen->write_call_method_bind_validated(result, self, method, validated_arguments);
 							} else {
 								// Not exact arguments, but still can use method bind call.
 								gen->write_call_method_bind(result, self, method, arguments);
@@ -678,9 +717,10 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 								// It's a static native method call.
 								StringName class_name = static_cast<GDScriptParser::IdentifierNode *>(subscript->base)->name;
 								MethodBind *method = ClassDB::get_method(class_name, subscript->attribute->name);
-								if (_can_use_validate_call(method, arguments)) {
+								Vector<GDScriptCodeGenerator::Address> validated_arguments;
+								if (_can_use_validate_call(gen, method, arguments, validated_arguments)) {
 									// Exact arguments, use validated call.
-									gen->write_call_native_static_validated(result, method, arguments);
+									gen->write_call_native_static_validated(result, method, validated_arguments);
 								} else {
 									// Not exact arguments, use regular static call
 									gen->write_call_native_static(result, class_name, subscript->attribute->name, arguments);
@@ -702,9 +742,10 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 									}
 									if (GDScriptAnalyzer::class_exists(class_name) && ClassDB::has_method(class_name, call->function_name)) {
 										MethodBind *method = ClassDB::get_method(class_name, call->function_name);
-										if (_can_use_validate_call(method, arguments)) {
+										Vector<GDScriptCodeGenerator::Address> validated_arguments;
+										if (_can_use_validate_call(gen, method, arguments, validated_arguments)) {
 											// Exact arguments, use validated call.
-											gen->write_call_method_bind_validated(result, base, method, arguments);
+											gen->write_call_method_bind_validated(result, base, method, validated_arguments);
 										} else {
 											// Not exact arguments, but still can use method bind call.
 											gen->write_call_method_bind(result, base, method, arguments);
@@ -1439,14 +1480,45 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_match_pattern(CodeGen &c
 				codegen.generator->write_or_left_operand(p_previous_test);
 			}
 
-			// Get literal type into constant map.
 			Variant::Type literal_type = p_pattern->literal->value.get_type();
-			GDScriptCodeGenerator::Address literal_type_addr = codegen.add_constant(literal_type);
 
 			// Equality is always a boolean.
 			GDScriptDataType equality_type;
 			equality_type.kind = GDScriptDataType::BUILTIN;
 			equality_type.builtin_type = Variant::BOOL;
+
+			if (literal_type != Variant::NIL && p_value_addr.type.kind == GDScriptDataType::BUILTIN && p_value_addr.type.builtin_type == literal_type) {
+				// The type is known to be the same, only the value needs to be checked.
+				GDScriptCodeGenerator::Address literal_addr = _parse_expression(codegen, r_error, p_pattern->literal);
+				if (r_error) {
+					return GDScriptCodeGenerator::Address();
+				}
+
+				if (!p_is_nested && p_is_first) {
+					codegen.generator->write_binary_operator(p_previous_test, Variant::OP_EQUAL, p_value_addr, literal_addr);
+				} else {
+					GDScriptCodeGenerator::Address equality_addr = codegen.add_temporary(equality_type);
+					codegen.generator->write_binary_operator(equality_addr, Variant::OP_EQUAL, p_value_addr, literal_addr);
+					// Use the previous value as target, since we only need one temporary variable.
+					if (p_is_nested) {
+						codegen.generator->write_and_right_operand(equality_addr);
+						codegen.generator->write_end_and(p_previous_test);
+					} else {
+						codegen.generator->write_or_right_operand(equality_addr);
+						codegen.generator->write_end_or(p_previous_test);
+					}
+					codegen.generator->pop_temporary(); // Remove equality_addr from stack.
+				}
+
+				if (literal_addr.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+					codegen.generator->pop_temporary();
+				}
+
+				return p_previous_test;
+			}
+
+			// Get literal type into constant map.
+			GDScriptCodeGenerator::Address literal_type_addr = codegen.add_constant(literal_type);
 
 			// Check type equality.
 			GDScriptCodeGenerator::Address type_equality_addr = codegen.add_temporary(equality_type);
@@ -1929,9 +2001,14 @@ Error GDScriptCompiler::_parse_block(CodeGen &codegen, const GDScriptParser::Sui
 				typeof_type.builtin_type = Variant::INT;
 				GDScriptCodeGenerator::Address type = codegen.add_local("@match_type", typeof_type);
 
-				Vector<GDScriptCodeGenerator::Address> typeof_args;
-				typeof_args.push_back(value);
-				gen->write_call_utility(type, "typeof", typeof_args);
+				if (value.type.kind == GDScriptDataType::BUILTIN && value.type.builtin_type != Variant::NIL) {
+					// The type is already known.
+					gen->write_assign(type, codegen.add_constant(value.type.builtin_type));
+				} else {
+					Vector<GDScriptCodeGenerator::Address> typeof_args;
+					typeof_args.push_back(value);
+					gen->write_call_utility(type, "typeof", typeof_args);
+				}
 
 				// Now we can actually start testing.
 				// For each branch.
@@ -1951,7 +2028,10 @@ Error GDScriptCompiler::_parse_block(CodeGen &codegen, const GDScriptParser::Sui
 					gen->write_newline(branch->start_line);
 
 					// For each pattern in branch.
-					GDScriptCodeGenerator::Address pattern_result = codegen.add_temporary();
+					GDScriptDataType pattern_result_type;
+					pattern_result_type.kind = GDScriptDataType::BUILTIN;
+					pattern_result_type.builtin_type = Variant::BOOL;
+					GDScriptCodeGenerator::Address pattern_result = codegen.add_temporary(pattern_result_type);
 					for (int k = 0; k < branch->patterns.size(); k++) {
 						pattern_result = _parse_match_pattern(codegen, err, branch->patterns[k], value, type, pattern_result, k == 0, false);
 						if (err != OK) {
@@ -2698,6 +2778,8 @@ Error GDScriptCompiler::_prepare_compilation(GDScript *p_script, const GDScriptP
 	p_script->clearing = true;
 
 	p_script->cancel_pending_functions(true);
+
+	p_script->_invalidate_layout();
 
 	p_script->native = Ref<GDScriptNativeClass>();
 	p_script->base = Ref<GDScript>();

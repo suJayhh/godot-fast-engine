@@ -97,7 +97,22 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	RBMap<StringName, int> block_identifiers;
 
 	int max_locals = 0;
+	int inline_cache_count = 0;
 	int current_line = 0;
+
+	// The last operator that has been written, if it's one that the VM executes by itself.
+	struct FastOperator {
+		int start = -1;
+		int end = -1;
+		bool is_comparison = false;
+		Address target;
+	} last_fast_operator;
+
+	bool write_fast_operator(const Address &p_target, Variant::Operator p_operator, const Address &p_left_operand, const Address &p_right_operand);
+	// These must be called right before writing the instruction in question.
+	void fuse_with_assign(const Address &p_source);
+	void fuse_with_jump(const Address &p_condition, bool p_jump_if);
+	bool is_right_after_fast_operator(const Address &p_address) const;
 	int instr_args_max = 0;
 
 #ifdef DEBUG_ENABLED
@@ -354,6 +369,11 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	}
 
 	CallTarget get_call_target(const Address &p_target, Variant::Type p_type = Variant::NIL);
+
+	static bool can_convert_argument(const Address &p_argument, Variant::Type p_type);
+	Address convert_argument(const Address &p_argument, Variant::Type p_type, int &r_temporary_count);
+	Vector<Address> convert_arguments(const MethodBind *p_method, const Vector<Address> &p_arguments, int &r_temporary_count);
+	void pop_converted_arguments(int p_temporary_count);
 
 	int address_of(const Address &p_address) {
 		switch (p_address.mode) {

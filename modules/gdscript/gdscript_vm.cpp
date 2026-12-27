@@ -252,10 +252,17 @@ void (*type_init_function_table[])(Variant *) = {
 };
 
 #if defined(__GNUC__) || defined(__clang__)
+#define LIST_LABEL(m_opcode) &&m_opcode,
+#define LIST_FAST_ARITHMETIC_LABELS(m_name, ...) GDSCRIPT_FAST_ARITHMETIC_OPCODES(LIST_LABEL, m_name)
+#define LIST_FAST_COMPARISON_LABELS(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(LIST_LABEL, m_name)
+
 #define OPCODES_TABLE \
 	static const void *switch_table_ops[] = { \
 		&&OPCODE_OPERATOR, \
 		&&OPCODE_OPERATOR_VALIDATED, \
+		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_FAST_ARITHMETIC_LABELS) \
+		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_FAST_ARITHMETIC_LABELS) \
+		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_FAST_COMPARISON_LABELS) \
 		&&OPCODE_TYPE_TEST_BUILTIN, \
 		&&OPCODE_TYPE_TEST_ARRAY, \
 		&&OPCODE_TYPE_TEST_DICTIONARY, \
@@ -280,6 +287,7 @@ void (*type_init_function_table[])(Variant *) = {
 		&&OPCODE_ASSIGN_TRUE, \
 		&&OPCODE_ASSIGN_FALSE, \
 		&&OPCODE_ASSIGN_TYPED_BUILTIN, \
+		&&OPCODE_ASSIGN_INT_TO_FLOAT, \
 		&&OPCODE_ASSIGN_TYPED_ARRAY, \
 		&&OPCODE_ASSIGN_TYPED_DICTIONARY, \
 		&&OPCODE_ASSIGN_TYPED_NATIVE, \
@@ -496,11 +504,72 @@ void (*type_init_function_table[])(Variant *) = {
 #define METHOD_CALL_ON_NULL_VALUE_ERROR(method_pointer) "Cannot call method '" + (method_pointer)->get_name() + "' on a null value."
 #define METHOD_CALL_ON_FREED_INSTANCE_ERROR(method_pointer) "Cannot call method '" + (method_pointer)->get_name() + "' on a previously freed instance."
 
+_FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::InlineCache::find(const Object *p_object) const {
+	uint64_t layout_id = 0;
+	const ScriptInstance *script_instance = p_object->get_script_instance();
+	if (script_instance) {
+		const uint64_t *layout_id_ptr = script_instance->get_layout_id_ptr();
+		if (unlikely(!layout_id_ptr)) {
+			return nullptr;
+		}
+		layout_id = *layout_id_ptr;
+	}
+
+	const GDType *native_type = &p_object->get_gdtype();
+	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
+		if (entry->layout_id == layout_id && entry->native_type == native_type) {
+			return entry;
+		}
+	}
+	return nullptr;
+}
+
+_FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::InlineCache::find_native(const Object *p_object) const {
+	const GDType *native_type = &p_object->get_gdtype();
+	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
+		if (entry->native_type == native_type) {
+			return entry;
+		}
+	}
+	return nullptr;
+}
+
+// Same as calling the method through `Variant::callp()`.
+_FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
+	if (p_base->get_type() == Variant::OBJECT) {
+		Object *obj = *VariantInternal::get_object(p_base);
+#ifdef DEBUG_ENABLED
+		if (obj && EngineDebugger::is_active()) {
+			obj = p_base->get_validated_object();
+		}
+#endif
+		if (likely(obj)) {
+			const InlineCache::Entry *entry = p_cache.find(obj);
+			if (likely(entry)) {
+#ifdef DEBUG_ENABLED
+				_ObjectDebugLock debug_lock(obj);
+#endif
+				if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+					r_ret = entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
+				} else {
+					r_err.error = Callable::CallError::CALL_OK;
+					r_ret = entry->method->call(obj, p_args, p_argcount, r_err);
+				}
+				return;
+			}
+			p_cache.add_call(obj, p_method);
+		}
+	}
+	p_base->callp(p_method, p_args, p_argcount, r_ret, r_err);
+}
+
 Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state) {
 	GodotProfileZoneScript(this, source, name, name, _initial_line);
 
 	OPCODES_TABLE;
 
+	// Keep it at hand, as it's needed for each and every instruction.
+	int *const _code_ptr = this->_code_ptr;
 	if (!_code_ptr) {
 		return _get_default_variant_for_data_type(return_type);
 	}
@@ -584,7 +653,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 		const int non_vararg_arg_count = MIN(p_argcount, _argument_count);
 		for (int i = 0; i < non_vararg_arg_count; i++) {
-			if (!argument_types[i].has_type()) {
+			const Variant::Type fast_type = argument_fast_types[i];
+			if (likely(fast_type == Variant::VARIANT_MAX || (fast_type == p_args[i]->get_type() && fast_type != Variant::NIL))) {
 				memnew_placement(&stack[i + FIXED_ADDRESSES_MAX], Variant(*p_args[i]));
 				continue;
 			}
@@ -649,7 +719,11 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		}
 
 		for (const Pair<int, Variant::Type> &E : temporary_slots) {
-			type_init_function_table[E.second](&stack[E.first]);
+			if (VariantInternal::is_zero_initialized_type(E.second)) {
+				VariantInternal::set_type(&stack[E.first], E.second);
+			} else {
+				type_init_function_table[E.second](&stack[E.first]);
+			}
 		}
 	}
 
@@ -670,7 +744,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	String err_text;
 
 	GDScriptLanguage::CallLevel call_level;
-	GDScriptLanguage::get_singleton()->enter_function(&call_level, p_instance, this, stack, &ip, &line);
+	GDScriptLanguage::get_singleton()->enter_function(&call_level, p_instance, this, stack, &line);
 
 #ifdef DEBUG_ENABLED
 #define GD_ERR_BREAK(m_cond) \
@@ -716,8 +790,6 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	{ \
 		int address = _code_ptr[ip + 1 + (m_code_ofs)]; \
 		m_v = &variant_addresses[(address & ADDR_TYPE_MASK) >> ADDR_BITS][address & ADDR_MASK]; \
-		if (unlikely(!m_v)) \
-			OPCODE_BREAK; \
 	}
 
 #endif // DEBUG_ENABLED
@@ -861,6 +933,116 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				ip += 5;
 			}
 			DISPATCH_OPCODE;
+
+#define OPCODES_FAST_ARITHMETIC(m_name, m_op, m_left, m_right, m_result, m_expression) \
+	OPCODE(OPCODE_OPERATOR_FAST_##m_name) { \
+		CHECK_SPACE(5); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		GET_VARIANT_PTR(dst, 2); \
+		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		*VariantInternal::OP_GET_##m_result(dst) = m_expression; \
+		ip += 5; \
+	} \
+	DISPATCH_OPCODE; \
+	OPCODE(OPCODE_OPERATOR_FAST_##m_name##_ASSIGN) { \
+		CHECK_SPACE(8); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		GET_VARIANT_PTR(dst, 2); \
+		GET_VARIANT_PTR(assign_dst, 5); \
+		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		const auto result = m_expression; \
+		*VariantInternal::OP_GET_##m_result(dst) = result; \
+		VariantInternal::clear_and_set_type(assign_dst, Variant::m_result); \
+		*VariantInternal::OP_GET_##m_result(assign_dst) = result; \
+		ip += 8; \
+	} \
+	DISPATCH_OPCODE;
+
+			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(OPCODES_FAST_ARITHMETIC)
+
+// Division by zero is an error, and dividing the minimum value by -1 overflows (which is trapped by some CPUs).
+#ifdef DEBUG_ENABLED
+#define CHECK_INTEGER_DIVISOR(m_op) \
+	if (unlikely(r == 0)) { \
+		err_text = "Division by zero error in operator '" + Variant::get_operator_name(Variant::m_op) + "'."; \
+		OPCODE_BREAK; \
+	}
+#else
+#define CHECK_INTEGER_DIVISOR(m_op)
+#endif
+
+#define OPCODES_FAST_INTEGER_DIVISION(m_name, m_op, m_left, m_right, m_result, m_expression) \
+	OPCODE(OPCODE_OPERATOR_FAST_##m_name) { \
+		CHECK_SPACE(5); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		GET_VARIANT_PTR(dst, 2); \
+		const int64_t l = *VariantInternal::get_int((const Variant *)a); \
+		const int64_t r = *VariantInternal::get_int((const Variant *)b); \
+		CHECK_INTEGER_DIVISOR(m_op) \
+		*VariantInternal::get_int(dst) = m_expression; \
+		ip += 5; \
+	} \
+	DISPATCH_OPCODE; \
+	OPCODE(OPCODE_OPERATOR_FAST_##m_name##_ASSIGN) { \
+		CHECK_SPACE(8); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		GET_VARIANT_PTR(dst, 2); \
+		GET_VARIANT_PTR(assign_dst, 5); \
+		const int64_t l = *VariantInternal::get_int((const Variant *)a); \
+		const int64_t r = *VariantInternal::get_int((const Variant *)b); \
+		CHECK_INTEGER_DIVISOR(m_op) \
+		const int64_t result = m_expression; \
+		*VariantInternal::get_int(dst) = result; \
+		VariantInternal::clear_and_set_type(assign_dst, Variant::INT); \
+		*VariantInternal::get_int(assign_dst) = result; \
+		ip += 8; \
+	} \
+	DISPATCH_OPCODE;
+
+			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(OPCODES_FAST_INTEGER_DIVISION)
+
+#define OPCODES_FAST_COMPARISON(m_name, m_op, m_left, m_right, m_expression) \
+	OPCODE(OPCODE_OPERATOR_FAST_##m_name) { \
+		CHECK_SPACE(5); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		GET_VARIANT_PTR(dst, 2); \
+		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		*VariantInternal::get_bool(dst) = m_expression; \
+		ip += 5; \
+	} \
+	DISPATCH_OPCODE; \
+	OPCODES_FAST_COMPARISON_AND_JUMP(m_name, JUMP_IF, true, m_left, m_right, m_expression) \
+	OPCODES_FAST_COMPARISON_AND_JUMP(m_name, JUMP_IF_NOT, false, m_left, m_right, m_expression)
+
+#define OPCODES_FAST_COMPARISON_AND_JUMP(m_name, m_jump, m_jump_if, m_left, m_right, m_expression) \
+	OPCODE(OPCODE_OPERATOR_FAST_##m_name##_##m_jump) { \
+		CHECK_SPACE(8); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		GET_VARIANT_PTR(dst, 2); \
+		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		const bool result = m_expression; \
+		*VariantInternal::get_bool(dst) = result; \
+		if (result == m_jump_if) { \
+			const int to = _code_ptr[ip + 7]; \
+			GD_ERR_BREAK(to < 0 || to > _code_size); \
+			ip = to; \
+		} else { \
+			ip += 8; \
+		} \
+	} \
+	DISPATCH_OPCODE;
+
+			GDSCRIPT_FAST_COMPARISON_OPERATORS(OPCODES_FAST_COMPARISON)
 
 			OPCODE(OPCODE_TYPE_TEST_BUILTIN) {
 				CHECK_SPACE(4);
@@ -1206,7 +1388,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			DISPATCH_OPCODE;
 
 			OPCODE(OPCODE_SET_NAMED) {
-				CHECK_SPACE(3);
+				CHECK_SPACE(5);
 
 				GET_VARIANT_PTR(dst, 0);
 				GET_VARIANT_PTR(value, 1);
@@ -1217,6 +1399,42 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				const StringName *index = &_global_names_ptr[indexname];
 
 				bool valid;
+				if (dst->get_type() == Variant::OBJECT) {
+					Object *obj = dst->get_validated_object();
+					if (likely(obj)) {
+						InlineCache &cache = _inline_caches_ptr[_code_ptr[ip + 4]];
+						const InlineCache::Entry *entry = cache.find(obj);
+						if (likely(entry && (entry->value_type == Variant::VARIANT_MAX || entry->value_type == value->get_type()))) {
+							switch (entry->kind) {
+								case InlineCache::Entry::MEMBER_VARIABLE: {
+									GDScriptInstance *instance = static_cast<GDScriptInstance *>(obj->get_script_instance());
+									const Variant value_copy = *value; // In case that overwriting the current value has side effects.
+									instance->members.ptrw()[entry->member_index] = value_copy;
+									valid = true;
+								} break;
+								case InlineCache::Entry::SCRIPT_FUNCTION: {
+									Callable::CallError err;
+									const Variant *argptr = value;
+									entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), &argptr, 1, err);
+									valid = err.error == Callable::CallError::CALL_OK;
+								} break;
+								case InlineCache::Entry::NATIVE_METHOD: {
+									const Variant *argptr = value;
+									entry->method->validated_call(obj, &argptr, nullptr);
+									valid = true;
+								} break;
+							}
+#ifdef TOOLS_ENABLED
+							obj->mark_property_edited();
+#endif
+							ip += 5;
+							DISPATCH_OPCODE;
+						}
+						if (!entry) {
+							cache.add_set(obj, *index);
+						}
+					}
+				}
 				dst->set_named(*index, *value, valid);
 
 #ifdef DEBUG_ENABLED
@@ -1238,7 +1456,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 #endif
-				ip += 4;
+				ip += 5;
 			}
 			DISPATCH_OPCODE;
 
@@ -1258,7 +1476,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			DISPATCH_OPCODE;
 
 			OPCODE(OPCODE_GET_NAMED) {
-				CHECK_SPACE(4);
+				CHECK_SPACE(5);
 
 				GET_VARIANT_PTR(src, 0);
 				GET_VARIANT_PTR(dst, 1);
@@ -1267,6 +1485,46 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GD_ERR_BREAK(indexname < 0 || indexname >= _global_names_count);
 				const StringName *index = &_global_names_ptr[indexname];
+
+				if (src->get_type() == Variant::OBJECT) {
+					Object *obj = src->get_validated_object();
+					if (likely(obj)) {
+						InlineCache &cache = _inline_caches_ptr[_code_ptr[ip + 4]];
+						const InlineCache::Entry *entry = cache.find(obj);
+						if (likely(entry)) {
+							switch (entry->kind) {
+								case InlineCache::Entry::MEMBER_VARIABLE: {
+									const Variant &member = static_cast<GDScriptInstance *>(obj->get_script_instance())->members.ptr()[entry->member_index];
+									if (unlikely(src == dst)) {
+										const Variant member_copy = member; // The object can be released when it's overwritten.
+										*dst = member_copy;
+									} else {
+										*dst = member;
+									}
+								} break;
+								case InlineCache::Entry::SCRIPT_FUNCTION: {
+									Callable::CallError err;
+									const Variant ret = entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), nullptr, 0, err);
+									*dst = err.error == Callable::CallError::CALL_OK ? ret : Variant();
+								} break;
+								case InlineCache::Entry::NATIVE_METHOD: {
+									const Variant::Type type = entry->method->get_argument_type(-1);
+									if (dst->get_type() == type && src != dst) {
+										entry->method->validated_call(obj, nullptr, dst);
+									} else {
+										Variant ret;
+										VariantInternal::initialize(&ret, type);
+										entry->method->validated_call(obj, nullptr, &ret);
+										*dst = std::move(ret);
+									}
+								} break;
+							}
+							ip += 5;
+							DISPATCH_OPCODE;
+						}
+						cache.add_get(obj, *index);
+					}
+				}
 
 				bool valid;
 #ifdef DEBUG_ENABLED
@@ -1283,7 +1541,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				}
 				*dst = ret;
 #endif
-				ip += 4;
+				ip += 5;
 			}
 			DISPATCH_OPCODE;
 
@@ -1303,11 +1561,23 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			DISPATCH_OPCODE;
 
 			OPCODE(OPCODE_SET_MEMBER) {
-				CHECK_SPACE(3);
+				CHECK_SPACE(4);
 				GET_VARIANT_PTR(src, 0);
 				int indexname = _code_ptr[ip + 2];
 				GD_ERR_BREAK(indexname < 0 || indexname >= _global_names_count);
 				const StringName *index = &_global_names_ptr[indexname];
+
+				InlineCache &cache = _inline_caches_ptr[_code_ptr[ip + 3]];
+				const InlineCache::Entry *entry = cache.find_native(p_instance->owner);
+				if (likely(entry && entry->value_type == src->get_type())) {
+					const Variant *argptr = src;
+					entry->method->validated_call(p_instance->owner, &argptr, nullptr);
+					ip += 4;
+					DISPATCH_OPCODE;
+				}
+				if (!entry) {
+					cache.add_set_native(p_instance->owner, *index);
+				}
 
 				bool valid;
 #ifndef DEBUG_ENABLED
@@ -1322,16 +1592,30 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 #endif
-				ip += 3;
+				ip += 4;
 			}
 			DISPATCH_OPCODE;
 
 			OPCODE(OPCODE_GET_MEMBER) {
-				CHECK_SPACE(3);
+				CHECK_SPACE(4);
 				GET_VARIANT_PTR(dst, 0);
 				int indexname = _code_ptr[ip + 2];
 				GD_ERR_BREAK(indexname < 0 || indexname >= _global_names_count);
 				const StringName *index = &_global_names_ptr[indexname];
+
+				InlineCache &cache = _inline_caches_ptr[_code_ptr[ip + 3]];
+				const InlineCache::Entry *entry = cache.find_native(p_instance->owner);
+				if (likely(entry)) {
+					const Variant::Type type = entry->method->get_argument_type(-1);
+					if (unlikely(dst->get_type() != type)) {
+						VariantInternal::initialize(dst, type);
+					}
+					entry->method->validated_call(p_instance->owner, nullptr, dst);
+					ip += 4;
+					DISPATCH_OPCODE;
+				}
+				cache.add_get_native(p_instance->owner, *index);
+
 #ifndef DEBUG_ENABLED
 				ClassDB::get_property(p_instance->owner, *index, *dst);
 #else
@@ -1341,7 +1625,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 #endif
-				ip += 3;
+				ip += 4;
 			}
 			DISPATCH_OPCODE;
 
@@ -1448,6 +1732,22 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				}
 
 				ip += 4;
+			}
+			DISPATCH_OPCODE;
+
+			OPCODE(OPCODE_ASSIGN_INT_TO_FLOAT) {
+				CHECK_SPACE(3);
+				GET_VARIANT_PTR(dst, 0);
+				GET_VARIANT_PTR(src, 1);
+
+				const double value = double(*VariantInternal::get_int(src));
+				if (likely(dst->get_type() == Variant::FLOAT)) {
+					*VariantInternal::get_float(dst) = value;
+				} else {
+					*dst = value;
+				}
+
+				ip += 3;
 			}
 			DISPATCH_OPCODE;
 
@@ -1906,7 +2206,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				bool call_async = (_code_ptr[ip]) == OPCODE_CALL_ASYNC;
 #endif
 				LOAD_INSTRUCTION_ARGS
-				CHECK_SPACE(3 + instr_arg_count);
+				CHECK_SPACE(4 + instr_arg_count);
 
 				ip += instr_arg_count;
 
@@ -1937,8 +2237,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				Callable::CallError err;
 				if (call_ret) {
 					GET_INSTRUCTION_ARG(ret, argc + 1);
-					base->callp(*methodname, (const Variant **)argptrs, argc, temp_ret, err);
-					*ret = temp_ret;
+					_call_method(base, *methodname, _inline_caches_ptr[_code_ptr[ip + 3]], (const Variant **)argptrs, argc, temp_ret, err);
+					*ret = std::move(temp_ret);
 #ifdef DEBUG_ENABLED
 					if (ret->get_type() == Variant::NIL) {
 						if (base_type == Variant::OBJECT) {
@@ -1967,7 +2267,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					}
 #endif
 				} else {
-					base->callp(*methodname, (const Variant **)argptrs, argc, temp_ret, err);
+					_call_method(base, *methodname, _inline_caches_ptr[_code_ptr[ip + 3]], (const Variant **)argptrs, argc, temp_ret, err);
 				}
 #ifdef DEBUG_ENABLED
 
@@ -2022,7 +2322,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				}
 #endif // DEBUG_ENABLED
 
-				ip += 3;
+				ip += 4;
 			}
 			DISPATCH_OPCODE;
 
@@ -2607,8 +2907,10 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					gdfs->state.stack.resize(alloca_size);
 
 					// First `FIXED_ADDRESSES_MAX` stack addresses are special, so we just skip them here.
+					// The stack of this call isn't used anymore after this, so the values can be moved.
+					Variant *state_stack = (Variant *)gdfs->state.stack.ptrw();
 					for (int i = FIXED_ADDRESSES_MAX; i < _stack_size; i++) {
-						memnew_placement(&gdfs->state.stack.write[sizeof(Variant) * i], Variant(stack[i]));
+						memnew_placement(state_stack + i, Variant(std::move(stack[i])));
 					}
 					gdfs->state.stack_size = _stack_size;
 					gdfs->state.ip = ip + 2;
@@ -2640,7 +2942,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					retvalue = gdfs;
 
-					Error err = sig.connect(Callable(gdfs.ptr(), "_signal_callback").bind(retvalue), Object::CONNECT_ONE_SHOT);
+					Error err = sig.connect(Callable(memnew(GDScriptFunctionStateCallable(gdfs))), Object::CONNECT_ONE_SHOT);
 					if (err != OK) {
 						err_text = "Error connecting to signal: " + sig.get_name() + " during await.";
 						OPCODE_BREAK;

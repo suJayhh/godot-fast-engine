@@ -52,6 +52,7 @@ public:
 	Variant _new();
 	Object *instantiate();
 	virtual Variant callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) override;
+	virtual bool has_custom_callp() const override { return true; }
 	GDScriptNativeClass(const StringName &p_name);
 };
 
@@ -61,6 +62,13 @@ class GDScript : public Script {
 	bool valid = false;
 	bool reloading = false;
 	bool _is_abstract = false;
+
+	// See `ScriptInstance::layout_id`. Zero is never used.
+	uint64_t layout_id = 0;
+	static uint64_t _make_layout_id();
+	// Must be called before modifying the members or deleting functions.
+	void _invalidate_layout();
+	bool _is_layout_valid() const;
 
 	struct MemberInfo {
 		int index = 0;
@@ -219,6 +227,7 @@ protected:
 	void _get_property_list(List<PropertyInfo> *p_properties) const;
 
 	Variant callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) override;
+	virtual bool has_custom_callp() const override { return true; }
 
 	static void _bind_methods();
 
@@ -403,7 +412,9 @@ public:
 	virtual const Variant get_rpc_config() const;
 
 	GDScriptInstance() :
-			script_instance_list(this) {}
+			script_instance_list(this) {
+		uses_refcount_callbacks = false;
+	}
 	~GDScriptInstance();
 };
 
@@ -424,7 +435,6 @@ class GDScriptLanguage : public ScriptLanguage {
 		Variant *stack = nullptr;
 		GDScriptFunction *function = nullptr;
 		GDScriptInstance *instance = nullptr;
-		int *ip = nullptr;
 		int *line = nullptr;
 		CallLevel *prev = nullptr; // Reverse linked list (stack).
 	};
@@ -474,7 +484,7 @@ public:
 	bool debug_break(const String &p_error, bool p_allow_continue = true);
 	bool debug_break_parse(const String &p_file, int p_line, const String &p_error);
 
-	_FORCE_INLINE_ void enter_function(CallLevel *call_level, GDScriptInstance *p_instance, GDScriptFunction *p_function, Variant *p_stack, int *p_ip, int *p_line) {
+	_FORCE_INLINE_ void enter_function(CallLevel *call_level, GDScriptInstance *p_instance, GDScriptFunction *p_function, Variant *p_stack, int *p_line) {
 		if (!track_call_stack) {
 			return;
 		}
@@ -503,7 +513,6 @@ public:
 		call_level->stack = p_stack;
 		call_level->instance = p_instance;
 		call_level->function = p_function;
-		call_level->ip = p_ip;
 		call_level->line = p_line;
 		_call_stack_size++;
 	}

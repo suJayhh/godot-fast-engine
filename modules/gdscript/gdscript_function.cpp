@@ -33,6 +33,7 @@
 #include "gdscript.h"
 
 #include "core/object/class_db.h"
+#include "scene/scene_string_names.h"
 
 bool GDScriptDataType::is_type(const Variant &p_variant, bool p_allow_implicit_conversion) const {
 	switch (kind) {
@@ -233,8 +234,244 @@ GDScriptFunction::GDScriptFunction() {
 #endif
 }
 
+bool GDScriptFunction::InlineCache::_make_key(const Object *p_object, Entry &r_entry, const GDScript *&r_script) {
+	r_entry.native_type = &p_object->get_gdtype();
+	r_script = nullptr;
+
+	const ScriptInstance *script_instance = p_object->get_script_instance();
+	if (!script_instance) {
+		return true;
+	}
+	if (!script_instance->get_layout_id_ptr()) {
+		return false; // Not a GDScript instance.
+	}
+
+	const GDScript *script = static_cast<const GDScriptInstance *>(script_instance)->script.ptr();
+	if (!script->_is_layout_valid()) {
+		return false; // Likely in the middle of being reloaded.
+	}
+
+	r_entry.layout_id = script->layout_id;
+	r_script = script;
+	return true;
+}
+
+GDScriptFunction *GDScriptFunction::InlineCache::_find_function(const GDScript *p_script, const StringName &p_name) {
+	for (const GDScript *script = p_script; script; script = script->base.ptr()) {
+		GDScriptFunction *const *function = script->member_functions.getptr(p_name);
+		if (function) {
+			return *function;
+		}
+	}
+	return nullptr;
+}
+
+void GDScriptFunction::InlineCache::_add(const Entry &p_entry) {
+	static BinaryMutex mutex;
+	MutexLock lock(mutex);
+
+	const Entry *old_first = first.load(std::memory_order_relaxed);
+	int count = 0;
+	for (const Entry *entry = old_first; entry; entry = entry->next) {
+		if (entry->layout_id == p_entry.layout_id && entry->native_type == p_entry.native_type) {
+			return; // Another thread has just added it.
+		}
+		count++;
+	}
+	if (count >= MAX_ENTRIES) {
+		return;
+	}
+
+	Entry *new_entry = memnew(Entry(p_entry));
+	new_entry->next = old_first;
+	first.store(new_entry, std::memory_order_release);
+}
+
+void GDScriptFunction::InlineCache::add_get(const Object *p_object, const StringName &p_name) {
+	Entry entry;
+	const GDScript *script;
+	if (!_make_key(p_object, entry, script)) {
+		return;
+	}
+
+	// This has to match what `Object::get()` and `GDScriptInstance::get()` do.
+	if (script) {
+		const GDScript::MemberInfo *member = script->member_indices.getptr(p_name);
+		if (member) {
+			if (member->getter) {
+				entry.kind = Entry::SCRIPT_FUNCTION;
+				entry.function = _find_function(script, member->getter);
+				if (!entry.function) {
+					return;
+				}
+			} else {
+				entry.kind = Entry::MEMBER_VARIABLE;
+				entry.member_index = member->index;
+			}
+			_add(entry);
+			return;
+		}
+
+		for (const GDScript *check = script; check; check = check->base.ptr()) {
+			if (check->constants.has(p_name) || check->static_variables_indices.has(p_name) || check->_signals.has(p_name) || check->subclasses.has(p_name) ||
+					check->member_functions.has(p_name) || check->member_functions.has(GDScriptLanguage::get_singleton()->strings._get)) {
+				return;
+			}
+		}
+	}
+
+	entry.kind = Entry::NATIVE_METHOD;
+	entry.method = _get_native_getter(p_object, p_name);
+	if (entry.method) {
+		_add(entry);
+	}
+}
+
+void GDScriptFunction::InlineCache::add_set(const Object *p_object, const StringName &p_name) {
+	Entry entry;
+	const GDScript *script;
+	if (!_make_key(p_object, entry, script)) {
+		return;
+	}
+
+	// This has to match what `Object::set()` and `GDScriptInstance::set()` do.
+	if (script) {
+		const GDScript::MemberInfo *member = script->member_indices.getptr(p_name);
+		if (member) {
+			if (member->data_type.has_type()) {
+				if (member->data_type.kind != GDScriptDataType::BUILTIN || member->data_type.has_container_element_types()) {
+					return; // Needs a proper check.
+				}
+				entry.value_type = member->data_type.builtin_type;
+			}
+
+			if (member->setter) {
+				entry.kind = Entry::SCRIPT_FUNCTION;
+				entry.function = _find_function(script, member->setter);
+				if (!entry.function) {
+					return;
+				}
+			} else {
+				entry.kind = Entry::MEMBER_VARIABLE;
+				entry.member_index = member->index;
+			}
+			_add(entry);
+			return;
+		}
+
+		for (const GDScript *check = script; check; check = check->base.ptr()) {
+			if (check->static_variables_indices.has(p_name) || check->member_functions.has(GDScriptLanguage::get_singleton()->strings._set)) {
+				return;
+			}
+		}
+	}
+
+	entry.kind = Entry::NATIVE_METHOD;
+	entry.method = _get_native_setter(p_object, p_name);
+	if (entry.method) {
+		entry.value_type = entry.method->get_argument_type(0);
+		_add(entry);
+	}
+}
+
+void GDScriptFunction::InlineCache::add_call(const Object *p_object, const StringName &p_name) {
+	if (p_object->has_custom_callp() || p_name == CoreStringName(free_)) {
+		return;
+	}
+
+	Entry entry;
+	const GDScript *script;
+	if (!_make_key(p_object, entry, script)) {
+		return;
+	}
+
+	// This has to match what `Object::callp()` and `GDScriptInstance::callp()` do.
+	if (script) {
+		if (p_name == SceneStringName(_ready)) {
+			return;
+		}
+
+		entry.function = _find_function(script, p_name);
+		if (entry.function) {
+			entry.kind = Entry::SCRIPT_FUNCTION;
+			_add(entry);
+			return;
+		}
+	}
+
+	if (p_object->is_extension_instance()) {
+		return; // Can go away if the extension is reloaded.
+	}
+	entry.kind = Entry::NATIVE_METHOD;
+	entry.method = ClassDB::get_method(p_object->get_class_name(), p_name);
+	if (entry.method) {
+		_add(entry);
+	}
+}
+
+// Whether there's nothing special about passing a value of this type to a validated call.
+static bool _is_plain_value_type(Variant::Type p_type) {
+	return p_type != Variant::NIL && p_type < Variant::OBJECT;
+}
+
+MethodBind *GDScriptFunction::InlineCache::_get_native_getter(const Object *p_object, const StringName &p_name) {
+	if (p_object->is_extension_instance()) {
+		return nullptr; // Extensions can handle properties on their own, and can also be reloaded.
+	}
+	MethodBind *method = ClassDB::get_property_getter_bind(p_object->get_class_name(), p_name);
+	if (!method || method->is_vararg() || method->is_static() || method->get_argument_count() != 0 || !method->has_return() || !_is_plain_value_type(method->get_argument_type(-1))) {
+		return nullptr;
+	}
+	return method;
+}
+
+MethodBind *GDScriptFunction::InlineCache::_get_native_setter(const Object *p_object, const StringName &p_name) {
+	if (p_object->is_extension_instance()) {
+		return nullptr; // Extensions can handle properties on their own, and can also be reloaded.
+	}
+	MethodBind *method = ClassDB::get_property_setter_bind(p_object->get_class_name(), p_name);
+	if (!method || method->is_vararg() || method->is_static() || method->get_argument_count() != 1 || method->has_return() || !_is_plain_value_type(method->get_argument_type(0))) {
+		return nullptr;
+	}
+	return method;
+}
+
+void GDScriptFunction::InlineCache::add_get_native(const Object *p_object, const StringName &p_name) {
+	Entry entry;
+	entry.native_type = &p_object->get_gdtype();
+	entry.kind = Entry::NATIVE_METHOD;
+	entry.method = _get_native_getter(p_object, p_name);
+	if (entry.method) {
+		_add(entry);
+	}
+}
+
+void GDScriptFunction::InlineCache::add_set_native(const Object *p_object, const StringName &p_name) {
+	Entry entry;
+	entry.native_type = &p_object->get_gdtype();
+	entry.kind = Entry::NATIVE_METHOD;
+	entry.method = _get_native_setter(p_object, p_name);
+	if (entry.method) {
+		entry.value_type = entry.method->get_argument_type(0);
+		_add(entry);
+	}
+}
+
+GDScriptFunction::InlineCache::~InlineCache() {
+	const Entry *entry = first.load(std::memory_order_relaxed);
+	while (entry) {
+		const Entry *next = entry->next;
+		memdelete(const_cast<Entry *>(entry));
+		entry = next;
+	}
+}
+
 GDScriptFunction::~GDScriptFunction() {
 	get_script()->member_functions.erase(name);
+
+	if (_inline_caches_ptr) {
+		memdelete_arr(_inline_caches_ptr);
+	}
 
 	for (int i = 0; i < lambdas.size(); i++) {
 		memdelete(lambdas[i]);
@@ -367,6 +604,49 @@ void GDScriptFunctionState::_bind_methods() {
 	ClassDB::bind_vararg_method(METHOD_FLAGS_DEFAULT, "_signal_callback", &GDScriptFunctionState::_signal_callback, MethodInfo("_signal_callback"));
 
 	ADD_SIGNAL(MethodInfo("completed", PropertyInfo(Variant::NIL, "result", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NIL_IS_VARIANT)));
+}
+
+bool GDScriptFunctionStateCallable::compare_equal(const CallableCustom *p_a, const CallableCustom *p_b) {
+	return static_cast<const GDScriptFunctionStateCallable *>(p_a)->state == static_cast<const GDScriptFunctionStateCallable *>(p_b)->state;
+}
+
+bool GDScriptFunctionStateCallable::compare_less(const CallableCustom *p_a, const CallableCustom *p_b) {
+	return static_cast<const GDScriptFunctionStateCallable *>(p_a)->state.ptr() < static_cast<const GDScriptFunctionStateCallable *>(p_b)->state.ptr();
+}
+
+uint32_t GDScriptFunctionStateCallable::hash() const {
+	return hash_one_uint64((uint64_t)state.ptr());
+}
+
+String GDScriptFunctionStateCallable::get_as_text() const {
+	return state->get_class() + "::_signal_callback";
+}
+
+StringName GDScriptFunctionStateCallable::get_method() const {
+	return SNAME("_signal_callback");
+}
+
+void GDScriptFunctionStateCallable::get_bound_arguments(Vector<Variant> &r_arguments) const {
+	r_arguments.push_back(state);
+}
+
+void GDScriptFunctionStateCallable::call(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const {
+	r_call_error.error = Callable::CallError::CALL_OK;
+
+	// This may be the last reference, and the signal gets disconnected.
+	Ref<GDScriptFunctionState> resumed_state = state;
+
+	if (p_argcount == 0) {
+		r_return_value = resumed_state->resume(Variant());
+	} else if (p_argcount == 1) {
+		r_return_value = resumed_state->resume(*p_arguments[0]);
+	} else {
+		Array extra_args;
+		for (int i = 0; i < p_argcount; i++) {
+			extra_args.push_back(*p_arguments[i]);
+		}
+		r_return_value = resumed_state->resume(extra_args);
+	}
 }
 
 GDScriptFunctionState::GDScriptFunctionState() :

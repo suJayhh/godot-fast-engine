@@ -157,6 +157,7 @@ GDScriptInstance *GDScript::_create_instance(const Variant **p_args, int p_argco
 	GDScriptInstance *instance = memnew(GDScriptInstance);
 	instance->members.resize(member_indices.size());
 	instance->script = Ref<GDScript>(this);
+	instance->layout_id = &layout_id;
 	instance->owner = p_owner;
 	instance->owner_id = p_owner->get_instance_id();
 #ifdef DEBUG_ENABLED
@@ -176,6 +177,7 @@ GDScriptInstance *GDScript::_create_instance(const Variant **p_args, int p_argco
 	_super_implicit_constructor(this, instance, r_error);
 	if (r_error.error != Callable::CallError::CALL_OK) {
 		String error_text = Variant::get_call_error_text(instance->owner, "@implicit_new", nullptr, 0, r_error);
+		instance->layout_id = nullptr;
 		instance->script = Ref<GDScript>();
 		instance->owner->set_script_instance(nullptr);
 		{
@@ -194,6 +196,7 @@ GDScriptInstance *GDScript::_create_instance(const Variant **p_args, int p_argco
 		applicable_initializer->call(instance, p_args, p_argcount, r_error);
 		if (r_error.error != Callable::CallError::CALL_OK) {
 			String error_text = Variant::get_call_error_text(instance->owner, "_init", p_args, p_argcount, r_error);
+			instance->layout_id = nullptr;
 			instance->script = Ref<GDScript>();
 			instance->owner->set_script_instance(nullptr);
 			{
@@ -1312,6 +1315,7 @@ void GDScript::get_script_signal_list(List<MethodInfo> *r_signals) const {
 }
 
 GDScript::GDScript() :
+		layout_id(_make_layout_id()),
 		script_list(this) {
 	{
 		MutexLock lock(GDScriptLanguage::get_singleton()->mutex);
@@ -1425,11 +1429,47 @@ void GDScript::_recurse_replace_function_ptrs(const HashMap<GDScriptFunction *, 
 	}
 }
 
+uint64_t GDScript::_make_layout_id() {
+	static SafeNumeric<uint64_t> counter;
+	return counter.increment();
+}
+
+void GDScript::_invalidate_layout() {
+	// Inheriting scripts have to be updated as well, since what's remembered about them can involve this one.
+	const bool was_in_use = !member_functions.is_empty() || !member_indices.is_empty() || !static_variables_indices.is_empty() || !constants.is_empty() || !_signals.is_empty();
+	layout_id = _make_layout_id();
+	if (!was_in_use || get_reference_count() == 0 || GDScriptLanguage::get_singleton()->finishing) {
+		return; // Nobody else can be relying on it.
+	}
+
+	MutexLock lock(GDScriptLanguage::get_singleton()->mutex);
+	for (SelfList<GDScript> *E = GDScriptLanguage::get_singleton()->script_list.first(); E; E = E->next()) {
+		GDScript *other = E->self();
+		for (const GDScript *check = other->base.ptr(); check; check = check->base.ptr()) {
+			if (check == this) {
+				other->layout_id = _make_layout_id();
+				break;
+			}
+		}
+	}
+}
+
+bool GDScript::_is_layout_valid() const {
+	for (const GDScript *check = this; check; check = check->base.ptr()) {
+		if (!check->valid || check->clearing) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void GDScript::clear() {
 	if (clearing) {
 		return;
 	}
 	clearing = true;
+
+	_invalidate_layout();
 
 	RBSet<GDScriptFunction *> functions_to_clear;
 

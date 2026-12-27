@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "gdscript_fast_operators.h"
 #include "gdscript_utility_functions.h"
 
 #include "core/object/ref_counted.h"
@@ -152,6 +153,15 @@ public:
 	enum Opcode {
 		OPCODE_OPERATOR,
 		OPCODE_OPERATOR_VALIDATED,
+#define LIST_OPCODE(m_opcode) m_opcode,
+#define LIST_ARITHMETIC(m_name, ...) GDSCRIPT_FAST_ARITHMETIC_OPCODES(LIST_OPCODE, m_name)
+#define LIST_COMPARISON(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(LIST_OPCODE, m_name)
+		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_ARITHMETIC)
+		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_ARITHMETIC)
+		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_COMPARISON)
+#undef LIST_OPCODE
+#undef LIST_ARITHMETIC
+#undef LIST_COMPARISON
 		OPCODE_TYPE_TEST_BUILTIN,
 		OPCODE_TYPE_TEST_ARRAY,
 		OPCODE_TYPE_TEST_DICTIONARY,
@@ -176,6 +186,7 @@ public:
 		OPCODE_ASSIGN_TRUE,
 		OPCODE_ASSIGN_FALSE,
 		OPCODE_ASSIGN_TYPED_BUILTIN,
+		OPCODE_ASSIGN_INT_TO_FLOAT,
 		OPCODE_ASSIGN_TYPED_ARRAY,
 		OPCODE_ASSIGN_TYPED_DICTIONARY,
 		OPCODE_ASSIGN_TYPED_NATIVE,
@@ -330,6 +341,54 @@ public:
 		ADDR_NIL = ADDR_STACK_NIL | (ADDR_TYPE_STACK << ADDR_BITS),
 	};
 
+	// Remembers where members accessed by name were found, so the lookup can be skipped the next time that the same
+	// piece of code finds an object with the same script and the same native class.
+	class InlineCache {
+	public:
+		struct Entry {
+			enum Kind : uint8_t {
+				MEMBER_VARIABLE, // Member variable of the script which can be accessed directly.
+				SCRIPT_FUNCTION, // Function (maybe a setter or getter) of the script.
+				NATIVE_METHOD, // Method (maybe a setter or getter) of the native class.
+			};
+
+			const Entry *next = nullptr;
+			uint64_t layout_id = 0; // Of the script, or zero if there isn't any.
+			const GDType *native_type = nullptr;
+			Kind kind = MEMBER_VARIABLE;
+			// If the type of the value doesn't match this one there's more to do. `VARIANT_MAX` means that anything goes.
+			Variant::Type value_type = Variant::VARIANT_MAX;
+			int member_index = 0;
+			GDScriptFunction *function = nullptr;
+			MethodBind *method = nullptr;
+		};
+
+	private:
+		// Entries are never modified nor removed after being added, so it's safe to read them from any thread.
+		static constexpr int MAX_ENTRIES = 8;
+		std::atomic<const Entry *> first = nullptr;
+
+		static bool _make_key(const Object *p_object, Entry &r_entry, const GDScript *&r_script);
+		static GDScriptFunction *_find_function(const GDScript *p_script, const StringName &p_name);
+		static MethodBind *_get_native_getter(const Object *p_object, const StringName &p_name);
+		static MethodBind *_get_native_setter(const Object *p_object, const StringName &p_name);
+		void _add(const Entry &p_entry);
+
+	public:
+		_FORCE_INLINE_ const Entry *find(const Object *p_object) const;
+
+		// These are meant to be called after `find()` fails.
+		void add_get(const Object *p_object, const StringName &p_name);
+		void add_set(const Object *p_object, const StringName &p_name);
+		void add_call(const Object *p_object, const StringName &p_name);
+		// Same as `add_get()` and `add_set()`, but without taking the script into account.
+		_FORCE_INLINE_ const Entry *find_native(const Object *p_object) const;
+		void add_get_native(const Object *p_object, const StringName &p_name);
+		void add_set_native(const Object *p_object, const StringName &p_name);
+
+		~InlineCache();
+	};
+
 	struct StackDebug {
 		int line;
 		int pos;
@@ -359,6 +418,9 @@ private:
 	int _instruction_args_size = 0;
 
 	SelfList<GDScriptFunction> function_list{ this };
+	// The type that each argument must have to be used as is. `VARIANT_MAX` means that anything goes, while
+	// `NIL` is used if there's more to check.
+	TightLocalVector<Variant::Type> argument_fast_types;
 	mutable Variant nil;
 	TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
 	List<StackDebug> stack_debug;
@@ -399,6 +461,7 @@ private:
 	int _gds_utilities_count = 0;
 	int _methods_count = 0;
 	int _lambdas_count = 0;
+	int _inline_caches_count = 0;
 
 	int *_code_ptr = nullptr;
 	const int *_default_arg_ptr = nullptr;
@@ -417,6 +480,7 @@ private:
 	const GDScriptUtilityFunctions::FunctionPtr *_gds_utilities_ptr = nullptr;
 	MethodBind **_methods_ptr = nullptr;
 	GDScriptFunction **_lambdas_ptr = nullptr;
+	InlineCache *_inline_caches_ptr = nullptr;
 
 #ifdef DEBUG_ENABLED
 	CharString func_cname;
@@ -453,6 +517,7 @@ private:
 
 	String _get_call_error(const String &p_where, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
 	String _get_callable_call_error(const String &p_where, const Callable &p_callable, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
+	static void _call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
 	Variant _get_default_variant_for_data_type(const GDScriptDataType &p_data_type);
 
 public:
@@ -502,6 +567,7 @@ public:
 class GDScriptFunctionState : public RefCounted {
 	GDCLASS(GDScriptFunctionState, RefCounted);
 	friend class GDScriptFunction;
+	friend class GDScriptFunctionStateCallable;
 	GDScriptFunction *function = nullptr;
 	GDScriptFunction::CallState state;
 	Variant _signal_callback(const Variant **p_args, int p_argcount, Callable::CallError &r_error);
@@ -528,4 +594,28 @@ public:
 
 	GDScriptFunctionState();
 	~GDScriptFunctionState();
+};
+
+// What a signal is connected to while a function is awaiting it.
+// Does the same as `Callable(state, "_signal_callback").bind(state)`, without the overhead of looking up the method and binding the argument.
+class GDScriptFunctionStateCallable : public CallableCustom {
+	Ref<GDScriptFunctionState> state; // Keeps it alive until the function is resumed.
+
+	static bool compare_equal(const CallableCustom *p_a, const CallableCustom *p_b);
+	static bool compare_less(const CallableCustom *p_a, const CallableCustom *p_b);
+
+public:
+	bool is_valid() const override { return true; }
+	uint32_t hash() const override;
+	String get_as_text() const override;
+	CompareEqualFunc get_compare_equal_func() const override { return compare_equal; }
+	CompareLessFunc get_compare_less_func() const override { return compare_less; }
+	ObjectID get_object() const override { return state->get_instance_id(); }
+	StringName get_method() const override;
+	void call(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const override;
+	int get_bound_arguments_count() const override { return 1; }
+	void get_bound_arguments(Vector<Variant> &r_arguments) const override;
+
+	GDScriptFunctionStateCallable(const Ref<GDScriptFunctionState> &p_state) :
+			state(p_state) {}
 };

@@ -142,6 +142,28 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				incr += 5;
 			} break;
+#define CASE_OPCODE(m_opcode) case m_opcode:
+#define CASE_ARITHMETIC(m_name, ...) GDSCRIPT_FAST_ARITHMETIC_OPCODES(CASE_OPCODE, m_name)
+#define CASE_COMPARISON(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(CASE_OPCODE, m_name)
+			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(CASE_ARITHMETIC)
+			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(CASE_ARITHMETIC)
+			GDSCRIPT_FAST_COMPARISON_OPERATORS(CASE_COMPARISON) {
+				// Some of these take care of the next instruction too, but it's still there so it's going to be shown on its own.
+				text += "fast operator ";
+
+				text += DADDR(3);
+				text += " = ";
+				text += DADDR(1);
+				text += " ";
+				text += operator_names[_code_ptr[ip + 4]];
+				text += " ";
+				text += DADDR(2);
+
+				incr += 5;
+			} break;
+#undef CASE_OPCODE
+#undef CASE_ARITHMETIC
+#undef CASE_COMPARISON
 			case OPCODE_TYPE_TEST_BUILTIN: {
 				text += "type test ";
 				text += DADDR(1);
@@ -309,7 +331,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += "\"] = ";
 				text += DADDR(2);
 
-				incr += 4;
+				incr += 5;
 			} break;
 			case OPCODE_SET_NAMED_VALIDATED: {
 				text += "set_named validated ";
@@ -330,7 +352,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += _global_names_ptr[_code_ptr[ip + 3]];
 				text += "\"]";
 
-				incr += 4;
+				incr += 5;
 			} break;
 			case OPCODE_GET_NAMED_VALIDATED: {
 				text += "get_named validated ";
@@ -350,7 +372,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += "\"] = ";
 				text += DADDR(1);
 
-				incr += 3;
+				incr += 4;
 			} break;
 			case OPCODE_GET_MEMBER: {
 				text += "get_member ";
@@ -360,7 +382,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += _global_names_ptr[_code_ptr[ip + 2]];
 				text += "\"]";
 
-				incr += 3;
+				incr += 4;
 			} break;
 			case OPCODE_SET_STATIC_VARIABLE: {
 				Ref<GDScript> gdscript;
@@ -442,6 +464,14 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += DADDR(2);
 
 				incr += 4;
+			} break;
+			case OPCODE_ASSIGN_INT_TO_FLOAT: {
+				text += "assign int to float ";
+				text += DADDR(1);
+				text += " = ";
+				text += DADDR(2);
+
+				incr += 3;
 			} break;
 			case OPCODE_ASSIGN_TYPED_ARRAY: {
 				text += "assign typed array ";
@@ -709,7 +739,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				}
 				text += ")";
 
-				incr = 5 + argc;
+				incr = 6 + argc; // Includes the inline cache.
 			} break;
 			case OPCODE_CALL_METHOD_BIND:
 			case OPCODE_CALL_METHOD_BIND_RET: {
