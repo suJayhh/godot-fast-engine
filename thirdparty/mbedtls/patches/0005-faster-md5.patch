@@ -1,0 +1,24 @@
+diff --git a/thirdparty/mbedtls/library/md5.c b/thirdparty/mbedtls/library/md5.c
+index e4a87a2..5d1802b 100644
+--- a/thirdparty/mbedtls/library/md5.c
++++ b/thirdparty/mbedtls/library/md5.c
+@@ -91,7 +91,8 @@ int mbedtls_internal_md5_process(mbedtls_md5_context *ctx,
+ #define P(a, b, c, d, k, s, t)                                                \
+     do                                                                  \
+     {                                                                   \
+-        (a) += F((b), (c), (d)) + local.X[(k)] + (t);                     \
++        (a) += local.X[(k)] + (t);                                       \
++        (a) += F((b), (c), (d));                                         \
+         (a) = S((a), (s)) + (b);                                         \
+     } while (0)
+ 
+@@ -121,7 +122,8 @@ int mbedtls_internal_md5_process(mbedtls_md5_context *ctx,
+ 
+ #undef F
+ 
+-#define F(x, y, z) ((y) ^ ((z) & ((x) ^ (y))))
++/* Adding both halves is the same as combining them, but only one of them depends on the previous step. */
++#define F(x, y, z) (((x) & (z)) + ((y) & ~(z)))
+ 
+     P(local.A, local.B, local.C, local.D,  1,  5, 0xF61E2562);
+     P(local.D, local.A, local.B, local.C,  6,  9, 0xC040B340);
