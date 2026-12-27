@@ -662,6 +662,27 @@ private:
 		bool uses_transparent = false;
 		bool uses_depth = false;
 		bool can_use_lightmap = false;
+
+		_FORCE_INLINE_ bool operator==(const SurfacePipelineData &p_other) const {
+			return mesh_surface == p_other.mesh_surface && mesh_surface_shadow == p_other.mesh_surface_shadow && shader == p_other.shader && shader_shadow == p_other.shader_shadow && instanced == p_other.instanced && uses_opaque == p_other.uses_opaque && uses_transparent == p_other.uses_transparent && uses_depth == p_other.uses_depth && can_use_lightmap == p_other.can_use_lightmap;
+		}
+	};
+
+	// Many instances tend to use the same surfaces, so this remembers the ones that were already processed during an update.
+	struct ProcessedSurfacePipelines {
+		static constexpr uint32_t SIZE = 64;
+		SurfacePipelineData surfaces[SIZE];
+
+		// Returns `false` if it's known that the surface was already added.
+		_FORCE_INLINE_ bool add(const SurfacePipelineData &p_surface) {
+			const uint32_t hash = hash_murmur3_one_64(uint64_t(uintptr_t(p_surface.shader)), hash_one_uint64(uint64_t(uintptr_t(p_surface.mesh_surface))));
+			SurfacePipelineData &surface = surfaces[hash % SIZE];
+			if (surface == p_surface) {
+				return false;
+			}
+			surface = p_surface;
+			return true;
+		}
 	};
 
 	struct GlobalPipelineData {
@@ -699,7 +720,7 @@ private:
 	void _geometry_instance_update(RenderGeometryInstance *p_geometry_instance);
 	void _mesh_compile_pipeline_for_surface(SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, bool p_ubershader, bool p_instanced_surface, RSE::PipelineSource p_source, SceneShaderForwardClustered::ShaderData::PipelineKey &r_pipeline_key, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _mesh_compile_pipelines_for_surface(const SurfacePipelineData &p_surface, const GlobalPipelineData &p_global, RSE::PipelineSource p_source, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
-	void _mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global);
+	void _mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global, ProcessedSurfacePipelines &r_processed);
 	void _update_dirty_geometry_instances();
 	void _update_dirty_geometry_pipelines();
 
