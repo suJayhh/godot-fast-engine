@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/crypto/crypto.h"
+#include "core/os/mutex.h"
 
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
@@ -132,7 +133,12 @@ class CryptoMbedTLS : public Crypto {
 private:
 	mbedtls_entropy_context entropy;
 	mbedtls_ctr_drbg_context ctr_drbg;
+	static Mutex default_certs_mutex;
 	static Ref<X509CertificateMbedTLS> default_certs;
+	static String default_certs_path;
+	static bool default_certs_pending;
+
+	static void _load_pending_default_certificates(const String &p_path);
 
 public:
 	static Crypto *create(bool p_notify_postinitialize = true);

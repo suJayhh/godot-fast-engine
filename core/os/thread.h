@@ -59,6 +59,15 @@
 #define THREADING_NAMESPACE std
 #endif
 
+// Tells the compiler that a variable is never initialized at runtime, so it doesn't have to check that on each access.
+#if defined(__clang__)
+#define THREAD_LOCAL_CONSTINIT [[clang::require_constant_initialization]]
+#elif defined(__GNUC__) && __GNUC__ >= 10
+#define THREAD_LOCAL_CONSTINIT __constinit
+#else
+#define THREAD_LOCAL_CONSTINIT
+#endif
+
 class String;
 
 class Thread {
@@ -108,7 +117,9 @@ private:
 	ID id = UNASSIGNED_ID;
 
 	static SafeNumeric<uint64_t> id_counter;
-	static thread_local ID caller_id;
+	// It's assigned when it's first needed in threads that weren't started by this class.
+	THREAD_LOCAL_CONSTINIT static thread_local ID caller_id;
+	static ID _assign_caller_id();
 	THREADING_NAMESPACE::thread thread;
 
 	static void callback(ID p_caller_id, const Settings &p_settings, Thread::Callback p_callback, void *p_userdata);
@@ -124,7 +135,8 @@ public:
 	_FORCE_INLINE_ ID get_id() const { return id; }
 	// get the ID of the caller thread
 	_FORCE_INLINE_ static ID get_caller_id() {
-		return caller_id;
+		const ID current_id = caller_id;
+		return likely(current_id != UNASSIGNED_ID) ? current_id : _assign_caller_id();
 	}
 	// get the ID of the main thread
 	_FORCE_INLINE_ static ID get_main_id() { return MAIN_ID; }

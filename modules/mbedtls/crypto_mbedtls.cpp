@@ -322,6 +322,8 @@ void CryptoMbedTLS::finalize_crypto() {
 	Crypto::_create = nullptr;
 	Crypto::_load_default_certificates = nullptr;
 	default_certs = nullptr;
+	default_certs_path = String();
+	default_certs_pending = false;
 	X509CertificateMbedTLS::finalize();
 	CryptoKeyMbedTLS::finalize();
 	HMACContextMbedTLS::finalize();
@@ -341,15 +343,30 @@ CryptoMbedTLS::~CryptoMbedTLS() {
 	mbedtls_entropy_free(&entropy);
 }
 
+Mutex CryptoMbedTLS::default_certs_mutex;
 Ref<X509CertificateMbedTLS> CryptoMbedTLS::default_certs;
+String CryptoMbedTLS::default_certs_path;
+bool CryptoMbedTLS::default_certs_pending = false;
 
 Ref<X509CertificateMbedTLS> CryptoMbedTLS::get_default_certificates() {
+	MutexLock lock(default_certs_mutex);
+	if (default_certs_pending) {
+		default_certs_pending = false;
+		_load_pending_default_certificates(default_certs_path);
+	}
 	return default_certs;
 }
 
 void CryptoMbedTLS::load_default_certificates(const String &p_path) {
-	ERR_FAIL_COND(default_certs.is_valid());
+	MutexLock lock(default_certs_mutex);
+	ERR_FAIL_COND(default_certs.is_valid() || default_certs_pending);
 
+	// Parsing all of them takes a while, so it's only done once something needs them.
+	default_certs_path = p_path;
+	default_certs_pending = true;
+}
+
+void CryptoMbedTLS::_load_pending_default_certificates(const String &p_path) {
 	default_certs = memnew(X509CertificateMbedTLS);
 	ERR_FAIL_COND(default_certs.is_null());
 

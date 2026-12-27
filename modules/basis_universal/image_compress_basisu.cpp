@@ -51,8 +51,13 @@ static bool initialized = false;
 
 GODOT_GCC_WARNING_POP
 
-void basis_universal_init() {
-	basist::basisu_transcoder_init();
+// This takes many milliseconds, so it's only done when it's needed instead of when starting the engine.
+static void _ensure_transcoder_initialized() {
+	static const bool transcoder_initialized = []() {
+		basist::basisu_transcoder_init();
+		return true;
+	}();
+	(void)transcoder_initialized;
 }
 
 #ifdef TOOLS_ENABLED
@@ -87,6 +92,7 @@ inline void _basisu_pad_mipmap(const uint8_t *p_image_mip_data, Vector<uint8_t> 
 }
 
 Vector<uint8_t> basis_universal_packer(const Ref<Image> &p_image, Image::UsedChannels p_channels, const Image::BasisUniversalPackerParams &p_basisu_params) {
+	_ensure_transcoder_initialized();
 	init_mutex.lock();
 	if (!initialized) {
 		basisu::basisu_encoder_init();
@@ -277,6 +283,7 @@ Ref<Image> basis_universal_unpacker_ptr(const uint8_t *p_data, int p_size) {
 
 	Ref<Image> image;
 	ERR_FAIL_NULL_V_MSG(p_data, image, "Cannot unpack invalid BasisUniversal data.");
+	_ensure_transcoder_initialized();
 
 	const uint8_t *src_ptr = p_data;
 	int src_size = p_size;

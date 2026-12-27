@@ -43,8 +43,6 @@ enum BasisDecompressFormat {
 };
 constexpr uint32_t BASIS_DECOMPRESS_FLAG_KTX2 = 1 << 31;
 
-void basis_universal_init();
-
 #ifdef TOOLS_ENABLED
 struct BasisRGBAF {
 	uint32_t r;
