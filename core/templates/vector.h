@@ -42,6 +42,7 @@
 #include "core/templates/cowdata.h"
 #include "core/templates/sort_array.h"
 
+#include <cstring>
 #include <initializer_list>
 
 template <typename T>
@@ -328,9 +329,17 @@ public:
 
 template <typename T>
 void Vector<T>::reverse() {
-	T *p = ptrw();
-	for (Size i = 0; i < size() / 2; i++) {
-		SWAP(p[i], p[size() - i - 1]);
+	if (size() < 2) {
+		return;
+	}
+	T *first = ptrw();
+	T *last = first + size() - 1;
+	// All types are trivially relocatable in this container, so there's no need to use their move operators.
+	alignas(T) uint8_t temp[sizeof(T)];
+	for (; first < last; first++, last--) {
+		memcpy(temp, (const void *)first, sizeof(T));
+		memcpy((void *)first, (const void *)last, sizeof(T));
+		memcpy((void *)last, temp, sizeof(T));
 	}
 }
 

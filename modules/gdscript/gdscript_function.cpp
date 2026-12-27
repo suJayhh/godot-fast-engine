@@ -234,6 +234,16 @@ GDScriptFunction::GDScriptFunction() {
 #endif
 }
 
+bool GDScriptFunction::InlineCache::_can_add() {
+	// Stop trying when the entries can't be cached, or there are too many of them.
+	const uint8_t misses = miss_count.load(std::memory_order_relaxed);
+	if (misses >= MAX_MISSES) {
+		return false;
+	}
+	miss_count.store(misses + 1, std::memory_order_relaxed);
+	return true;
+}
+
 bool GDScriptFunction::InlineCache::_make_key(const Object *p_object, Entry &r_entry, const GDScript *&r_script) {
 	r_entry.native_type = &p_object->get_gdtype();
 	r_script = nullptr;
@@ -266,14 +276,14 @@ GDScriptFunction *GDScriptFunction::InlineCache::_find_function(const GDScript *
 	return nullptr;
 }
 
-void GDScriptFunction::InlineCache::_add(const Entry &p_entry) {
+void GDScriptFunction::InlineCache::_add(std::atomic<const Entry *> &r_first, const Entry &p_entry) {
 	static BinaryMutex mutex;
 	MutexLock lock(mutex);
 
-	const Entry *old_first = first.load(std::memory_order_relaxed);
+	const Entry *old_first = r_first.load(std::memory_order_relaxed);
 	int count = 0;
 	for (const Entry *entry = old_first; entry; entry = entry->next) {
-		if (entry->layout_id == p_entry.layout_id && entry->native_type == p_entry.native_type) {
+		if (entry->layout_id == p_entry.layout_id && entry->native_type == p_entry.native_type && entry->callable_method == p_entry.callable_method) {
 			return; // Another thread has just added it.
 		}
 		count++;
@@ -284,10 +294,14 @@ void GDScriptFunction::InlineCache::_add(const Entry &p_entry) {
 
 	Entry *new_entry = memnew(Entry(p_entry));
 	new_entry->next = old_first;
-	first.store(new_entry, std::memory_order_release);
+	r_first.store(new_entry, std::memory_order_release);
 }
 
 void GDScriptFunction::InlineCache::add_get(const Object *p_object, const StringName &p_name) {
+	if (!_can_add()) {
+		return;
+	}
+
 	Entry entry;
 	const GDScript *script;
 	if (!_make_key(p_object, entry, script)) {
@@ -313,8 +327,22 @@ void GDScriptFunction::InlineCache::add_get(const Object *p_object, const String
 		}
 
 		for (const GDScript *check = script; check; check = check->base.ptr()) {
-			if (check->constants.has(p_name) || check->static_variables_indices.has(p_name) || check->_signals.has(p_name) || check->subclasses.has(p_name) ||
-					check->member_functions.has(p_name) || check->member_functions.has(GDScriptLanguage::get_singleton()->strings._get)) {
+			if (check->constants.has(p_name) || check->static_variables_indices.has(p_name)) {
+				return;
+			}
+			if (check->_signals.has(p_name)) {
+				entry.kind = Entry::MEMBER_SIGNAL;
+				_add(entry);
+				return;
+			}
+			if (check->member_functions.has(p_name)) {
+				if (!check->rpc_config.has(p_name)) {
+					entry.kind = Entry::MEMBER_CALLABLE;
+					_add(entry);
+				}
+				return;
+			}
+			if (check->subclasses.has(p_name) || check->member_functions.has(GDScriptLanguage::get_singleton()->strings._get)) {
 				return;
 			}
 		}
@@ -328,6 +356,10 @@ void GDScriptFunction::InlineCache::add_get(const Object *p_object, const String
 }
 
 void GDScriptFunction::InlineCache::add_set(const Object *p_object, const StringName &p_name) {
+	if (!_can_add()) {
+		return;
+	}
+
 	Entry entry;
 	const GDScript *script;
 	if (!_make_key(p_object, entry, script)) {
@@ -374,38 +406,57 @@ void GDScriptFunction::InlineCache::add_set(const Object *p_object, const String
 	}
 }
 
-void GDScriptFunction::InlineCache::add_call(const Object *p_object, const StringName &p_name) {
+bool GDScriptFunction::InlineCache::_find_call(const Object *p_object, const StringName &p_name, Entry &r_entry) {
 	if (p_object->has_custom_callp() || p_name == CoreStringName(free_)) {
-		return;
+		return false;
 	}
 
-	Entry entry;
 	const GDScript *script;
-	if (!_make_key(p_object, entry, script)) {
-		return;
+	if (!_make_key(p_object, r_entry, script)) {
+		return false;
 	}
 
 	// This has to match what `Object::callp()` and `GDScriptInstance::callp()` do.
 	if (script) {
 		if (p_name == SceneStringName(_ready)) {
-			return;
+			return false;
 		}
 
-		entry.function = _find_function(script, p_name);
-		if (entry.function) {
-			entry.kind = Entry::SCRIPT_FUNCTION;
-			_add(entry);
-			return;
+		r_entry.function = _find_function(script, p_name);
+		if (r_entry.function) {
+			r_entry.kind = Entry::SCRIPT_FUNCTION;
+			return true;
 		}
 	}
 
 	if (p_object->is_extension_instance()) {
-		return; // Can go away if the extension is reloaded.
+		return false; // Can go away if the extension is reloaded.
 	}
-	entry.kind = Entry::NATIVE_METHOD;
-	entry.method = ClassDB::get_method(p_object->get_class_name(), p_name);
-	if (entry.method) {
+	r_entry.kind = Entry::NATIVE_METHOD;
+	r_entry.method = ClassDB::get_method(p_object->get_class_name(), p_name);
+	return r_entry.method != nullptr;
+}
+
+void GDScriptFunction::InlineCache::add_call(const Object *p_object, const StringName &p_name) {
+	if (!_can_add()) {
+		return;
+	}
+
+	Entry entry;
+	if (_find_call(p_object, p_name, entry)) {
 		_add(entry);
+	}
+}
+
+void GDScriptFunction::InlineCache::add_callable(const Object *p_object, const StringName &p_method) {
+	if (!_can_add()) {
+		return;
+	}
+
+	Entry entry;
+	if (_find_call(p_object, p_method, entry)) {
+		entry.callable_method = p_method;
+		_add(first_callable, entry);
 	}
 }
 
@@ -437,6 +488,10 @@ MethodBind *GDScriptFunction::InlineCache::_get_native_setter(const Object *p_ob
 }
 
 void GDScriptFunction::InlineCache::add_get_native(const Object *p_object, const StringName &p_name) {
+	if (!_can_add()) {
+		return;
+	}
+
 	Entry entry;
 	entry.native_type = &p_object->get_gdtype();
 	entry.kind = Entry::NATIVE_METHOD;
@@ -447,6 +502,10 @@ void GDScriptFunction::InlineCache::add_get_native(const Object *p_object, const
 }
 
 void GDScriptFunction::InlineCache::add_set_native(const Object *p_object, const StringName &p_name) {
+	if (!_can_add()) {
+		return;
+	}
+
 	Entry entry;
 	entry.native_type = &p_object->get_gdtype();
 	entry.kind = Entry::NATIVE_METHOD;
@@ -458,11 +517,12 @@ void GDScriptFunction::InlineCache::add_set_native(const Object *p_object, const
 }
 
 GDScriptFunction::InlineCache::~InlineCache() {
-	const Entry *entry = first.load(std::memory_order_relaxed);
-	while (entry) {
-		const Entry *next = entry->next;
-		memdelete(const_cast<Entry *>(entry));
-		entry = next;
+	for (const Entry *entry : { first.load(std::memory_order_relaxed), first_callable.load(std::memory_order_relaxed) }) {
+		while (entry) {
+			const Entry *next = entry->next;
+			memdelete(const_cast<Entry *>(entry));
+			entry = next;
+		}
 	}
 }
 

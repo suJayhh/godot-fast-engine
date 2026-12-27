@@ -36,22 +36,24 @@
 #include "core/variant/variant_parser.h"
 
 void ConfigFile::set_value(const String &p_section, const String &p_key, const Variant &p_value) {
+	HashMap<String, Variant> *section = values.getptr(p_section);
+
 	if (p_value.get_type() == Variant::NIL) { // Erase key.
-		if (!values.has(p_section)) {
+		if (!section) {
 			return;
 		}
 
-		values[p_section].erase(p_key);
-		if (values[p_section].is_empty()) {
+		section->erase(p_key);
+		if (section->is_empty()) {
 			values.erase(p_section);
 		}
 	} else {
-		if (!values.has(p_section)) {
+		if (!section) {
 			// Insert section-less keys at the beginning.
-			values.insert(p_section, HashMap<String, Variant>(), p_section.is_empty());
+			section = &values.insert(p_section, HashMap<String, Variant>(), p_section.is_empty())->value;
 		}
 
-		values[p_section][p_key] = p_value;
+		(*section)[p_key] = p_value;
 	}
 }
 
@@ -189,23 +191,39 @@ Error ConfigFile::save_encrypted_pass(const String &p_path, const String &p_pass
 }
 
 Error ConfigFile::_internal_save(Ref<FileAccess> file) {
+	// Store the text in big chunks, as there's some work to do for each of them.
+	constexpr int CHUNK_SIZE = 32768;
+	String text;
+	String vstr;
+
 	bool first = true;
 	for (const KeyValue<String, HashMap<String, Variant>> &E : values) {
 		if (first) {
 			first = false;
 		} else {
-			file->store_string("\n");
+			text += "\n";
 		}
 		if (!E.key.is_empty()) {
-			file->store_string("[" + E.key.replace("]", "\\]") + "]\n\n");
+			text += "[";
+			text += E.key.replace("]", "\\]");
+			text += "]\n\n";
 		}
 
 		for (const KeyValue<String, Variant> &F : E.value) {
-			String vstr;
 			VariantWriter::write_to_string(F.value, vstr);
-			file->store_string(F.key.property_name_encode() + "=" + vstr + "\n");
+			text += F.key.property_name_encode();
+			text += "=";
+			text += vstr;
+			text += "\n";
+
+			if (text.length() >= CHUNK_SIZE) {
+				file->store_string(text);
+				text = String();
+			}
 		}
 	}
+
+	file->store_string(text);
 
 	return OK;
 }
@@ -282,7 +300,7 @@ Error ConfigFile::_parse(const String &p_path, VariantParser::Stream *p_stream) 
 	String section;
 
 	while (true) {
-		assign = Variant();
+		assign = String();
 		next_tag.fields.clear();
 		next_tag.name = String();
 

@@ -811,6 +811,9 @@ public:
 	void get_property_list(List<PropertyInfo> *p_list) const;
 
 	static void call_utility_function(const StringName &p_name, Variant *r_ret, const Variant **p_args, int p_argcount, Callable::CallError &r_error);
+	// To avoid having to look for the function each time. The handles are always valid.
+	static const void *get_utility_function_handle(const StringName &p_name);
+	static void call_utility_function_handle(const void *p_handle, Variant *r_ret, const Variant **p_args, int p_argcount, Callable::CallError &r_error);
 	static bool has_utility_function(const StringName &p_name);
 
 	typedef void (*ValidatedUtilityFunction)(Variant *r_ret, const Variant **p_args, int p_argcount);

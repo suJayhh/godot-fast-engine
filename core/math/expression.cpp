@@ -703,14 +703,7 @@ Expression::ENode *Expression::_parse_expression() {
 					//named indexing
 					str_ofs = cofs;
 
-					int input_index = -1;
-					for (int i = 0; i < input_names.size(); i++) {
-						if (input_names[i] == identifier) {
-							input_index = i;
-							break;
-						}
-					}
-
+					const int input_index = _find_input(identifier);
 					if (input_index != -1) {
 						InputNode *input = alloc_node<InputNode>();
 						input->index = input_index;
@@ -1464,6 +1457,37 @@ bool Expression::_execute(const Array &p_inputs, Object *p_instance, Expression:
 	return false;
 }
 
+int Expression::_find_input(const String &p_name) {
+	const int count = input_names.size();
+
+	if (input_indices.is_empty()) {
+		constexpr uint64_t MAX_COMPARED_NAMES_FACTOR = 4;
+
+		if (compared_input_names <= count * MAX_COMPARED_NAMES_FACTOR) {
+			const String *names = input_names.ptr();
+			for (int i = 0; i < count; i++) {
+				if (names[i] == p_name) {
+					compared_input_names += i;
+					return i;
+				}
+			}
+			compared_input_names += count;
+			return -1;
+		}
+
+		input_indices.reserve(count);
+		for (int i = 0; i < count; i++) {
+			// If there are duplicated names, only the first one is used.
+			if (!input_indices.has(input_names[i])) {
+				input_indices.insert(input_names[i], i);
+			}
+		}
+	}
+
+	const int *index = input_indices.getptr(p_name);
+	return index ? *index : -1;
+}
+
 Error Expression::parse(const String &p_expression, const Vector<String> &p_input_names) {
 	if (nodes) {
 		memdelete(nodes);
@@ -1474,7 +1498,11 @@ Error Expression::parse(const String &p_expression, const Vector<String> &p_inpu
 	error_str = String();
 	error_set = false;
 	str_ofs = 0;
-	input_names = p_input_names;
+	if (input_names.ptr() != p_input_names.ptr() || input_names.size() != p_input_names.size()) {
+		input_names = p_input_names;
+		input_indices.clear();
+		compared_input_names = 0;
+	}
 
 	expression = p_expression;
 	root = _parse_expression();

@@ -36,13 +36,9 @@
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "core/string/string_buffer.h"
+#include "core/variant/variant_internal.h"
 
-char32_t VariantParser::Stream::get_char() {
-	// is within buffer?
-	if (readahead_pointer < readahead_filled) {
-		return readahead_buffer[readahead_pointer++];
-	}
-
+char32_t VariantParser::Stream::_read_ahead_and_get_char() {
 	// attempt to readahead
 	readahead_filled = _read_buffer(readahead_buffer, readahead_enabled ? READAHEAD_SIZE : 1);
 	if (readahead_filled) {
@@ -56,11 +52,16 @@ char32_t VariantParser::Stream::get_char() {
 	return get_char();
 }
 
-bool VariantParser::Stream::is_eof() const {
-	if (readahead_enabled) {
-		return eof;
+Span<char32_t> VariantParser::Stream::get_plain_string_chars() {
+	const uint32_t from = readahead_pointer;
+	while (readahead_pointer < readahead_filled) {
+		const char32_t c = readahead_buffer[readahead_pointer];
+		if (c == '"' || c == '\\' || c == '\n' || c == 0) {
+			break;
+		}
+		readahead_pointer++;
 	}
-	return _is_eof();
+	return Span<char32_t>(readahead_buffer + from, readahead_pointer - from);
 }
 
 bool VariantParser::StreamFile::is_utf8() const {
@@ -275,9 +276,20 @@ Error VariantParser::get_token(Stream *p_stream, Token &r_token, int &line, Stri
 				[[fallthrough]];
 			}
 			case '"': {
-				String str;
+				StringBuffer<> str_buffer;
+				char32_t all_chars = 0; // To know whether there's any that isn't ASCII.
 				char32_t prev = 0;
 				while (true) {
+					if (prev == 0) {
+						const Span<char32_t> plain_chars = p_stream->get_plain_string_chars();
+						if (!plain_chars.is_empty()) {
+							for (const char32_t plain_char : plain_chars) {
+								all_chars |= plain_char;
+							}
+							str_buffer.append(plain_chars.ptr(), plain_chars.size());
+						}
+					}
+
 					char32_t ch = p_stream->get_char();
 
 					if (ch == 0) {
@@ -378,7 +390,10 @@ Error VariantParser::get_token(Stream *p_stream, Token &r_token, int &line, Stri
 							r_token.type = TK_ERROR;
 							return ERR_PARSE_ERROR;
 						}
-						str += res;
+						String unescaped;
+						unescaped += res; // Takes care of the invalid ones.
+						all_chars |= unescaped[0];
+						str_buffer += unescaped;
 					} else {
 						if (prev != 0) {
 							r_err_str = "Invalid UTF-16 sequence in string, unpaired lead surrogate";
@@ -388,7 +403,8 @@ Error VariantParser::get_token(Stream *p_stream, Token &r_token, int &line, Stri
 						if (ch == '\n') {
 							line++;
 						}
-						str += ch;
+						all_chars |= ch;
+						str_buffer += ch;
 					}
 				}
 				if (prev != 0) {
@@ -397,7 +413,8 @@ Error VariantParser::get_token(Stream *p_stream, Token &r_token, int &line, Stri
 					return ERR_PARSE_ERROR;
 				}
 
-				if (p_stream->is_utf8()) {
+				String str = str_buffer.as_string();
+				if (all_chars > 0x7f && p_stream->is_utf8()) {
 					// Re-interpret the string we built as ascii.
 					CharString string_as_ascii = str.ascii(true);
 					str.clear();
@@ -1891,7 +1908,7 @@ Error VariantParser::parse_tag(Stream *p_stream, int &line, String &r_err_str, T
 Error VariantParser::parse_tag_assign_eof(Stream *p_stream, int &line, String &r_err_str, Tag &r_tag, String &r_assign, Variant &r_value, ResourceParser *p_res_parser, bool p_simple_tag) {
 	//assign..
 	r_assign = "";
-	String what;
+	StringBuffer<> what;
 
 	while (true) {
 		char32_t c;
@@ -1943,12 +1960,13 @@ Error VariantParser::parse_tag_assign_eof(Stream *p_stream, int &line, String &r
 					return ERR_INVALID_DATA;
 				}
 
-				what = tk.value;
+				what = StringBuffer<>();
+				what += String(tk.value);
 
 			} else if (c != '=') {
 				what += c;
 			} else {
-				r_assign = what;
+				r_assign = what.as_string();
 				Token token;
 				get_token(p_stream, token, line, r_err_str);
 				Error err = parse_value(token, r_value, p_stream, line, r_err_str, p_res_parser);
@@ -2030,9 +2048,12 @@ Error VariantWriter::write(const Variant &p_variant, StoreStringFunc p_store_str
 			p_store_string_func(p_store_string_ud, s);
 		} break;
 		case Variant::STRING: {
-			String str = p_variant;
-			str = "\"" + str.c_escape_multiline() + "\"";
-			p_store_string_func(p_store_string_ud, str);
+			const String str = VariantInternalAccessor<String>::get(&p_variant).c_escape_multiline();
+			String quoted;
+			quoted += "\"";
+			quoted += str;
+			quoted += "\"";
+			p_store_string_func(p_store_string_ud, quoted);
 		} break;
 
 		// Math types.

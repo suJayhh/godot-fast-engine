@@ -134,6 +134,7 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	RBMap<Variant::ValidatedBuiltInMethod, int> builtin_method_map;
 	RBMap<Variant::ValidatedConstructor, int> constructors_map;
 	RBMap<Variant::ValidatedUtilityFunction, int> utilities_map;
+	RBMap<const void *, int> utility_handles_map;
 	RBMap<GDScriptUtilityFunctions::FunctionPtr, int> gds_utilities_map;
 	RBMap<MethodBind *, int> method_bind_map;
 	RBMap<GDScriptFunction *, int> lambdas_map;
@@ -166,6 +167,17 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	List<Address> for_range_step_variables;
 	List<int> while_jmp_addrs;
 	List<int> continue_addrs;
+
+	// The address isn't known in advance for these.
+	static constexpr int FOR_LOOP_CONTINUE_ADDR = -1;
+
+	struct ForLoopEnd {
+		GDScriptFunction::Opcode iterate_opcode = GDScriptFunction::OPCODE_ITERATE;
+		Address variable;
+		int body_addr = 0;
+		List<int> continues_to_patch;
+	};
+	List<ForLoopEnd> for_loop_ends;
 
 	// Used to patch jumps with `and` and `or` operators with short-circuit.
 	List<int> logic_op_jump_pos1;
@@ -329,6 +341,15 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 		}
 		int pos = constructors_map.size();
 		constructors_map[p_constructor] = pos;
+		return pos;
+	}
+
+	int get_utility_handle_pos(const void *p_handle) {
+		if (utility_handles_map.has(p_handle)) {
+			return utility_handles_map[p_handle];
+		}
+		int pos = utility_handles_map.size();
+		utility_handles_map[p_handle] = pos;
 		return pos;
 	}
 

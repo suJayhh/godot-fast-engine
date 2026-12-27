@@ -88,6 +88,26 @@
 	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, INT, FLOAT) \
 	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, FLOAT, INT)
 
+// Packed arrays, whose elements can be accessed directly when both the array and the index have a known type.
+//
+// The bytecode is the same as the one for `OPCODE_GET_INDEXED_VALIDATED` and `OPCODE_SET_INDEXED_VALIDATED`.
+
+// Parameters: name (also the type of the array), type of the element, type of the variant for the element.
+#define GDSCRIPT_FAST_PACKED_ARRAYS(X) \
+	X(PACKED_BYTE_ARRAY, uint8_t, INT) \
+	X(PACKED_INT32_ARRAY, int32_t, INT) \
+	X(PACKED_INT64_ARRAY, int64_t, INT) \
+	X(PACKED_FLOAT32_ARRAY, float, FLOAT) \
+	X(PACKED_FLOAT64_ARRAY, double, FLOAT) \
+	X(PACKED_VECTOR2_ARRAY, Vector2, VECTOR2) \
+	X(PACKED_VECTOR3_ARRAY, Vector3, VECTOR3) \
+	X(PACKED_COLOR_ARRAY, Color, COLOR)
+
+#define GDSCRIPT_FAST_PACKED_ARRAY_OPCODES(X, m_name) \
+	X(OPCODE_GET_INDEXED_FAST_##m_name) \
+	X(OPCODE_SET_INDEXED_FAST_##m_name) \
+	X(OPCODE_GET_SIZE_FAST_##m_name)
+
 // Helpers to list all the opcodes, both for the enum and the jump table of the VM.
 #define GDSCRIPT_FAST_ARITHMETIC_OPCODES(X, m_name) \
 	X(OPCODE_OPERATOR_FAST_##m_name) \

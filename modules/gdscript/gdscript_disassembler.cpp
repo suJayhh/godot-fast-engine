@@ -280,6 +280,42 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				incr += 5;
 			} break;
+#define CASE_GET(m_name, ...) case OPCODE_GET_INDEXED_FAST_##m_name:
+#define CASE_SET(m_name, ...) case OPCODE_SET_INDEXED_FAST_##m_name:
+#define CASE_SIZE(m_name, ...) case OPCODE_GET_SIZE_FAST_##m_name:
+			GDSCRIPT_FAST_PACKED_ARRAYS(CASE_GET) {
+				text += "get indexed fast ";
+				text += DADDR(3);
+				text += " = ";
+				text += DADDR(1);
+				text += "[";
+				text += DADDR(2);
+				text += "]";
+
+				incr += 5;
+			} break;
+			GDSCRIPT_FAST_PACKED_ARRAYS(CASE_SET) {
+				text += "set indexed fast ";
+				text += DADDR(1);
+				text += "[";
+				text += DADDR(2);
+				text += "] = ";
+				text += DADDR(3);
+
+				incr += 5;
+			} break;
+			GDSCRIPT_FAST_PACKED_ARRAYS(CASE_SIZE) {
+				text += "get size fast ";
+				text += DADDR(2);
+				text += " = ";
+				text += DADDR(1);
+				text += ".size()";
+
+				incr += 3;
+			} break;
+#undef CASE_GET
+#undef CASE_SET
+#undef CASE_SIZE
 			case OPCODE_SET_INDEXED_VALIDATED: {
 				text += "set indexed validated ";
 				text += DADDR(1);
@@ -950,7 +986,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				}
 				text += ")";
 
-				incr = 4 + argc;
+				incr = 5 + argc;
 			} break;
 			case OPCODE_CALL_UTILITY_VALIDATED: {
 				int instr_var_args = _code_ptr[++ip];
@@ -1157,7 +1193,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 		text += DADDR(2); \
 		text += " counter "; \
 		text += DADDR(1); \
-		text += " end "; \
+		text += " body "; \
 		text += itos(_code_ptr[ip + 4]); \
 		incr += 5; \
 	} break
@@ -1235,7 +1271,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += DADDR(2);
 				text += " counter ";
 				text += DADDR(1);
-				text += " end ";
+				text += " body ";
 				text += itos(_code_ptr[ip + 4]);
 
 				incr += 5;
@@ -1250,7 +1286,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += DADDR(3);
 				text += " counter ";
 				text += DADDR(1);
-				text += " end ";
+				text += " body ";
 				text += itos(_code_ptr[ip + 5]);
 
 				incr += 6;

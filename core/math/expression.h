@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/object/ref_counted.h"
+#include "core/templates/hash_map.h"
 
 class Expression : public RefCounted {
 	GDCLASS(Expression, RefCounted);
@@ -242,6 +243,11 @@ protected:
 	ENode *nodes = nullptr;
 
 	Vector<String> input_names;
+	// Only used after searching the names enough times to make it worth it.
+	HashMap<String, int> input_indices;
+	uint64_t compared_input_names = 0;
+
+	int _find_input(const String &p_name);
 
 	bool execution_error = false;
 	bool _execute(const Array &p_inputs, Object *p_instance, Expression::ENode *p_node, Variant &r_ret, bool p_const_calls_only, String &r_error_str);

@@ -209,6 +209,8 @@ public:
 		p_name._data = nullptr;
 	}
 	StringName(const String &p_name, bool p_static = false);
+	// To avoid creating a `String` when it's just a part of another one.
+	explicit StringName(const Span<char32_t> &p_name);
 	StringName() {}
 
 #ifdef SIZE_EXTRA

@@ -296,6 +296,43 @@ StringName::StringName(const String &p_name, bool p_static) {
 	Table::table[idx] = _data;
 }
 
+StringName::StringName(const Span<char32_t> &p_name) {
+	_data = nullptr;
+
+	ERR_FAIL_COND(!configured);
+
+	if (p_name.is_empty()) {
+		return;
+	}
+
+	const uint32_t hash = String::hash(p_name.ptr(), p_name.size());
+
+	{
+		MutexLock lock(Table::mutex);
+		_data = Table::table[hash & Table::TABLE_MASK];
+
+		while (_data) {
+			if (_data->hash == hash && _data->name == p_name) {
+				break;
+			}
+			_data = _data->next;
+		}
+
+		if (_data && _data->refcount.ref()) {
+			// exists
+#ifdef DEBUG_ENABLED
+			if (unlikely(debug_stringname)) {
+				_data->debug_references++;
+			}
+#endif
+			return;
+		}
+		_data = nullptr;
+	}
+
+	*this = StringName(String::utf32(p_name));
+}
+
 bool operator==(const String &p_name, const StringName &p_string_name) {
 	return p_string_name.operator==(p_name);
 }

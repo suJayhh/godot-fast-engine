@@ -159,6 +159,9 @@ public:
 		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_ARITHMETIC)
 		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_ARITHMETIC)
 		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_COMPARISON)
+#define LIST_PACKED_ARRAY(m_name, ...) GDSCRIPT_FAST_PACKED_ARRAY_OPCODES(LIST_OPCODE, m_name)
+		GDSCRIPT_FAST_PACKED_ARRAYS(LIST_PACKED_ARRAY)
+#undef LIST_PACKED_ARRAY
 #undef LIST_OPCODE
 #undef LIST_ARITHMETIC
 #undef LIST_COMPARISON
@@ -350,6 +353,8 @@ public:
 				MEMBER_VARIABLE, // Member variable of the script which can be accessed directly.
 				SCRIPT_FUNCTION, // Function (maybe a setter or getter) of the script.
 				NATIVE_METHOD, // Method (maybe a setter or getter) of the native class.
+				MEMBER_CALLABLE, // Reading a function of the script, which gives a callable.
+				MEMBER_SIGNAL, // Reading a signal of the script.
 			};
 
 			const Entry *next = nullptr;
@@ -361,18 +366,28 @@ public:
 			int member_index = 0;
 			GDScriptFunction *function = nullptr;
 			MethodBind *method = nullptr;
+			StringName callable_method; // The one that the callable has. Only for calling callables.
 		};
 
 	private:
 		// Entries are never modified nor removed after being added, so it's safe to read them from any thread.
 		static constexpr int MAX_ENTRIES = 8;
+		static constexpr int MAX_MISSES = 32;
 		std::atomic<const Entry *> first = nullptr;
+		std::atomic<const Entry *> first_callable = nullptr;
+		std::atomic<uint8_t> miss_count = 0;
+
+		bool _can_add();
 
 		static bool _make_key(const Object *p_object, Entry &r_entry, const GDScript *&r_script);
 		static GDScriptFunction *_find_function(const GDScript *p_script, const StringName &p_name);
 		static MethodBind *_get_native_getter(const Object *p_object, const StringName &p_name);
 		static MethodBind *_get_native_setter(const Object *p_object, const StringName &p_name);
-		void _add(const Entry &p_entry);
+		static bool _find_call(const Object *p_object, const StringName &p_name, Entry &r_entry);
+		static void _add(std::atomic<const Entry *> &r_first, const Entry &p_entry);
+		void _add(const Entry &p_entry) { _add(first, p_entry); }
+
+		_FORCE_INLINE_ static bool _get_layout_id(const Object *p_object, uint64_t &r_layout_id);
 
 	public:
 		_FORCE_INLINE_ const Entry *find(const Object *p_object) const;
@@ -383,6 +398,9 @@ public:
 		void add_call(const Object *p_object, const StringName &p_name);
 		// Same as `add_get()` and `add_set()`, but without taking the script into account.
 		_FORCE_INLINE_ const Entry *find_native(const Object *p_object) const;
+		// For calling a method of the object through a callable, as these can have a different method each time.
+		_FORCE_INLINE_ const Entry *find_callable(const Object *p_object, const StringName &p_method) const;
+		void add_callable(const Object *p_object, const StringName &p_method);
 		void add_get_native(const Object *p_object, const StringName &p_name);
 		void add_set_native(const Object *p_object, const StringName &p_name);
 
@@ -440,6 +458,7 @@ private:
 	Vector<Variant::ValidatedBuiltInMethod> builtin_methods;
 	Vector<Variant::ValidatedConstructor> constructors;
 	Vector<Variant::ValidatedUtilityFunction> utilities;
+	Vector<const void *> utility_handles;
 	Vector<GDScriptUtilityFunctions::FunctionPtr> gds_utilities;
 	Vector<MethodBind *> methods;
 	Vector<GDScriptFunction *> lambdas;
@@ -458,6 +477,7 @@ private:
 	int _builtin_methods_count = 0;
 	int _constructors_count = 0;
 	int _utilities_count = 0;
+	int _utility_handles_count = 0;
 	int _gds_utilities_count = 0;
 	int _methods_count = 0;
 	int _lambdas_count = 0;
@@ -477,6 +497,7 @@ private:
 	const Variant::ValidatedBuiltInMethod *_builtin_methods_ptr = nullptr;
 	const Variant::ValidatedConstructor *_constructors_ptr = nullptr;
 	const Variant::ValidatedUtilityFunction *_utilities_ptr = nullptr;
+	const void *const *_utility_handles_ptr = nullptr;
 	const GDScriptUtilityFunctions::FunctionPtr *_gds_utilities_ptr = nullptr;
 	MethodBind **_methods_ptr = nullptr;
 	GDScriptFunction **_lambdas_ptr = nullptr;

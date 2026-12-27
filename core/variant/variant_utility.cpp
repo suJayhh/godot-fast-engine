@@ -645,6 +645,21 @@ Variant VariantUtilityFunctions::max(const Variant **p_args, int p_argcount, Cal
 		r_error.expected = 2;
 		return Variant();
 	}
+	if (p_argcount == 2 && p_args[0]->get_type() == p_args[1]->get_type()) {
+		// The most common cases.
+		if (p_args[0]->get_type() == Variant::INT) {
+			r_error.error = Callable::CallError::CALL_OK;
+			const int64_t a = VariantInternalAccessor<int64_t>::get(p_args[0]);
+			const int64_t b = VariantInternalAccessor<int64_t>::get(p_args[1]);
+			return a < b ? b : a;
+		} else if (p_args[0]->get_type() == Variant::FLOAT) {
+			r_error.error = Callable::CallError::CALL_OK;
+			const double a = VariantInternalAccessor<double>::get(p_args[0]);
+			const double b = VariantInternalAccessor<double>::get(p_args[1]);
+			return a < b ? b : a;
+		}
+	}
+
 	Variant base = *p_args[0];
 	Variant ret;
 
@@ -689,6 +704,21 @@ Variant VariantUtilityFunctions::min(const Variant **p_args, int p_argcount, Cal
 		r_error.expected = 2;
 		return Variant();
 	}
+	if (p_argcount == 2 && p_args[0]->get_type() == p_args[1]->get_type()) {
+		// The most common cases.
+		if (p_args[0]->get_type() == Variant::INT) {
+			r_error.error = Callable::CallError::CALL_OK;
+			const int64_t a = VariantInternalAccessor<int64_t>::get(p_args[0]);
+			const int64_t b = VariantInternalAccessor<int64_t>::get(p_args[1]);
+			return a > b ? b : a;
+		} else if (p_args[0]->get_type() == Variant::FLOAT) {
+			r_error.error = Callable::CallError::CALL_OK;
+			const double a = VariantInternalAccessor<double>::get(p_args[0]);
+			const double b = VariantInternalAccessor<double>::get(p_args[1]);
+			return a > b ? b : a;
+		}
+	}
+
 	Variant base = *p_args[0];
 	Variant ret;
 
@@ -728,6 +758,25 @@ int64_t VariantUtilityFunctions::mini(int64_t x, int64_t y) {
 }
 
 Variant VariantUtilityFunctions::clamp(const Variant &x, const Variant &min, const Variant &max, Callable::CallError &r_error) {
+	if (x.get_type() == min.get_type() && x.get_type() == max.get_type()) {
+		// The most common cases.
+		if (x.get_type() == Variant::INT) {
+			r_error.error = Callable::CallError::CALL_OK;
+			int64_t result = VariantInternalAccessor<int64_t>::get(&x);
+			const int64_t from = VariantInternalAccessor<int64_t>::get(&min);
+			const int64_t to = VariantInternalAccessor<int64_t>::get(&max);
+			result = result < from ? from : result;
+			return result > to ? to : result;
+		} else if (x.get_type() == Variant::FLOAT) {
+			r_error.error = Callable::CallError::CALL_OK;
+			double result = VariantInternalAccessor<double>::get(&x);
+			const double from = VariantInternalAccessor<double>::get(&min);
+			const double to = VariantInternalAccessor<double>::get(&max);
+			result = result < from ? from : result;
+			return result > to ? to : result;
+		}
+	}
+
 	Variant value = x;
 
 	Variant ret;
@@ -1174,9 +1223,26 @@ static _FORCE_INLINE_ void call_helperpr(R (*p_func)(P...), Variant *ret, const 
 	(void)r_error;
 }
 
+// The arguments of validated calls already have the right type.
+template <typename P>
+static _FORCE_INLINE_ decltype(auto) validated_argument(const Variant *p_arg) {
+	using T = GetSimpleTypeT<P>;
+	if constexpr (std::is_same_v<T, bool> || std::is_same_v<T, int64_t> || std::is_same_v<T, double> || std::is_same_v<T, String> || std::is_same_v<T, Variant>) {
+		return VariantInternalAccessor<T>::get(p_arg);
+	} else {
+		return VariantCaster<P>::cast(*p_arg);
+	}
+}
+
 template <typename R, typename... P, size_t... Is>
 static _FORCE_INLINE_ void validated_call_helperpr(R (*p_func)(P...), Variant *ret, const Variant **p_args, IndexSequence<Is...>) {
-	*ret = p_func(VariantCaster<P>::cast(*p_args[Is])...);
+	if constexpr (std::is_same_v<R, bool> || std::is_same_v<R, int64_t> || std::is_same_v<R, double>) {
+		if (likely(ret->get_type() == Variant::Type(GetTypeInfo<R>::VARIANT_TYPE))) {
+			VariantInternalAccessor<R>::set(ret, p_func(validated_argument<P>(p_args[Is])...));
+			return;
+		}
+	}
+	*ret = p_func(validated_argument<P>(p_args[Is])...);
 	(void)p_args;
 }
 
@@ -1228,7 +1294,7 @@ static _FORCE_INLINE_ void call_helperp(void (*p_func)(P...), const Variant **p_
 
 template <typename... P, size_t... Is>
 static _FORCE_INLINE_ void validated_call_helperp(void (*p_func)(P...), const Variant **p_args, IndexSequence<Is...>) {
-	p_func(VariantCaster<P>::cast(*p_args[Is])...);
+	p_func(validated_argument<P>(p_args[Is])...);
 	(void)p_args;
 }
 
@@ -1786,9 +1852,17 @@ void Variant::_unregister_variant_utility_functions() {
 	utility_function_name_table.clear();
 }
 
+const void *Variant::get_utility_function_handle(const StringName &p_name) {
+	return utility_function_table.getptr(p_name);
+}
+
 void Variant::call_utility_function(const StringName &p_name, Variant *r_ret, const Variant **p_args, int p_argcount, Callable::CallError &r_error) {
-	const VariantUtilityFunctionInfo *bfi = utility_function_table.getptr(p_name);
-	if (!bfi) {
+	call_utility_function_handle(utility_function_table.getptr(p_name), r_ret, p_args, p_argcount, r_error);
+}
+
+void Variant::call_utility_function_handle(const void *p_handle, Variant *r_ret, const Variant **p_args, int p_argcount, Callable::CallError &r_error) {
+	const VariantUtilityFunctionInfo *bfi = static_cast<const VariantUtilityFunctionInfo *>(p_handle);
+	if (unlikely(!bfi)) {
 		r_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD;
 		r_error.argument = 0;
 		r_error.expected = 0;

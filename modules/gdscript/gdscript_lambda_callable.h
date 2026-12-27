@@ -61,6 +61,9 @@ public:
 	int get_argument_count(bool &r_is_valid) const override;
 	void call(const Variant **p_arguments, int p_argcount, Variant &r_return_value, Callable::CallError &r_call_error) const override;
 
+	// Returns the function if it can be called directly with the arguments of the callable, or `nullptr` otherwise.
+	_FORCE_INLINE_ GDScriptFunction *get_direct_function() const { return captures.is_empty() ? (GDScriptFunction *)function : nullptr; }
+
 	GDScriptLambdaCallable(GDScriptLambdaCallable &) = delete;
 	GDScriptLambdaCallable(const GDScriptLambdaCallable &) = delete;
 	GDScriptLambdaCallable(Ref<GDScript> p_script, GDScriptFunction *p_function, const Vector<Variant> &p_captures);

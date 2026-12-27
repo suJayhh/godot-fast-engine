@@ -347,6 +347,18 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 		function->_constructors_count = 0;
 	}
 
+	if (utility_handles_map.size()) {
+		function->utility_handles.resize(utility_handles_map.size());
+		function->_utility_handles_ptr = function->utility_handles.ptr();
+		function->_utility_handles_count = utility_handles_map.size();
+		for (const KeyValue<const void *, int> &E : utility_handles_map) {
+			function->utility_handles.write[E.value] = E.key;
+		}
+	} else {
+		function->_utility_handles_ptr = nullptr;
+		function->_utility_handles_count = 0;
+	}
+
 	if (utilities_map.size()) {
 		function->utilities.resize(utilities_map.size());
 		function->_utilities_ptr = function->utilities.ptr();
@@ -934,13 +946,41 @@ void GDScriptByteCodeGenerator::write_end_ternary() {
 	ternary_result.pop_back();
 }
 
+enum PackedArrayAccess {
+	PACKED_ARRAY_GET,
+	PACKED_ARRAY_SET,
+	PACKED_ARRAY_SIZE,
+};
+
+// The ones for packed arrays are quicker, but not all types have them.
+static GDScriptFunction::Opcode _get_packed_array_opcode(Variant::Type p_type, PackedArrayAccess p_access, GDScriptFunction::Opcode p_fallback) {
+	switch (p_type) {
+#define CASE_PACKED_ARRAY(m_name, ...) \
+	case Variant::m_name: \
+		switch (p_access) { \
+			case PACKED_ARRAY_GET: \
+				return GDScriptFunction::OPCODE_GET_INDEXED_FAST_##m_name; \
+			case PACKED_ARRAY_SET: \
+				return GDScriptFunction::OPCODE_SET_INDEXED_FAST_##m_name; \
+			case PACKED_ARRAY_SIZE: \
+				return GDScriptFunction::OPCODE_GET_SIZE_FAST_##m_name; \
+		} \
+		break;
+		GDSCRIPT_FAST_PACKED_ARRAYS(CASE_PACKED_ARRAY)
+#undef CASE_PACKED_ARRAY
+		default:
+			break;
+	}
+	return p_fallback;
+}
+
 void GDScriptByteCodeGenerator::write_set(const Address &p_target, const Address &p_index, const Address &p_source) {
 	if (HAS_BUILTIN_TYPE(p_target)) {
 		if (IS_BUILTIN_TYPE(p_index, Variant::INT) && Variant::get_member_validated_indexed_setter(p_target.type.builtin_type) &&
 				IS_BUILTIN_TYPE(p_source, Variant::get_indexed_element_type(p_target.type.builtin_type))) {
 			// Use indexed setter instead.
 			Variant::ValidatedIndexedSetter setter = Variant::get_member_validated_indexed_setter(p_target.type.builtin_type);
-			append_opcode(GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED);
+			append_opcode(_get_packed_array_opcode(p_target.type.builtin_type, PACKED_ARRAY_SET, GDScriptFunction::OPCODE_SET_INDEXED_VALIDATED));
 			append(p_target);
 			append(p_index);
 			append(p_source);
@@ -968,7 +1008,7 @@ void GDScriptByteCodeGenerator::write_get(const Address &p_target, const Address
 		if (IS_BUILTIN_TYPE(p_index, Variant::INT) && Variant::get_member_validated_indexed_getter(p_source.type.builtin_type)) {
 			// Use indexed getter instead.
 			Variant::ValidatedIndexedGetter getter = Variant::get_member_validated_indexed_getter(p_source.type.builtin_type);
-			append_opcode(GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED);
+			append_opcode(_get_packed_array_opcode(p_source.type.builtin_type, PACKED_ARRAY_GET, GDScriptFunction::OPCODE_GET_INDEXED_VALIDATED));
 			append(p_source);
 			append(p_index);
 			append(p_target);
@@ -1293,7 +1333,74 @@ void GDScriptByteCodeGenerator::write_call_gdscript_utility(const Address &p_tar
 #endif
 }
 
-void GDScriptByteCodeGenerator::write_call_utility(const Address &p_target, const StringName &p_function, const Vector<Address> &p_arguments) {
+// Some functions take values of many types and do different things depending on it.
+// When the types are already known, use the function which does the same just for those.
+static StringName _get_typed_utility_function(const StringName &p_function, const Vector<GDScriptCodeGenerator::Address> &p_arguments) {
+	if (p_arguments.is_empty()) {
+		return p_function;
+	}
+	for (const GDScriptCodeGenerator::Address &argument : p_arguments) {
+		if (!IS_BUILTIN_TYPE(argument, Variant::INT) && !IS_BUILTIN_TYPE(argument, Variant::FLOAT)) {
+			return p_function;
+		}
+		if (argument.type.builtin_type != p_arguments[0].type.builtin_type) {
+			return p_function;
+		}
+	}
+
+	// Only the ones that give the exact same result.
+	if (p_arguments[0].type.builtin_type == Variant::INT) {
+		switch (p_arguments.size()) {
+			case 1: {
+				if (p_function == SNAME("abs")) {
+					return SNAME("absi");
+				} else if (p_function == SNAME("sign")) {
+					return SNAME("signi");
+				}
+			} break;
+			case 2: {
+				if (p_function == SNAME("min")) {
+					return SNAME("mini");
+				} else if (p_function == SNAME("max")) {
+					return SNAME("maxi");
+				}
+			} break;
+		}
+	} else {
+		switch (p_arguments.size()) {
+			case 1: {
+				if (p_function == SNAME("abs")) {
+					return SNAME("absf");
+				} else if (p_function == SNAME("sign")) {
+					return SNAME("signf");
+				} else if (p_function == SNAME("floor")) {
+					return SNAME("floorf");
+				} else if (p_function == SNAME("ceil")) {
+					return SNAME("ceilf");
+				} else if (p_function == SNAME("round")) {
+					return SNAME("roundf");
+				}
+			} break;
+			case 2: {
+				if (p_function == SNAME("snapped")) {
+					return SNAME("snappedf");
+				}
+			} break;
+			case 3: {
+				if (p_function == SNAME("lerp")) {
+					return SNAME("lerpf");
+				} else if (p_function == SNAME("wrap")) {
+					return SNAME("wrapf");
+				}
+			} break;
+		}
+	}
+	return p_function;
+}
+
+void GDScriptByteCodeGenerator::write_call_utility(const Address &p_target, const StringName &p_original_function, const Vector<Address> &p_arguments) {
+	const StringName p_function = _get_typed_utility_function(p_original_function, p_arguments);
+
 	bool is_validated = true;
 	if (Variant::is_utility_function_vararg(p_function)) {
 		is_validated = false; // Vararg needs runtime checks, can't use validated call.
@@ -1347,6 +1454,7 @@ void GDScriptByteCodeGenerator::write_call_utility(const Address &p_target, cons
 		append(ct.target);
 		append(p_arguments.size());
 		append(p_function);
+		append(get_utility_handle_pos(Variant::get_utility_function_handle(p_function)));
 		ct.cleanup();
 	}
 }
@@ -1404,6 +1512,18 @@ void GDScriptByteCodeGenerator::write_call_builtin_type(const Address &p_target,
 			write_call(p_target, p_base, p_method, p_arguments);
 		}
 		return;
+	}
+
+	if (p_method == SNAME("size") && p_arguments.is_empty()) {
+		const GDScriptFunction::Opcode opcode = _get_packed_array_opcode(p_type, PACKED_ARRAY_SIZE, GDScriptFunction::OPCODE_END);
+		if (opcode != GDScriptFunction::OPCODE_END) {
+			append_opcode(opcode);
+			append(p_base);
+			CallTarget ct = get_call_target(p_target, Variant::INT);
+			append(ct.target);
+			ct.cleanup();
+			return;
+		}
 	}
 
 	int converted_count = 0;
@@ -1958,23 +2078,14 @@ void GDScriptByteCodeGenerator::write_for(const Address &p_variable, bool p_use_
 	append(p_use_conversion ? temp : p_variable);
 	for_jmp_addrs.push_back(opcodes.size());
 	append(0); // End of loop address, will be patched.
-	append_opcode(GDScriptFunction::OPCODE_JUMP);
-	append(opcodes.size() + (p_is_range ? 7 : 6)); // Skip over 'continue' code.
 
-	// Next iteration.
-	int continue_addr = opcodes.size();
-	continue_addrs.push_back(continue_addr);
-	append_opcode(iterate_opcode);
-	append(counter);
-	if (p_is_range) {
-		append(range_to);
-		append(range_step);
-	} else {
-		append(container);
-	}
-	append(p_use_conversion ? temp : p_variable);
-	for_jmp_addrs.push_back(opcodes.size());
-	append(0); // Jump destination, will be patched.
+	// The code for the next iteration is written at the end of the loop, so there's no need to jump to the start of it each time.
+	continue_addrs.push_back(FOR_LOOP_CONTINUE_ADDR);
+	ForLoopEnd loop_end;
+	loop_end.iterate_opcode = iterate_opcode;
+	loop_end.variable = p_use_conversion ? temp : p_variable;
+	loop_end.body_addr = opcodes.size();
+	for_loop_ends.push_back(loop_end);
 
 	if (p_use_conversion) {
 		write_assign_with_conversion(p_variable, temp);
@@ -1985,16 +2096,30 @@ void GDScriptByteCodeGenerator::write_for(const Address &p_variable, bool p_use_
 }
 
 void GDScriptByteCodeGenerator::write_endfor(bool p_is_range) {
-	// Jump back to loop check.
-	append_opcode(GDScriptFunction::OPCODE_JUMP);
-	append(continue_addrs.back()->get());
+	const ForLoopEnd &loop_end = for_loop_ends.back()->get();
+
+	// Patch continue statements.
+	for (const int &E : loop_end.continues_to_patch) {
+		patch_jump(E);
+	}
 	continue_addrs.pop_back();
 
-	// Patch end jumps (two of them).
-	for (int i = 0; i < 2; i++) {
-		patch_jump(for_jmp_addrs.back()->get());
-		for_jmp_addrs.pop_back();
+	// Next iteration, which jumps back to the body of the loop.
+	append_opcode(loop_end.iterate_opcode);
+	append(for_counter_variables.back()->get());
+	if (p_is_range) {
+		append(for_range_to_variables.back()->get());
+		append(for_range_step_variables.back()->get());
+	} else {
+		append(for_container_variables.back()->get());
 	}
+	append(loop_end.variable);
+	append(loop_end.body_addr);
+	for_loop_ends.pop_back();
+
+	// Patch end jump.
+	patch_jump(for_jmp_addrs.back()->get());
+	for_jmp_addrs.pop_back();
 
 	// Patch break statements.
 	for (const int &E : current_breaks_to_patch.back()->get()) {
@@ -2052,6 +2177,11 @@ void GDScriptByteCodeGenerator::write_break() {
 
 void GDScriptByteCodeGenerator::write_continue() {
 	append_opcode(GDScriptFunction::OPCODE_JUMP);
+	if (continue_addrs.back()->get() == FOR_LOOP_CONTINUE_ADDR) {
+		for_loop_ends.back()->get().continues_to_patch.push_back(opcodes.size());
+		append(0); // Will be patched.
+		return;
+	}
 	append(continue_addrs.back()->get());
 }
 

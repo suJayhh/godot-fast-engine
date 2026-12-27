@@ -4654,28 +4654,76 @@ String String::c_unescape() const {
 	return escaped;
 }
 
-String String::c_escape() const {
-	String escaped = *this;
-	escaped = escaped.replace("\\", "\\\\");
-	escaped = escaped.replace("\a", "\\a");
-	escaped = escaped.replace("\b", "\\b");
-	escaped = escaped.replace("\f", "\\f");
-	escaped = escaped.replace("\n", "\\n");
-	escaped = escaped.replace("\r", "\\r");
-	escaped = escaped.replace("\t", "\\t");
-	escaped = escaped.replace("\v", "\\v");
-	escaped = escaped.replace("\'", "\\'");
-	escaped = escaped.replace("\"", "\\\"");
+// Returns the character that goes after the backslash, or 0 for those that don't need to be escaped.
+static _FORCE_INLINE_ char32_t _get_c_escaped(char32_t p_char) {
+	if (p_char > '\\' || (p_char < '\\' && p_char > '\'')) {
+		return 0;
+	}
+	switch (p_char) {
+		case '\\':
+			return '\\';
+		case '\a':
+			return 'a';
+		case '\b':
+			return 'b';
+		case '\f':
+			return 'f';
+		case '\n':
+			return 'n';
+		case '\r':
+			return 'r';
+		case '\t':
+			return 't';
+		case '\v':
+			return 'v';
+		case '\'':
+			return '\'';
+		case '"':
+			return '"';
+		default:
+			return 0;
+	}
+}
 
-	return escaped;
+static _FORCE_INLINE_ char32_t _get_c_escaped_multiline(char32_t p_char) {
+	return (p_char == '\\' || p_char == '"') ? p_char : 0;
+}
+
+template <char32_t (*GetEscaped)(char32_t)>
+static String _escape(const String &p_string) {
+	const int len = p_string.length();
+	const char32_t *src = p_string.ptr();
+
+	int escaped_count = 0;
+	for (int i = 0; i < len; i++) {
+		escaped_count += GetEscaped(src[i]) != 0;
+	}
+	if (escaped_count == 0) {
+		return p_string;
+	}
+
+	String ret;
+	ret.resize_uninitialized(len + escaped_count + 1);
+	char32_t *dst = ret.ptrw();
+	for (int i = 0; i < len; i++) {
+		const char32_t escaped = GetEscaped(src[i]);
+		if (escaped) {
+			*dst++ = '\\';
+			*dst++ = escaped;
+		} else {
+			*dst++ = src[i];
+		}
+	}
+	*dst = 0;
+	return ret;
+}
+
+String String::c_escape() const {
+	return _escape<_get_c_escaped>(*this);
 }
 
 String String::c_escape_multiline() const {
-	String escaped = *this;
-	escaped = escaped.replace("\\", "\\\\");
-	escaped = escaped.replace("\"", "\\\"");
-
-	return escaped;
+	return _escape<_get_c_escaped_multiline>(*this);
 }
 
 String String::json_escape() const {

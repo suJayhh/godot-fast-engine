@@ -49,12 +49,29 @@ public:
 		virtual uint32_t _read_buffer(char32_t *p_buffer, uint32_t p_num_chars) = 0;
 		virtual bool _is_eof() const = 0;
 
+	private:
+		char32_t _read_ahead_and_get_char();
+
 	public:
 		char32_t saved = 0;
 
-		char32_t get_char();
+		_FORCE_INLINE_ char32_t get_char() {
+			// is within buffer?
+			if (likely(readahead_pointer < readahead_filled)) {
+				return readahead_buffer[readahead_pointer++];
+			}
+			return _read_ahead_and_get_char();
+		}
+		// Gets as many characters as possible, stopping before those that are special in a quoted string.
+		// Characters may also be left out when there's nothing else buffered.
+		Span<char32_t> get_plain_string_chars();
 		virtual bool is_utf8() const = 0;
-		bool is_eof() const;
+		_FORCE_INLINE_ bool is_eof() const {
+			if (likely(readahead_enabled)) {
+				return eof;
+			}
+			return _is_eof();
+		}
 
 		virtual ~Stream() {}
 	};

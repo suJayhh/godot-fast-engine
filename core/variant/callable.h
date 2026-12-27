@@ -97,6 +97,9 @@ public:
 	}
 	bool is_valid() const;
 
+	// Only for standard callables. Doesn't make a copy, unlike `get_method()`.
+	_FORCE_INLINE_ const StringName &get_standard_method() const { return method; }
+
 	template <typename... VarArgs>
 	Callable bind(VarArgs... p_args) const;
 	Callable bindv(const Array &p_arguments);
@@ -146,6 +149,18 @@ class CallableCustom {
 	bool referenced = false;
 
 public:
+	// Types which can be called directly by the scripting language, instead of using the virtual methods.
+	enum DirectCallType : uint8_t {
+		DIRECT_CALL_NONE,
+		DIRECT_CALL_GDSCRIPT_LAMBDA,
+	};
+
+protected:
+	DirectCallType direct_call_type = DIRECT_CALL_NONE;
+
+public:
+	_FORCE_INLINE_ DirectCallType get_direct_call_type() const { return direct_call_type; }
+
 	typedef bool (*CompareEqualFunc)(const CallableCustom *p_a, const CallableCustom *p_b);
 	typedef bool (*CompareLessFunc)(const CallableCustom *p_a, const CallableCustom *p_b);
 

@@ -1289,7 +1289,7 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 			Callable::CallError ce;
 			_emitting = true;
 			if (standard_target) {
-				standard_target->callp(callable.get_method(), args, argc, ce);
+				standard_target->callp(callable.get_standard_method(), args, argc, ce);
 			} else {
 				Variant ret;
 				callable.callp(args, argc, ret, ce);

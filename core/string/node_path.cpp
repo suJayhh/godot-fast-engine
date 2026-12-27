@@ -156,7 +156,7 @@ bool NodePath::operator!=(const NodePath &p_path) const {
 }
 
 void NodePath::operator=(const NodePath &p_path) {
-	if (this == &p_path) {
+	if (data == p_path.data) {
 		return;
 	}
 
@@ -396,37 +396,38 @@ NodePath::NodePath(const String &p_path) {
 		return;
 	}
 
-	String path = p_path;
+	const char32_t *path = p_path.ptr();
+	const int path_length = p_path.length();
 	Vector<StringName> subpath;
 
 	bool absolute = (path[0] == '/');
 	bool last_is_slash = true;
 	int slices = 0;
-	int subpath_pos = path.find_char(':');
+	int names_length = path_length;
+	int subpath_pos = p_path.find_char(':');
 
 	if (subpath_pos != -1) {
 		int from = subpath_pos + 1;
 
-		for (int i = from; i <= path.length(); i++) {
-			if (path[i] == ':' || path[i] == 0) {
-				String str = path.substr(from, i - from);
-				if (str.is_empty()) {
-					if (path[i] == 0) {
+		for (int i = from; i <= path_length; i++) {
+			if (i == path_length || path[i] == ':') {
+				if (i == from) {
+					if (i == path_length) {
 						continue; // Allow end-of-path :
 					}
 
 					ERR_FAIL_MSG(vformat("Invalid NodePath '%s'.", p_path));
 				}
-				subpath.push_back(str);
+				subpath.push_back(StringName(Span<char32_t>(path + from, i - from)));
 
 				from = i + 1;
 			}
 		}
 
-		path = path.substr(0, subpath_pos);
+		names_length = subpath_pos;
 	}
 
-	for (int i = (int)absolute; i < path.length(); i++) {
+	for (int i = (int)absolute; i < names_length; i++) {
 		if (path[i] == '/') {
 			last_is_slash = true;
 		} else {
@@ -445,23 +446,23 @@ NodePath::NodePath(const String &p_path) {
 	data = memnew(Data);
 	data->refcount.init();
 	data->absolute = absolute;
-	data->subpath = subpath;
+	data->subpath = std::move(subpath);
 	data->hash_cache_valid = false;
 
 	if (slices == 0) {
 		return;
 	}
 	data->path.resize(slices);
+	StringName *names = data->path.ptrw();
 	last_is_slash = true;
 	int from = (int)absolute;
 	int slice = 0;
 
-	for (int i = (int)absolute; i < path.length() + 1; i++) {
-		if (path[i] == '/' || path[i] == 0) {
+	for (int i = (int)absolute; i < names_length + 1; i++) {
+		if (i == names_length || path[i] == '/') {
 			if (!last_is_slash) {
-				String name = path.substr(from, i - from);
-				ERR_FAIL_INDEX(slice, data->path.size());
-				data->path.write[slice++] = name;
+				ERR_FAIL_INDEX(slice, slices);
+				names[slice++] = StringName(Span<char32_t>(path + from, i - from));
 			}
 			from = i + 1;
 			last_is_slash = true;

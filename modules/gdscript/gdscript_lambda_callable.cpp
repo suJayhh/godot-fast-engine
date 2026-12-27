@@ -156,6 +156,7 @@ GDScriptLambdaCallable::GDScriptLambdaCallable(Ref<GDScript> p_script, GDScriptF
 	ERR_FAIL_NULL(p_function);
 	script = p_script;
 	captures = p_captures;
+	direct_call_type = DIRECT_CALL_GDSCRIPT_LAMBDA;
 
 	h = (uint32_t)hash_murmur3_one_64((uint64_t)this);
 }

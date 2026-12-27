@@ -282,6 +282,10 @@ public:
 	_FORCE_INLINE_ uint32_t get_capacity() const { return _capacity_mask + 1; }
 	_FORCE_INLINE_ uint32_t size() const { return _size; }
 
+	// The memory used by lookups, only meant for prefetching.
+	_FORCE_INLINE_ const void *get_metadata_address() const { return _metadata; }
+	_FORCE_INLINE_ const void *get_elements_address() const { return _elements; }
+
 	_FORCE_INLINE_ bool is_empty() const {
 		return _size == 0;
 	}

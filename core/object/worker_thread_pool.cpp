@@ -94,24 +94,43 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		// Handling a group
 		bool do_post = false;
 
-		while (true) {
-			uint32_t work_index = p_task->group->index.postincrement();
+		const uint32_t max = p_task->group->max;
+		// With many elements, take several at a time so the threads don't contend for the counters.
+		// The amount gets lower at the end, so the work is still balanced.
+		constexpr uint32_t MIN_ELEMENTS_TO_BATCH = 256;
+		constexpr uint32_t MAX_BATCH_SIZE = 64;
+		const uint32_t batch_divisor = max >= MIN_ELEMENTS_TO_BATCH ? p_task->group->tasks_used * 16 : 0;
 
-			if (work_index >= p_task->group->max) {
+		while (true) {
+			uint32_t batch_size = 1;
+			if (batch_divisor) {
+				const uint32_t next_index = p_task->group->index.get();
+				if (next_index < max) {
+					batch_size = CLAMP((max - next_index) / batch_divisor, 1u, MAX_BATCH_SIZE);
+				}
+			}
+
+			const uint32_t from_index = p_task->group->index.postadd(batch_size);
+
+			if (from_index >= max) {
 				break;
 			}
-			if (p_task->native_group_func) {
-				p_task->native_group_func(p_task->native_func_userdata, work_index);
-			} else if (p_task->template_userdata) {
-				p_task->template_userdata->callback_indexed(work_index);
-			} else {
-				p_task->callable.call(work_index);
+
+			const uint32_t to_index = MIN(from_index + batch_size, max);
+			for (uint32_t work_index = from_index; work_index < to_index; work_index++) {
+				if (p_task->native_group_func) {
+					p_task->native_group_func(p_task->native_func_userdata, work_index);
+				} else if (p_task->template_userdata) {
+					p_task->template_userdata->callback_indexed(work_index);
+				} else {
+					p_task->callable.call(work_index);
+				}
 			}
 
 			// This is the only way to ensure posting is done when all tasks are really complete.
-			uint32_t completed_amount = p_task->group->completed_index.increment();
+			uint32_t completed_amount = p_task->group->completed_index.add(to_index - from_index);
 
-			if (completed_amount == p_task->group->max) {
+			if (completed_amount == max) {
 				do_post = true;
 			}
 		}
