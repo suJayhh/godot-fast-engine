@@ -71,6 +71,9 @@
 #endif
 #endif
 
+// A larger window needs more memory for the operations with private keys, but fewer multiplications.
+#define MBEDTLS_MPI_WINDOW_SIZE 5
+
 // Disable deprecated
 #define MBEDTLS_DEPRECATED_REMOVED
 

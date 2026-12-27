@@ -18,6 +18,7 @@
 #include "mbedtls/platform.h"
 
 #include "bignum_core.h"
+#include "bignum_x86.h"
 #include "bignum_core_invasive.h"
 #include "bn_mul.h"
 #include "constant_time_internal.h"
@@ -475,6 +476,16 @@ mbedtls_mpi_uint mbedtls_mpi_core_mla(mbedtls_mpi_uint *d, size_t d_len,
     size_t excess_len = d_len - s_len;
     size_t steps_x8 = s_len / 8;
     size_t steps_x1 = s_len & 7;
+
+#if defined(MBEDTLS_BIGNUM_X86_HAVE_CODE)
+    if (steps_x8 > 0 && mbedtls_bignum_x86_has_support()) {
+        for (; steps_x8 > 0; steps_x8--) {
+            c = mbedtls_bignum_x86_muladdc_x8(d, s, b, c);
+            d += 8;
+            s += 8;
+        }
+    }
+#endif
 
     while (steps_x8--) {
         MULADDC_X8_INIT

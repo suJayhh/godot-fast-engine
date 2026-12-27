@@ -706,6 +706,7 @@ Patches:
 - `0001-msvc-2019-psa-redeclaration.patch` ([GH-90535](https://github.com/godotengine/godot/pull/90535))
 - `0002-aesni-cpuid-volatile.patch` (stops GCC from running `cpuid` for every block of AES)
 - `0003-x86-sha-extensions.patch` (uses the SHA extensions of x86-64 processors for SHA-1 and SHA-256, if they have them)
+- `0004-x86-adx-bignum.patch` (uses the ADX and BMI2 extensions of x86-64 processors for large integers, if they have them)
 
 
 ## metal-cpp
