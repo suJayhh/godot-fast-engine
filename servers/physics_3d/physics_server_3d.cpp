@@ -34,6 +34,9 @@
 #include "core/object/class_db.h"
 #include "core/variant/typed_array.h"
 
+// The keys of the query results are kept, as creating them again for each result takes longer than most queries.
+#define RESULT_KEY(m_name) ([]() -> const Variant & { static const Variant key = String(m_name); return key; })()
+
 void PhysicsServer3DRenderingServerHandler::set_vertex(int p_vertex_id, const Vector3 &p_vertex) {
 	GDVIRTUAL_CALL(_set_vertex, p_vertex_id, p_vertex);
 }
@@ -372,13 +375,13 @@ Dictionary PhysicsDirectSpaceState3D::_intersect_ray(RequiredParam<PhysicsRayQue
 	}
 
 	Dictionary d;
-	d["position"] = result.position;
-	d["normal"] = result.normal;
-	d["face_index"] = result.face_index;
-	d["collider_id"] = result.collider_id;
-	d["collider"] = result.collider;
-	d["shape"] = result.shape;
-	d["rid"] = result.rid;
+	d[RESULT_KEY("position")] = result.position;
+	d[RESULT_KEY("normal")] = result.normal;
+	d[RESULT_KEY("face_index")] = result.face_index;
+	d[RESULT_KEY("collider_id")] = result.collider_id;
+	d[RESULT_KEY("collider")] = result.collider;
+	d[RESULT_KEY("shape")] = result.shape;
+	d[RESULT_KEY("rid")] = result.rid;
 
 	return d;
 }
@@ -399,10 +402,10 @@ TypedArray<Dictionary> PhysicsDirectSpaceState3D::_intersect_point(RequiredParam
 	r.resize(rc);
 	for (int i = 0; i < rc; i++) {
 		Dictionary d;
-		d["rid"] = ret[i].rid;
-		d["collider_id"] = ret[i].collider_id;
-		d["collider"] = ret[i].collider;
-		d["shape"] = ret[i].shape;
+		d[RESULT_KEY("rid")] = ret[i].rid;
+		d[RESULT_KEY("collider_id")] = ret[i].collider_id;
+		d[RESULT_KEY("collider")] = ret[i].collider;
+		d[RESULT_KEY("shape")] = ret[i].shape;
 		r[i] = d;
 	}
 	return r;
@@ -418,10 +421,10 @@ TypedArray<Dictionary> PhysicsDirectSpaceState3D::_intersect_shape(RequiredParam
 	ret.resize(rc);
 	for (int i = 0; i < rc; i++) {
 		Dictionary d;
-		d["rid"] = sr[i].rid;
-		d["collider_id"] = sr[i].collider_id;
-		d["collider"] = sr[i].collider;
-		d["shape"] = sr[i].shape;
+		d[RESULT_KEY("rid")] = sr[i].rid;
+		d[RESULT_KEY("collider_id")] = sr[i].collider_id;
+		d[RESULT_KEY("collider")] = sr[i].collider;
+		d[RESULT_KEY("shape")] = sr[i].shape;
 		ret[i] = d;
 	}
 
@@ -472,12 +475,12 @@ Dictionary PhysicsDirectSpaceState3D::_get_rest_info(RequiredParam<PhysicsShapeQ
 		return r;
 	}
 
-	r["point"] = sri.point;
-	r["normal"] = sri.normal;
-	r["rid"] = sri.rid;
-	r["collider_id"] = sri.collider_id;
-	r["shape"] = sri.shape;
-	r["linear_velocity"] = sri.linear_velocity;
+	r[RESULT_KEY("point")] = sri.point;
+	r[RESULT_KEY("normal")] = sri.normal;
+	r[RESULT_KEY("rid")] = sri.rid;
+	r[RESULT_KEY("collider_id")] = sri.collider_id;
+	r[RESULT_KEY("shape")] = sri.shape;
+	r[RESULT_KEY("linear_velocity")] = sri.linear_velocity;
 
 	return r;
 }
