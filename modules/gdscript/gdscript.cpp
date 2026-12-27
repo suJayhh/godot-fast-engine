@@ -1431,9 +1431,9 @@ uint64_t GDScript::_make_layout_id() {
 
 void GDScript::_invalidate_layout() {
 	// Inheriting scripts have to be updated as well, since what's remembered about them can involve this one.
-	const bool was_in_use = !member_functions.is_empty() || !member_indices.is_empty() || !static_variables_indices.is_empty() || !constants.is_empty() || !_signals.is_empty();
+	const bool was_used = layout_used.exchange(false, std::memory_order_relaxed);
 	layout_id = _make_layout_id();
-	if (!was_in_use || get_reference_count() == 0 || GDScriptLanguage::get_singleton()->finishing) {
+	if (!was_used || get_reference_count() == 0 || GDScriptLanguage::get_singleton()->finishing) {
 		return; // Nobody else can be relying on it.
 	}
 
@@ -1449,11 +1449,14 @@ void GDScript::_invalidate_layout() {
 	}
 }
 
-bool GDScript::_is_layout_valid() const {
+bool GDScript::_use_layout() const {
 	for (const GDScript *check = this; check; check = check->base.ptr()) {
 		if (!check->valid || check->clearing) {
 			return false;
 		}
+	}
+	for (const GDScript *used = this; used; used = used->base.ptr()) {
+		used->layout_used.store(true, std::memory_order_relaxed);
 	}
 	return true;
 }
@@ -2005,15 +2008,34 @@ void GDScriptInstance::notification(int p_notification, bool p_reversed) {
 		return;
 	}
 
+	// Most scripts don't have the function, and there are lots of notifications.
+	const uint64_t layout_id = script->layout_id;
+	if (likely(script->layout_id_without_notification.load(std::memory_order_relaxed) == layout_id)) {
+		return;
+	}
+
 	//notification is not virtual, it gets called at ALL levels just like in C.
 	Variant value = p_notification;
 	const Variant *args[1] = { &value };
 	const StringName &notification_str = GDScriptLanguage::get_singleton()->strings._notification;
 
-	LocalVector<GDScript *> script_stack;
-	uint32_t script_count = 0;
-	for (GDScript *sptr = script.ptr(); sptr; sptr = sptr->base.ptr(), ++script_count) {
-		script_stack.push_back(sptr);
+	bool has_function = false;
+	int script_count = 0;
+	for (const GDScript *sptr = script.ptr(); sptr; sptr = sptr->base.ptr()) {
+		has_function = has_function || sptr->member_functions.has(notification_str);
+		script_count++;
+	}
+	if (!has_function) {
+		if (script->_use_layout()) {
+			script->layout_id_without_notification.store(layout_id, std::memory_order_relaxed);
+		}
+		return;
+	}
+
+	GDScript **script_stack = (GDScript **)alloca(sizeof(GDScript *) * script_count);
+	script_count = 0;
+	for (GDScript *sptr = script.ptr(); sptr; sptr = sptr->base.ptr()) {
+		script_stack[script_count++] = sptr;
 	}
 
 	const int start = p_reversed ? 0 : script_count - 1;

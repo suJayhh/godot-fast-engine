@@ -257,7 +257,7 @@ bool GDScriptFunction::InlineCache::_make_key(const Object *p_object, Entry &r_e
 	}
 
 	const GDScript *script = static_cast<const GDScriptInstance *>(script_instance)->script.ptr();
-	if (!script->_is_layout_valid()) {
+	if (!script->_use_layout()) {
 		return false; // Likely in the middle of being reloaded.
 	}
 

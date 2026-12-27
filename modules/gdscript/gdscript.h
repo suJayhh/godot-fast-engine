@@ -38,6 +38,8 @@
 #include "core/object/script_language.h"
 #include "core/templates/rb_set.h"
 
+#include <atomic>
+
 class GDScriptNativeClass : public RefCounted {
 	GDCLASS(GDScriptNativeClass, RefCounted);
 
@@ -65,10 +67,14 @@ class GDScript : public Script {
 
 	// See `ScriptInstance::layout_id`. Zero is never used.
 	uint64_t layout_id = 0;
+	mutable std::atomic<bool> layout_used = false; // Whether something may be remembered about it.
+	// The layout for which neither this script nor the ones it inherits have a `_notification()` function.
+	mutable std::atomic<uint64_t> layout_id_without_notification = 0;
 	static uint64_t _make_layout_id();
 	// Must be called before modifying the members or deleting functions.
 	void _invalidate_layout();
-	bool _is_layout_valid() const;
+	// Must be called before remembering anything about the layout.
+	bool _use_layout() const;
 
 	struct MemberInfo {
 		int index = 0;

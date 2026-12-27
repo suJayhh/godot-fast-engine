@@ -111,6 +111,38 @@ TEST_CASE("[Modules][GDScript] Loading keeps ResourceCache and GDScriptCache in 
 	CHECK(TestGDScriptCacheAccessor::has_full(path));
 }
 
+TEST_CASE("[Modules][GDScript] Reloading a base script affects the instances of inheriting scripts") {
+	const int notification = 12345;
+	const String base_path = TestUtils::get_temp_path("gdscript_reload_base_test.gd");
+	{
+		Ref<FileAccess> fa = FileAccess::open(base_path, FileAccess::ModeFlags::WRITE);
+		fa->store_string("extends RefCounted\n");
+		fa->close();
+	}
+
+	Ref<GDScript> base = ResourceLoader::load(base_path);
+	REQUIRE(base.is_valid());
+
+	Ref<GDScript> inheriting = memnew(GDScript);
+	inheriting->set_source_code(vformat("extends \"%s\"\n\nfunc unrelated():\n\tpass\n", base_path));
+	ERR_PRINT_OFF;
+	REQUIRE(inheriting->reload() == OK);
+	ERR_PRINT_ON;
+
+	Ref<RefCounted> ref_counted = memnew(RefCounted);
+	ref_counted->set_script(inheriting);
+	ref_counted->notification(notification);
+	CHECK_FALSE(ref_counted->has_meta("received"));
+
+	base->set_source_code(vformat("extends RefCounted\n\nfunc _notification(what):\n\tif what == %d:\n\t\tset_meta(\"received\", true)\n", notification));
+	ERR_PRINT_OFF;
+	REQUIRE(base->reload(true) == OK);
+	ERR_PRINT_ON;
+
+	ref_counted->notification(notification);
+	CHECK(ref_counted->has_meta("received"));
+}
+
 TEST_CASE("[Modules][GDScript] Validate built-in API") {
 	GDScriptLanguage *lang = GDScriptLanguage::get_singleton();
 
