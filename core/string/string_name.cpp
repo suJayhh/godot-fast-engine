@@ -222,6 +222,7 @@ StringName::StringName(const char *p_name, bool p_static) {
 	_data->static_count.set(p_static ? 1 : 0);
 	_data->immortal.store(p_static, std::memory_order_relaxed);
 	_data->hash = hash;
+	_data->node_unique_name = _data->name[0] == (char32_t)UNIQUE_NODE_PREFIX[0];
 	_data->next = Table::table[idx];
 	_data->prev = nullptr;
 
@@ -280,6 +281,7 @@ StringName::StringName(const String &p_name, bool p_static) {
 	_data->static_count.set(p_static ? 1 : 0);
 	_data->immortal.store(p_static, std::memory_order_relaxed);
 	_data->hash = hash;
+	_data->node_unique_name = _data->name[0] == (char32_t)UNIQUE_NODE_PREFIX[0];
 	_data->next = Table::table[idx];
 	_data->prev = nullptr;
 #ifdef DEBUG_ENABLED

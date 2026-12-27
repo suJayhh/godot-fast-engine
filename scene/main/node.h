@@ -205,6 +205,10 @@ private:
 		Node *owner = nullptr;
 		HashMap<StringName, Node *> children;
 		mutable bool children_cache_dirty = false;
+		// Whether `index` needs to be updated for the children in this range of the cache. Never the case while the cache itself is dirty.
+		mutable bool children_index_dirty = false;
+		uint32_t children_index_dirty_from = 0;
+		uint32_t children_index_dirty_to = 0; // Included.
 		mutable LocalVector<Node *> children_cache;
 		HashMap<StringName, Node *> owned_unique_nodes;
 		bool unique_name_in_owner = false;
@@ -350,6 +354,16 @@ private:
 	}
 
 	void _update_children_cache_impl() const;
+
+	_FORCE_INLINE_ void _update_children_index() const {
+		if (unlikely(data.children_index_dirty)) {
+			_update_children_index_impl();
+		}
+	}
+
+	void _update_children_index_impl() const;
+	_FORCE_INLINE_ int _get_index_from_cache_position(const Node *p_child, int p_position) const;
+	int _find_child_in_cache(const Node *p_child) const;
 
 	// Process group management
 	void _add_process_group();
@@ -599,6 +613,7 @@ public:
 			return data.index;
 		}
 		data.parent->_update_children_cache();
+		data.parent->_update_children_index();
 
 		if (!p_include_internal) {
 			return data.index;

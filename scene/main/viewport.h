@@ -294,10 +294,10 @@ private:
 
 	Ref<World2D> world_2d;
 
-	StringName input_group;
-	StringName shortcut_input_group;
-	StringName unhandled_input_group;
-	StringName unhandled_key_input_group;
+	// Only created once a node uses them.
+	mutable StringName input_groups[4];
+	mutable SafeFlag input_groups_created;
+	void _create_input_groups() const;
 
 	void _update_audio_listener_2d();
 
@@ -548,6 +548,21 @@ public:
 
 	Rect2 get_visible_rect() const;
 	RID get_viewport_rid() const;
+
+	enum InputGroup {
+		INPUT_GROUP_INPUT,
+		INPUT_GROUP_SHORTCUT_INPUT,
+		INPUT_GROUP_UNHANDLED_INPUT,
+		INPUT_GROUP_UNHANDLED_KEY_INPUT,
+	};
+
+	// The groups of the nodes in this viewport that receive the different kinds of input.
+	_FORCE_INLINE_ const StringName &get_input_group(InputGroup p_group) const {
+		if (unlikely(!input_groups_created.is_set())) {
+			_create_input_groups();
+		}
+		return input_groups[p_group];
+	}
 
 	void set_world_2d(const Ref<World2D> &p_world_2d);
 	Ref<World2D> get_world_2d() const;

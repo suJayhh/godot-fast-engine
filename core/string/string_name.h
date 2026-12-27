@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/prefetch.h"
 #include "core/string/ustring.h"
 #include "core/templates/safe_refcount.h"
 
@@ -55,6 +56,7 @@ class [[nodiscard]] StringName {
 		// This can be enabled at any point, but never disabled afterwards, hence the count can only become
 		// higher than the actual number of references.
 		std::atomic<bool> immortal = false;
+		bool node_unique_name = false; // Whether it starts with `UNIQUE_NODE_PREFIX`.
 
 		_Data *prev = nullptr;
 		_Data *next = nullptr;
@@ -100,11 +102,14 @@ public:
 	_FORCE_INLINE_ bool is_empty() const { return !_data; }
 
 	_FORCE_INLINE_ bool is_node_unique_name() const {
-		if (!_data) {
-			return false;
-		}
-		return (char32_t)_data->name[0] == (char32_t)UNIQUE_NODE_PREFIX[0];
+		return _data && _data->node_unique_name;
 	}
+
+	// Loads the data that's needed to find this name in a map.
+	_FORCE_INLINE_ void prefetch() const {
+		prefetch_read(_data);
+	}
+
 	_FORCE_INLINE_ bool operator<(const StringName &p_name) const {
 		return _data < p_name._data;
 	}

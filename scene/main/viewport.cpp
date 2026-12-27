@@ -3534,7 +3534,7 @@ void Viewport::push_input(RequiredParam<InputEvent> rp_event, bool p_local_coord
 
 	if (!is_input_handled()) {
 		ERR_FAIL_COND(!is_inside_tree());
-		get_tree()->_call_input_pause(input_group, SceneTree::CALL_INPUT_TYPE_INPUT, ev, this); //not a bug, must happen before GUI, order is _input -> gui input -> _unhandled input
+		get_tree()->_call_input_pause(get_input_group(INPUT_GROUP_INPUT), SceneTree::CALL_INPUT_TYPE_INPUT, ev, this); //not a bug, must happen before GUI, order is _input -> gui input -> _unhandled input
 	}
 
 	if (!is_input_handled()) {
@@ -3585,7 +3585,7 @@ void Viewport::_push_shortcut_input_internal(const Ref<InputEvent> &p_event) {
 		return;
 	}
 	ERR_FAIL_COND(!is_inside_tree());
-	get_tree()->_call_input_pause(shortcut_input_group, SceneTree::CALL_INPUT_TYPE_SHORTCUT_INPUT, p_event, this);
+	get_tree()->_call_input_pause(get_input_group(INPUT_GROUP_SHORTCUT_INPUT), SceneTree::CALL_INPUT_TYPE_SHORTCUT_INPUT, p_event, this);
 
 	if (!propagate_shortcuts_to_parent || is_input_handled()) {
 		return;
@@ -3624,13 +3624,13 @@ void Viewport::_push_unhandled_input_internal(const Ref<InputEvent> &p_event) {
 	// Unhandled key Input - Used for performance reasons - This is called a lot less than _unhandled_input since it ignores MouseMotion, and to handle Unicode input with Alt / Ctrl modifiers after handling shortcuts.
 	if (!is_input_handled() && (Object::cast_to<InputEventKey>(*p_event) != nullptr)) {
 		ERR_FAIL_COND(!is_inside_tree());
-		get_tree()->_call_input_pause(unhandled_key_input_group, SceneTree::CALL_INPUT_TYPE_UNHANDLED_KEY_INPUT, p_event, this);
+		get_tree()->_call_input_pause(get_input_group(INPUT_GROUP_UNHANDLED_KEY_INPUT), SceneTree::CALL_INPUT_TYPE_UNHANDLED_KEY_INPUT, p_event, this);
 	}
 
 	// Unhandled Input.
 	if (!is_input_handled()) {
 		ERR_FAIL_COND(!is_inside_tree());
-		get_tree()->_call_input_pause(unhandled_input_group, SceneTree::CALL_INPUT_TYPE_UNHANDLED_INPUT, p_event, this);
+		get_tree()->_call_input_pause(get_input_group(INPUT_GROUP_UNHANDLED_INPUT), SceneTree::CALL_INPUT_TYPE_UNHANDLED_INPUT, p_event, this);
 	}
 
 #if !defined(PHYSICS_2D_DISABLED) || !defined(PHYSICS_3D_DISABLED)
@@ -5539,6 +5539,21 @@ void Viewport::_validate_property(PropertyInfo &p_property) const {
 	}
 }
 
+void Viewport::_create_input_groups() const {
+	static Mutex mutex;
+	MutexLock lock(mutex);
+	if (input_groups_created.is_set()) {
+		return;
+	}
+
+	const String id = itos(get_instance_id());
+	input_groups[INPUT_GROUP_INPUT] = "_vp_input" + id;
+	input_groups[INPUT_GROUP_SHORTCUT_INPUT] = "_vp_shortcut_input" + id;
+	input_groups[INPUT_GROUP_UNHANDLED_INPUT] = "_vp_unhandled_input" + id;
+	input_groups[INPUT_GROUP_UNHANDLED_KEY_INPUT] = "_vp_unhandled_key_input" + id;
+	input_groups_created.set();
+}
+
 Viewport::Viewport() {
 	world_2d.instantiate();
 	world_2d->register_viewport(this);
@@ -5565,21 +5580,15 @@ Viewport::Viewport() {
 
 	set_mesh_lod_threshold(mesh_lod_threshold);
 
-	String id = itos(get_instance_id());
-	input_group = "_vp_input" + id;
-	unhandled_input_group = "_vp_unhandled_input" + id;
-	shortcut_input_group = "_vp_shortcut_input" + id;
-	unhandled_key_input_group = "_vp_unhandled_key_input" + id;
-
 	// Window tooltip.
-	gui.tooltip_delay = GLOBAL_GET("gui/timers/tooltip_delay_sec");
+	gui.tooltip_delay = GLOBAL_GET_CACHED(double, "gui/timers/tooltip_delay_sec");
 
 #ifndef _3D_DISABLED
-	set_scaling_3d_mode((Viewport::Scaling3DMode)(int)GLOBAL_GET("rendering/scaling_3d/mode"));
-	set_scaling_3d_scale(GLOBAL_GET("rendering/scaling_3d/scale"));
-	set_fsr_sharpness((float)GLOBAL_GET("rendering/scaling_3d/fsr_sharpness"));
-	set_texture_mipmap_bias((float)GLOBAL_GET("rendering/textures/default_filters/texture_mipmap_bias"));
-	set_anisotropic_filtering_level((Viewport::AnisotropicFiltering)(int)GLOBAL_GET("rendering/textures/default_filters/anisotropic_filtering_level"));
+	set_scaling_3d_mode((Viewport::Scaling3DMode)GLOBAL_GET_CACHED(int, "rendering/scaling_3d/mode"));
+	set_scaling_3d_scale(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/scale"));
+	set_fsr_sharpness(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/fsr_sharpness"));
+	set_texture_mipmap_bias(GLOBAL_GET_CACHED(float, "rendering/textures/default_filters/texture_mipmap_bias"));
+	set_anisotropic_filtering_level((Viewport::AnisotropicFiltering)GLOBAL_GET_CACHED(int, "rendering/textures/default_filters/anisotropic_filtering_level"));
 #endif // _3D_DISABLED
 
 	set_sdf_oversize(sdf_oversize); // Set to server.

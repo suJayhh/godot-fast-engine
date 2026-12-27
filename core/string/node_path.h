@@ -60,6 +60,7 @@ public:
 	StringName get_subname(int p_idx) const;
 	int get_total_name_count() const;
 	Vector<StringName> get_names() const;
+	_FORCE_INLINE_ Span<StringName> get_names_span() const { return data ? data->path.span() : Span<StringName>(); }
 	Vector<StringName> get_subnames() const;
 	StringName get_concatenated_names() const;
 	StringName get_concatenated_subnames() const;

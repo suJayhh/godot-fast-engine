@@ -34,6 +34,7 @@ TEST_FORCE_LINK(test_node)
 
 #include "core/io/file_access.h"
 #include "core/io/resource_saver.h"
+#include "core/math/random_pcg.h"
 #include "core/object/class_db.h"
 #include "scene/main/node.h"
 #include "scene/main/scene_tree.h"
@@ -523,6 +524,72 @@ TEST_CASE("[SceneTree][Node] Duplicating node with internal children") {
 
 	memdelete(node);
 	memdelete(dup);
+}
+
+TEST_CASE("[Node] Children order after many consecutive operations") {
+	RandomPCG rng(1234);
+	Node *parent = memnew(Node);
+	// Same order as `INTERNAL_MODE_DISABLED`, `INTERNAL_MODE_FRONT`, `INTERNAL_MODE_BACK`.
+	Vector<Node *> expected[3];
+
+	const auto check_children = [&]() {
+		Vector<Node *> all;
+		all.append_array(expected[Node::INTERNAL_MODE_FRONT]);
+		all.append_array(expected[Node::INTERNAL_MODE_DISABLED]);
+		all.append_array(expected[Node::INTERNAL_MODE_BACK]);
+
+		bool all_match = parent->get_child_count(true) == all.size() && parent->get_child_count(false) == expected[Node::INTERNAL_MODE_DISABLED].size();
+		REQUIRE(all_match);
+		// Check the indices in a different order than the one they are updated in.
+		for (int i = all.size() - 1; i >= 0; i--) {
+			all_match = all_match && all[i]->get_index(true) == i;
+		}
+		for (int i = 0; i < all.size(); i++) {
+			all_match = all_match && parent->get_child(i, true) == all[i];
+		}
+		for (int i = 0; i < expected[Node::INTERNAL_MODE_DISABLED].size(); i++) {
+			all_match = all_match && expected[Node::INTERNAL_MODE_DISABLED][i]->get_index(false) == i;
+		}
+		CHECK(all_match);
+	};
+
+	for (int i = 0; i < 5000; i++) {
+		const Node::InternalMode mode = rng.rand(4) == 0 ? Node::InternalMode(rng.rand(3)) : Node::INTERNAL_MODE_DISABLED;
+		Vector<Node *> &nodes = expected[mode];
+		const uint32_t operation = rng.rand(16);
+
+		if (i < 200 || nodes.is_empty() || operation == 0) {
+			Node *node = memnew(Node);
+			parent->add_child(node, false, mode);
+			nodes.push_back(node);
+		} else if (operation == 1) {
+			Node *node = memnew(Node);
+			const int sibling = rng.rand(nodes.size());
+			nodes[sibling]->add_sibling(node);
+			nodes.insert(sibling + 1, node);
+		} else if (operation == 2 || operation == 3) {
+			const int index = rng.rand(nodes.size());
+			parent->remove_child(nodes[index]);
+			memdelete(nodes[index]);
+			nodes.remove_at(index);
+		} else {
+			const int from = rng.rand(nodes.size());
+			const int to = rng.rand(nodes.size());
+			Node *node = nodes[from];
+			// Negative indices count from the end.
+			parent->move_child(node, rng.rand(2) == 0 ? to : to - nodes.size());
+			nodes.remove_at(from);
+			nodes.insert(to, node);
+		}
+
+		// Only check from time to time, so several operations happen before the order is needed.
+		if (rng.rand(5) == 0) {
+			check_children();
+		}
+	}
+	check_children();
+
+	memdelete(parent);
 }
 
 TEST_CASE("[SceneTree][Node]Exported node checks") {

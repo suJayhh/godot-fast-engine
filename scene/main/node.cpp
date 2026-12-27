@@ -169,16 +169,16 @@ void Node::_notification(int p_notification) {
 			data.is_translation_domain_dirty = true;
 
 			if (data.input) {
-				add_to_group("_vp_input" + itos(get_viewport()->get_instance_id()));
+				add_to_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_INPUT));
 			}
 			if (data.shortcut_input) {
-				add_to_group("_vp_shortcut_input" + itos(get_viewport()->get_instance_id()));
+				add_to_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_SHORTCUT_INPUT));
 			}
 			if (data.unhandled_input) {
-				add_to_group("_vp_unhandled_input" + itos(get_viewport()->get_instance_id()));
+				add_to_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_UNHANDLED_INPUT));
 			}
 			if (data.unhandled_key_input) {
-				add_to_group("_vp_unhandled_key_input" + itos(get_viewport()->get_instance_id()));
+				add_to_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_UNHANDLED_KEY_INPUT));
 			}
 
 			data.tree->nodes_in_tree_count++;
@@ -209,16 +209,16 @@ void Node::_notification(int p_notification) {
 			data.tree->nodes_in_tree_count--;
 
 			if (data.input) {
-				remove_from_group("_vp_input" + itos(get_viewport()->get_instance_id()));
+				remove_from_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_INPUT));
 			}
 			if (data.shortcut_input) {
-				remove_from_group("_vp_shortcut_input" + itos(get_viewport()->get_instance_id()));
+				remove_from_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_SHORTCUT_INPUT));
 			}
 			if (data.unhandled_input) {
-				remove_from_group("_vp_unhandled_input" + itos(get_viewport()->get_instance_id()));
+				remove_from_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_UNHANDLED_INPUT));
 			}
 			if (data.unhandled_key_input) {
-				remove_from_group("_vp_unhandled_key_input" + itos(get_viewport()->get_instance_id()));
+				remove_from_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_UNHANDLED_KEY_INPUT));
 			}
 
 			// Remove from processing first.
@@ -549,32 +549,38 @@ void Node::_move_child(Node *p_child, int p_index, bool p_ignore_end) {
 		}
 	}
 
-	int child_index = p_child->get_index();
+	const int child_index = _find_child_in_cache(p_child);
+	ERR_FAIL_COND(child_index < 0);
 
 	if (child_index == p_index) {
 		return; //do nothing
 	}
 
-	int motion_from = MIN(p_index, child_index);
-	int motion_to = MAX(p_index, child_index);
-
-	data.children_cache.remove_at(child_index);
-	data.children_cache.insert(p_index, p_child);
+	Node **children_ptr = data.children_cache.ptr();
+	if (child_index < p_index) {
+		memmove(children_ptr + child_index, children_ptr + child_index + 1, (p_index - child_index) * sizeof(Node *));
+	} else {
+		memmove(children_ptr + p_index + 1, children_ptr + p_index, (child_index - p_index) * sizeof(Node *));
+	}
+	children_ptr[p_index] = p_child;
 
 	if (data.tree) {
 		data.tree->tree_changed();
 	}
 
 	data.blocked++;
-	//new pos first
-	for (int i = motion_from; i <= motion_to; i++) {
-		if (data.children_cache[i]->data.internal_mode == INTERNAL_MODE_DISABLED) {
-			data.children_cache[i]->data.index = i - data.internal_children_front_count_cache;
-		} else if (data.children_cache[i]->data.internal_mode == INTERNAL_MODE_BACK) {
-			data.children_cache[i]->data.index = i - data.internal_children_front_count_cache - data.external_children_count_cache;
-		} else {
-			data.children_cache[i]->data.index = i;
-		}
+	// New position first. The other children between the old position and the new one are updated once an index is needed,
+	// since it's common to move several children in a row.
+	p_child->data.index = _get_index_from_cache_position(p_child, p_index);
+	const uint32_t motion_from = MIN(p_index, child_index);
+	const uint32_t motion_to = MAX(p_index, child_index);
+	if (data.children_index_dirty) {
+		data.children_index_dirty_from = MIN(data.children_index_dirty_from, motion_from);
+		data.children_index_dirty_to = MAX(data.children_index_dirty_to, motion_to);
+	} else {
+		data.children_index_dirty_from = motion_from;
+		data.children_index_dirty_to = motion_to;
+		data.children_index_dirty = true;
 	}
 	// notification second
 	move_child_notify(p_child);
@@ -1264,9 +1270,9 @@ void Node::set_process_input(bool p_enable) {
 	}
 
 	if (p_enable) {
-		add_to_group("_vp_input" + itos(get_viewport()->get_instance_id()));
+		add_to_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_INPUT));
 	} else {
-		remove_from_group("_vp_input" + itos(get_viewport()->get_instance_id()));
+		remove_from_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_INPUT));
 	}
 }
 
@@ -1285,9 +1291,9 @@ void Node::set_process_shortcut_input(bool p_enable) {
 	}
 
 	if (p_enable) {
-		add_to_group("_vp_shortcut_input" + itos(get_viewport()->get_instance_id()));
+		add_to_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_SHORTCUT_INPUT));
 	} else {
-		remove_from_group("_vp_shortcut_input" + itos(get_viewport()->get_instance_id()));
+		remove_from_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_SHORTCUT_INPUT));
 	}
 }
 
@@ -1306,9 +1312,9 @@ void Node::set_process_unhandled_input(bool p_enable) {
 	}
 
 	if (p_enable) {
-		add_to_group("_vp_unhandled_input" + itos(get_viewport()->get_instance_id()));
+		add_to_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_UNHANDLED_INPUT));
 	} else {
-		remove_from_group("_vp_unhandled_input" + itos(get_viewport()->get_instance_id()));
+		remove_from_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_UNHANDLED_INPUT));
 	}
 }
 
@@ -1327,9 +1333,9 @@ void Node::set_process_unhandled_key_input(bool p_enable) {
 	}
 
 	if (p_enable) {
-		add_to_group("_vp_unhandled_key_input" + itos(get_viewport()->get_instance_id()));
+		add_to_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_UNHANDLED_KEY_INPUT));
 	} else {
-		remove_from_group("_vp_unhandled_key_input" + itos(get_viewport()->get_instance_id()));
+		remove_from_group(get_viewport()->get_input_group(Viewport::INPUT_GROUP_UNHANDLED_KEY_INPUT));
 	}
 }
 
@@ -1664,6 +1670,8 @@ Node::InternalMode Node::get_internal_mode() const {
 void Node::_add_child_nocheck(Node *p_child, const StringName &p_name, InternalMode p_internal_mode) {
 	//add a child node quickly, without name validation
 
+	_update_children_index();
+
 	p_child->data.name = p_name;
 	data.children.insert(p_name, p_child);
 
@@ -1768,6 +1776,7 @@ void Node::remove_child(RequiredParam<Node> rp_child) {
 
 	data.blocked--;
 
+	_update_children_index();
 	data.children_cache_dirty = true;
 	bool success = data.children.erase(p_child->data.name);
 	ERR_FAIL_COND_MSG(!success, "Children name does not match parent name in hashtable, this is a bug.");
@@ -1812,6 +1821,75 @@ void Node::_update_children_cache_impl() const {
 		}
 	}
 	data.children_cache_dirty = false;
+}
+
+int Node::_get_index_from_cache_position(const Node *p_child, int p_position) const {
+	switch (p_child->data.internal_mode) {
+		case INTERNAL_MODE_DISABLED: {
+			return p_position - data.internal_children_front_count_cache;
+		} break;
+		case INTERNAL_MODE_FRONT: {
+			return p_position;
+		} break;
+		case INTERNAL_MODE_BACK: {
+			return p_position - data.internal_children_front_count_cache - data.external_children_count_cache;
+		} break;
+	}
+	return -1;
+}
+
+void Node::_update_children_index_impl() const {
+	for (uint32_t i = data.children_index_dirty_from; i <= data.children_index_dirty_to; i++) {
+		data.children_cache[i]->data.index = _get_index_from_cache_position(data.children_cache[i], i);
+	}
+	data.children_index_dirty = false;
+}
+
+int Node::_find_child_in_cache(const Node *p_child) const {
+	int expected = p_child->data.index;
+	switch (p_child->data.internal_mode) {
+		case INTERNAL_MODE_DISABLED: {
+			expected += data.internal_children_front_count_cache;
+		} break;
+		case INTERNAL_MODE_FRONT: {
+		} break;
+		case INTERNAL_MODE_BACK: {
+			expected += data.internal_children_front_count_cache + data.external_children_count_cache;
+		} break;
+	}
+
+	const int size = data.children_cache.size();
+	ERR_FAIL_INDEX_V(expected, size, -1);
+
+	Node *const *children_ptr = data.children_cache.ptr();
+	if (children_ptr[expected] == p_child) {
+		return expected;
+	}
+
+	// Its index isn't up to date, but it's more likely to be close to where it was.
+	int before = expected - 1;
+	int after = expected + 1;
+	while (before >= 0 && after < size) {
+		if (children_ptr[before] == p_child) {
+			return before;
+		}
+		if (children_ptr[after] == p_child) {
+			return after;
+		}
+		before--;
+		after++;
+	}
+	for (; before >= 0; before--) {
+		if (children_ptr[before] == p_child) {
+			return before;
+		}
+	}
+	for (; after < size; after++) {
+		if (children_ptr[after] == p_child) {
+			return after;
+		}
+	}
+	return -1;
 }
 
 template <bool p_include_internal>
@@ -1921,8 +1999,12 @@ Node *Node::get_node_or_null(const NodePath &p_path) const {
 		}
 	}
 
-	for (int i = 0; i < p_path.get_name_count(); i++) {
-		StringName name = p_path.get_name(i);
+	const Span<StringName> names = p_path.get_names_span();
+	for (const StringName &name : names) {
+		name.prefetch();
+	}
+
+	for (const StringName &name : names) {
 		Node *next = nullptr;
 
 		if (name == SNAME(".")) {
