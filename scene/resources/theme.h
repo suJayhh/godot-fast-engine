@@ -66,6 +66,8 @@ public:
 private:
 	bool no_change_propagation = false;
 
+	static SafeNumeric<uint64_t> modification_count;
+
 	void _emit_theme_changed(bool p_notify_list_changed = false);
 
 	Vector<String> _get_icon_list(const String &p_theme_type) const;
@@ -114,6 +116,10 @@ protected:
 	virtual void reset_state() override;
 
 public:
+	// Increased every time that any theme is modified, which allows caching results of theme lookups.
+	static uint64_t get_modification_count() { return modification_count.get(); }
+	static void increase_modification_count() { modification_count.increment(); }
+
 	static bool is_valid_type_name(const String &p_name);
 	static bool is_valid_item_name(const String &p_name);
 	static String validate_type_name(const String &p_name);
