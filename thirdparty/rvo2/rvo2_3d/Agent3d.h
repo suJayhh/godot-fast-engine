@@ -85,6 +85,7 @@ namespace RVO3D {
 		Vector3 velocity_;
 		RVOSimulator3D *sim_;
 		size_t id_;
+		size_t treeIndex_ = 0;
 		size_t maxNeighbors_;
 		float maxSpeed_;
 		float neighborDist_;
