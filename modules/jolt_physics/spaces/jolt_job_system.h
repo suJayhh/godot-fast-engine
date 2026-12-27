@@ -30,8 +30,10 @@
 
 #pragma once
 
+#include "core/os/mutex.h"
 #include "core/os/spin_lock.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 
 #include <Jolt/Jolt.h>
 
@@ -48,22 +50,17 @@ class JoltJobSystem final : public JPH::JobSystemWithBarrier {
 		const char *name = nullptr;
 #endif
 
-		int64_t task_id = -1;
-
 		std::atomic<Job *> completed_next = nullptr;
-
-		static void _execute(void *p_user_data);
 
 	public:
 		Job(const char *p_name, JPH::ColorArg p_color, JPH::JobSystem *p_job_system, const JPH::JobSystem::JobFunction &p_job_function, JPH::uint32 p_dependency_count);
 		Job(const Job &p_other) = delete;
 		Job(Job &&p_other) = delete;
-		~Job();
 
 		static void push_completed(Job *p_job);
 		static Job *pop_completed();
 
-		void queue();
+		void run();
 
 		Job &operator=(const Job &p_other) = delete;
 		Job &operator=(Job &&p_other) = delete;
@@ -82,17 +79,34 @@ class JoltJobSystem final : public JPH::JobSystemWithBarrier {
 
 	int thread_count = 0;
 
+	// Jobs that are ready to run. They are taken from here by the worker tasks, while the thread that is stepping the space
+	// takes them from the barrier that it's waiting for, so this can also contain jobs that have already been run.
+	BinaryMutex queue_mutex;
+	LocalVector<Job *> queued_jobs;
+	LocalVector<int64_t> worker_tasks;
+	int worker_count = 0;
+	bool worker_starting = false;
+	bool waiting_for_jobs = false;
+
+	static void _worker_function(void *p_user_data);
+
+	bool _should_start_worker(uint32_t p_jobs_for_this_thread);
+	void _start_worker();
+	void _enqueue_jobs(JPH::JobSystem::Job **p_jobs, JPH::uint p_job_count, uint32_t p_jobs_for_this_thread);
+
 	virtual int GetMaxConcurrency() const override;
 
 	virtual JPH::JobHandle CreateJob(const char *p_name, JPH::ColorArg p_color, const JPH::JobSystem::JobFunction &p_job_function, JPH::uint32 p_dependency_count = 0) override;
 	virtual void QueueJob(JPH::JobSystem::Job *p_job) override;
 	virtual void QueueJobs(JPH::JobSystem::Job **p_jobs, JPH::uint p_job_count) override;
+	virtual void WaitForJobs(JPH::JobSystem::Barrier *p_barrier) override;
 	virtual void FreeJob(JPH::JobSystem::Job *p_job) override;
 
 	void _reclaim_jobs();
 
 public:
 	JoltJobSystem();
+	~JoltJobSystem();
 
 	void pre_step();
 	void post_step();

@@ -37,25 +37,21 @@
 
 #include <Jolt/Physics/PhysicsSettings.h>
 
-void JoltJobSystem::Job::_execute(void *p_user_data) {
-	Job *job = static_cast<Job *>(p_user_data);
-
+void JoltJobSystem::Job::run() {
 #ifdef DEBUG_ENABLED
 	const uint64_t time_start = Time::get_singleton()->get_ticks_usec();
 #endif
 
-	job->Execute();
+	Execute();
 
 #ifdef DEBUG_ENABLED
 	const uint64_t time_end = Time::get_singleton()->get_ticks_usec();
 	const uint64_t time_elapsed = time_end - time_start;
 
 	timings_lock.lock();
-	timings_by_job[job->name] += time_elapsed;
+	timings_by_job[name] += time_elapsed;
 	timings_lock.unlock();
 #endif
-
-	job->Release();
 }
 
 JoltJobSystem::Job::Job(const char *p_name, JPH::ColorArg p_color, JPH::JobSystem *p_job_system, const JPH::JobSystem::JobFunction &p_job_function, JPH::uint32 p_dependency_count) :
@@ -65,12 +61,6 @@ JoltJobSystem::Job::Job(const char *p_name, JPH::ColorArg p_color, JPH::JobSyste
 		name(p_name)
 #endif
 {
-}
-
-JoltJobSystem::Job::~Job() {
-	if (task_id != -1) {
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id);
-	}
 }
 
 void JoltJobSystem::Job::push_completed(Job *p_job) {
@@ -95,14 +85,88 @@ JoltJobSystem::Job *JoltJobSystem::Job::pop_completed() {
 	return prev_head;
 }
 
-void JoltJobSystem::Job::queue() {
-	AddRef();
+void JoltJobSystem::_worker_function(void *p_user_data) {
+	JoltJobSystem *job_system = static_cast<JoltJobSystem *>(p_user_data);
 
-	// Ideally we would use Jolt's actual job name here, but I'd rather not incur the overhead of a memory allocation or
-	// thread-safe lookup every time we create/queue a task. So instead we use the same cached description for all of them.
+	job_system->queue_mutex.lock();
+	job_system->worker_starting = false;
+
+	while (!job_system->queued_jobs.is_empty()) {
+		Job *job = job_system->queued_jobs[0];
+		job_system->queued_jobs.remove_at(0);
+
+		// Only a single worker is started at a time, so it's up to that one to start the next one when there is more to do.
+		const bool start_worker = job_system->_should_start_worker(0);
+		job_system->queue_mutex.unlock();
+
+		if (start_worker) {
+			job_system->_start_worker();
+		}
+
+		if (job->CanBeExecuted()) {
+			job->run();
+		}
+
+		job->Release();
+
+		job_system->queue_mutex.lock();
+	}
+
+	job_system->worker_count--;
+	job_system->queue_mutex.unlock();
+}
+
+bool JoltJobSystem::_should_start_worker(uint32_t p_jobs_for_this_thread) {
+	if (worker_starting || worker_count >= thread_count || queued_jobs.size() <= p_jobs_for_this_thread) {
+		return false;
+	}
+
+	uint32_t runnable_jobs = 0;
+	for (const Job *job : queued_jobs) {
+		if (job->CanBeExecuted()) {
+			runnable_jobs++;
+		}
+	}
+
+	if (runnable_jobs <= p_jobs_for_this_thread) {
+		return false;
+	}
+
+	worker_starting = true;
+	worker_count++;
+	return true;
+}
+
+void JoltJobSystem::_start_worker() {
+	// Ideally we would use Jolt's actual job name here, but a worker runs any number of jobs, so instead we use the same
+	// cached description for all of them.
 	static const String task_name("Jolt Physics");
 
-	task_id = WorkerThreadPool::get_singleton()->add_native_task(&_execute, this, true, task_name);
+	const int64_t task_id = WorkerThreadPool::get_singleton()->add_native_task(&_worker_function, this, true, task_name);
+
+	MutexLock lock(queue_mutex);
+	worker_tasks.push_back(task_id);
+}
+
+void JoltJobSystem::_enqueue_jobs(JPH::JobSystem::Job **p_jobs, JPH::uint p_job_count, uint32_t p_jobs_for_this_thread) {
+	bool start_worker = false;
+
+	{
+		MutexLock lock(queue_mutex);
+
+		for (JPH::uint i = 0; i < p_job_count; ++i) {
+			Job *job = static_cast<Job *>(p_jobs[i]);
+			job->AddRef();
+			queued_jobs.push_back(job);
+		}
+
+		// While the space is still creating its jobs there's no point in starting any, as `WaitForJobs` will follow shortly.
+		start_worker = waiting_for_jobs && _should_start_worker(p_jobs_for_this_thread);
+	}
+
+	if (start_worker) {
+		_start_worker();
+	}
 }
 
 int JoltJobSystem::GetMaxConcurrency() const {
@@ -131,20 +195,47 @@ JPH::JobHandle JoltJobSystem::CreateJob(const char *p_name, JPH::ColorArg p_colo
 	JPH::JobHandle job_handle(job);
 
 	if (p_dependency_count == 0) {
-		QueueJob(job);
+		// The thread that creates a job usually has other things to do first, so leave the job to another thread.
+		JPH::JobSystem::Job *base_job = job;
+		_enqueue_jobs(&base_job, 1, 0);
 	}
 
 	return job_handle;
 }
 
 void JoltJobSystem::QueueJob(JPH::JobSystem::Job *p_job) {
-	static_cast<Job *>(p_job)->queue();
+	QueueJobs(&p_job, 1);
 }
 
 void JoltJobSystem::QueueJobs(JPH::JobSystem::Job **p_jobs, JPH::uint p_job_count) {
-	for (JPH::uint i = 0; i < p_job_count; ++i) {
-		QueueJob(p_jobs[i]);
+	// Jobs are queued at the end of the last job that they depend on, so this thread is about to be able to run one of them.
+	// That's a lot faster than waking up another thread, which would often take longer than the job itself.
+	_enqueue_jobs(p_jobs, p_job_count, 1);
+}
+
+void JoltJobSystem::WaitForJobs(JPH::JobSystem::Barrier *p_barrier) {
+	bool start_worker = false;
+
+	{
+		MutexLock lock(queue_mutex);
+		waiting_for_jobs = true;
+		start_worker = _should_start_worker(1);
 	}
+
+	if (start_worker) {
+		_start_worker();
+	}
+
+	JPH::JobSystemWithBarrier::WaitForJobs(p_barrier);
+
+	MutexLock lock(queue_mutex);
+	waiting_for_jobs = false;
+
+	// All jobs have been run now, so there's nothing left to do for any worker that is only just starting.
+	for (Job *job : queued_jobs) {
+		job->Release();
+	}
+	queued_jobs.clear();
 }
 
 void JoltJobSystem::FreeJob(JPH::JobSystem::Job *p_job) {
@@ -163,12 +254,29 @@ JoltJobSystem::JoltJobSystem() :
 	jobs.Init(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsJobs);
 }
 
+JoltJobSystem::~JoltJobSystem() {
+	for (const int64_t task_id : worker_tasks) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id);
+	}
+}
+
 void JoltJobSystem::pre_step() {
 	// Nothing to do.
 }
 
 void JoltJobSystem::post_step() {
 	_reclaim_jobs();
+
+	// Workers that haven't finished yet will have nothing to do, so there's no need to wait for them.
+	MutexLock lock(queue_mutex);
+	for (uint32_t i = 0; i < worker_tasks.size();) {
+		if (WorkerThreadPool::get_singleton()->is_task_completed(worker_tasks[i])) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(worker_tasks[i]);
+			worker_tasks.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
 }
 
 #ifdef DEBUG_ENABLED
