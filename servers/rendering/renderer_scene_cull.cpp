@@ -1003,9 +1003,7 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 
 #endif
 	instance->transform = p_transform;
-	// The bounds of a mesh don't depend on the transform, and the instance gets notified when they change.
-	const bool update_aabb = instance->base_type != RSE::INSTANCE_MESH || instance->skeleton.is_valid();
-	_instance_queue_update(instance, update_aabb);
+	_instance_queue_update(instance, true);
 }
 
 void RendererSceneCull::instance_attach_object_instance_id(RID p_instance, ObjectID p_id) {
@@ -4471,46 +4469,8 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->update_dependencies = false;
 }
 
-void RendererSceneCull::_prefetch_upcoming_instances(const SelfList<Instance> *p_current) {
-	// The instances are spread over the memory, so begin loading the next ones while the current one is being updated.
-	// Each level of indirection is loaded one step earlier than the next one.
-	const uintptr_t CACHE_LINE_SIZE = 64;
-
-	const SelfList<Instance> *first = p_current->next();
-	if (!first) {
-		return;
-	}
-	const Instance *first_instance = first->self();
-	if (((1 << first_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && first_instance->base_data) {
-		const uint8_t *geometry_instance = (const uint8_t *)static_cast<const InstanceGeometryData *>(first_instance->base_data)->geometry_instance;
-		for (uintptr_t i = 0; i < 4; i++) {
-			prefetch_read(geometry_instance + i * CACHE_LINE_SIZE);
-		}
-	}
-
-	const SelfList<Instance> *second = first->next();
-	if (!second) {
-		return;
-	}
-	const uint8_t *base_data = (const uint8_t *)second->self()->base_data;
-	prefetch_read(base_data);
-	prefetch_read(base_data + CACHE_LINE_SIZE);
-
-	const SelfList<Instance> *third = second->next();
-	if (!third) {
-		return;
-	}
-	const uint8_t *third_instance = (const uint8_t *)third->self();
-	for (uintptr_t i = 0; i < sizeof(Instance); i += CACHE_LINE_SIZE) {
-		prefetch_read(third_instance + i);
-	}
-
-	prefetch_read(third->next());
-}
-
 void RendererSceneCull::update_dirty_instances() const {
 	while (_instance_update_list.first()) {
-		_prefetch_upcoming_instances(_instance_update_list.first());
 		_update_dirty_instance(_instance_update_list.first()->self());
 	}
 

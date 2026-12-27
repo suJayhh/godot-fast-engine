@@ -6561,9 +6561,6 @@ bool TextServerAdvanced::_shaped_text_update_breaks(const RID &p_shaped) {
 
 	if (!sd->break_ops_valid) {
 		sd->breaks.clear();
-		sd->breaks.resize_initialized(sd->text.length() + 1);
-		ShapedTextDataAdvanced::BreakType *breaks = sd->breaks.ptr();
-		const int64_t breaks_size = sd->breaks.size();
 		sd->break_inserts = 0;
 		UErrorCode err = U_ZERO_ERROR;
 		int i = 0;
@@ -6584,8 +6581,7 @@ bool TextServerAdvanced::_shaped_text_update_breaks(const RID &p_shaped) {
 				i++;
 			}
 			int r_end = sd->spans[i].end;
-			String iterator_key;
-			UBreakIterator *bi = _acquire_line_break_iterator_for_locale(language, iterator_key, &err);
+			UBreakIterator *bi = _create_line_break_iterator_for_locale(language, &err);
 
 			if (!U_FAILURE(err) && bi) {
 				ubrk_setText(bi, data + _convert_pos_inv(sd, r_start), _convert_pos_inv(sd, r_end - r_start), &err);
@@ -6597,25 +6593,21 @@ bool TextServerAdvanced::_shaped_text_update_breaks(const RID &p_shaped) {
 					char32_t c = sd->text[j - sd->start];
 					char32_t c_next = (j < r_end) ? sd->text[j - sd->start + 1] : 0x0000;
 					if (is_whitespace(c)) {
-						breaks[j - sd->start + 1] = ShapedTextDataAdvanced::BREAK_TYPE_SOFT;
+						sd->breaks[j + 1] = false;
 					}
 					if (is_linebreak(c)) {
 						if (c != 0x000D || c_next != 0x000A) { // Skip first hard break in CR-LF pair.
-							breaks[j - sd->start + 1] = ShapedTextDataAdvanced::BREAK_TYPE_HARD;
+							sd->breaks[j + 1] = true;
 						}
 					}
 				}
 			} else {
 				while (ubrk_next(bi) != UBRK_DONE) {
 					int pos = _convert_pos(sd, ubrk_current(bi)) + r_start;
-					const int32_t status = ubrk_getRuleStatus(bi);
-					const int64_t break_index = pos - sd->start;
-					if (break_index >= 0 && break_index < breaks_size) {
-						if ((status >= UBRK_LINE_HARD) && (status < UBRK_LINE_HARD_LIMIT)) {
-							breaks[break_index] = ShapedTextDataAdvanced::BREAK_TYPE_HARD;
-						} else if ((status >= UBRK_LINE_SOFT) && (status < UBRK_LINE_SOFT_LIMIT)) {
-							breaks[break_index] = ShapedTextDataAdvanced::BREAK_TYPE_SOFT;
-						}
+					if ((ubrk_getRuleStatus(bi) >= UBRK_LINE_HARD) && (ubrk_getRuleStatus(bi) < UBRK_LINE_HARD_LIMIT)) {
+						sd->breaks[pos] = true;
+					} else if ((ubrk_getRuleStatus(bi) >= UBRK_LINE_SOFT) && (ubrk_getRuleStatus(bi) < UBRK_LINE_SOFT_LIMIT)) {
+						sd->breaks[pos] = false;
 					}
 					int pos_p = pos - 1 - sd->start;
 					char32_t c = sd->text[pos_p];
@@ -6623,7 +6615,7 @@ bool TextServerAdvanced::_shaped_text_update_breaks(const RID &p_shaped) {
 						sd->break_inserts++;
 					}
 				}
-				_release_line_break_iterator(iterator_key, bi);
+				ubrk_close(bi);
 			}
 			i++;
 		}
@@ -6652,9 +6644,6 @@ bool TextServerAdvanced::_shaped_text_update_breaks(const RID &p_shaped) {
 
 	int c_punct_size = sd->custom_punct.length();
 	const char32_t *c_punct = sd->custom_punct.ptr();
-
-	const ShapedTextDataAdvanced::BreakType *breaks = sd->breaks.ptr();
-	const int64_t breaks_size = sd->breaks.size();
 
 	for (int i = 0; i < sd_size; i++) {
 		if (rewrite) {
@@ -6692,10 +6681,8 @@ bool TextServerAdvanced::_shaped_text_update_breaks(const RID &p_shaped) {
 			if (is_underscore(c)) {
 				sd_glyphs_new[sd_shift + i].flags |= GRAPHEME_IS_UNDERSCORE;
 			}
-			const int64_t break_index = sd_glyphs[i].end - sd->start;
-			const ShapedTextDataAdvanced::BreakType break_type = (break_index >= 0 && break_index < breaks_size) ? breaks[break_index] : ShapedTextDataAdvanced::BREAK_TYPE_NONE;
-			if (break_type != ShapedTextDataAdvanced::BREAK_TYPE_NONE) {
-				if (break_type == ShapedTextDataAdvanced::BREAK_TYPE_HARD && (is_linebreak(c))) {
+			if (sd->breaks.has(sd_glyphs[i].end)) {
+				if (sd->breaks[sd_glyphs[i].end] && (is_linebreak(c))) {
 					sd_glyphs_new[sd_shift + i].flags |= GRAPHEME_IS_BREAK_HARD;
 				} else if (is_whitespace(c) || c == 0x00ad) {
 					sd_glyphs_new[sd_shift + i].flags |= GRAPHEME_IS_BREAK_SOFT;
@@ -7082,10 +7069,9 @@ _FORCE_INLINE_ void TextServerAdvanced::_add_features(const Dictionary &p_source
 	}
 }
 
-UBreakIterator *TextServerAdvanced::_acquire_line_break_iterator_for_locale(const String &p_language, String &r_key, UErrorCode *r_err) const {
+UBreakIterator *TextServerAdvanced::_create_line_break_iterator_for_locale(const String &p_language, UErrorCode *r_err) const {
 	// Creating UBreakIterator (ubrk_open) is surprisingly costly.
 	// However, cloning (ubrk_clone) is cheaper, so we keep around blueprints to accelerate creating new ones.
-	// Iterators that aren't used anymore are kept too, as setting another text is all it takes to reuse them.
 
 	String language = p_language.is_empty() ? TranslationServer::get_singleton()->get_tool_locale() : p_language;
 	if (!language.contains("@")) {
@@ -7097,29 +7083,18 @@ UBreakIterator *TextServerAdvanced::_acquire_line_break_iterator_for_locale(cons
 			language += "@lb=strict";
 		}
 	}
-	r_key = language;
 
 	_THREAD_SAFE_METHOD_
-	LineBreakIterators *iterators = line_break_iterators_per_language.getptr(language);
-	if (iterators) {
-		if (!iterators->unused.is_empty()) {
-			UBreakIterator *unused = iterators->unused[iterators->unused.size() - 1];
-			iterators->unused.resize(iterators->unused.size() - 1);
-			return unused;
-		}
-		return ubrk_clone(iterators->blueprint, r_err);
+	const HashMap<String, UBreakIterator *>::Iterator key_value = line_break_iterators_per_language.find(language);
+	if (key_value) {
+		return ubrk_clone(key_value->value, r_err);
 	}
 	UBreakIterator *bi = ubrk_open(UBRK_LINE, language.ascii().get_data(), nullptr, 0, r_err);
 	if (U_FAILURE(*r_err) || !bi) {
 		return nullptr;
 	}
-	line_break_iterators_per_language[language].blueprint = bi;
+	line_break_iterators_per_language.insert(language, bi);
 	return ubrk_clone(bi, r_err);
-}
-
-void TextServerAdvanced::_release_line_break_iterator(const String &p_key, UBreakIterator *p_iterator) const {
-	_THREAD_SAFE_METHOD_
-	line_break_iterators_per_language[p_key].unused.push_back(p_iterator);
 }
 
 void TextServerAdvanced::_shape_run(ShapedTextDataAdvanced *p_sd, int64_t p_start, int64_t p_end, const String &p_language, hb_script_t p_script, hb_direction_t p_direction, FontPriorityList &p_fonts, int64_t p_span, int64_t p_fb_index, int64_t p_prev_start, int64_t p_prev_end, RID p_prev_font) {
@@ -8501,11 +8476,8 @@ TextServerAdvanced::~TextServerAdvanced() {
 		uset_close(allowed);
 		allowed = nullptr;
 	}
-	for (const KeyValue<String, LineBreakIterators> &E : line_break_iterators_per_language) {
-		ubrk_close(E.value.blueprint);
-		for (UBreakIterator *bi : E.value.unused) {
-			ubrk_close(bi);
-		}
+	for (const KeyValue<String, UBreakIterator *> &bi : line_break_iterators_per_language) {
+		ubrk_close(bi.value);
 	}
 
 	std::atexit(u_cleanup);

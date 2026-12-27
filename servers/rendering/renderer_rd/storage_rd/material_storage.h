@@ -92,7 +92,7 @@ public:
 
 	struct MaterialData {
 		Vector<RendererRD::TextureStorage::RenderTarget *> render_target_cache;
-		void update_uniform_buffer(const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const HashMap<StringName, Variant> &p_parameters, uint8_t *p_buffer, uint32_t p_buffer_size, bool p_use_linear_color, const LocalVector<StringName> *p_only_uniforms = nullptr);
+		void update_uniform_buffer(const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const HashMap<StringName, Variant> &p_parameters, uint8_t *p_buffer, uint32_t p_buffer_size, bool p_use_linear_color);
 		void update_textures(const HashMap<StringName, Variant> &p_parameters, const HashMap<StringName, HashMap<int, RID>> &p_default_textures, const Vector<ShaderCompiler::GeneratedCode::Texture> &p_texture_uniforms, RID *p_textures, bool p_use_linear_color, bool p_3d_material);
 		void set_as_used();
 		RID get_default_texture_id(ShaderLanguage::DataType p_type, ShaderLanguage::ShaderNode::Uniform::Hint p_hint);
@@ -114,11 +114,6 @@ public:
 		List<RID>::Element *global_texture_E = nullptr;
 		uint64_t global_textures_pass = 0;
 		HashMap<StringName, uint64_t> used_global_textures;
-
-		// Only set during `update_parameters()`, if it's known which ones changed since the last time.
-		const LocalVector<StringName> *changed_uniforms = nullptr;
-
-		bool _update_uniform(const StringName &p_name, const ShaderLanguage::ShaderNode::Uniform &p_uniform, const uint32_t *p_uniform_offsets, const HashMap<StringName, Variant> &p_parameters, uint8_t *p_buffer, uint32_t p_buffer_size, bool p_use_linear_color);
 
 		//internally by update_parameters_uniform_set
 		Vector<uint8_t> ubo_data[2]; // 0: linear buffer; 1: sRGB buffer.
@@ -301,8 +296,6 @@ private:
 		uint32_t shader_id = 0;
 		bool uniform_dirty = false;
 		bool texture_dirty = false;
-		bool all_uniforms_dirty = false;
-		LocalVector<StringName> changed_uniforms; // Only relevant if not all of them are dirty.
 		HashMap<StringName, Variant> params;
 		int32_t priority = 0;
 		RID next_pass;
@@ -506,9 +499,7 @@ public:
 
 	bool owns_material(RID p_rid) { return material_owner.owns(p_rid); }
 
-	static constexpr uint32_t MAX_CHANGED_UNIFORMS = 8;
-
-	void _material_queue_update(Material *material, bool p_uniform, bool p_texture, const StringName &p_changed_uniform = StringName());
+	void _material_queue_update(Material *material, bool p_uniform, bool p_texture);
 	void _update_queued_materials();
 
 	virtual RID material_allocate() override;

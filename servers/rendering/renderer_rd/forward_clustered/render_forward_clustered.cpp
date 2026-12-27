@@ -31,7 +31,6 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
-#include "core/object/worker_thread_pool.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -820,56 +819,47 @@ void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_r
 	}
 }
 
-void RenderForwardClustered::_fill_instance_data_thread_function(uint32_t p_index, const FillInstanceDataParams *p_params) {
-	const uint32_t from = p_index * FILL_INSTANCE_DATA_TASK_ELEMENTS;
-	_fill_instance_data_range(p_params, from, MIN(from + FILL_INSTANCE_DATA_TASK_ELEMENTS, p_params->element_total));
-}
+void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer, bool p_shadow_pass) {
+	RenderList *rl = &render_list[p_render_list];
+	uint32_t element_total = p_max_elements >= 0 ? uint32_t(p_max_elements) : rl->elements.size();
 
-void RenderForwardClustered::_fill_instance_data_range(const FillInstanceDataParams *p_params, uint32_t p_from, uint32_t p_to) {
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	rl->element_info.resize(p_offset + element_total);
 
-	struct BatchKey {
-		RenderListSorter<GeometryInstanceSurfaceDataCache>::SortKey sort_key = {};
-		bool mirror = false;
-		bool double_sided_shadows = false;
-		bool can_repeat = false;
-
-		BatchKey(const GeometryInstanceSurfaceDataCache *p_surface, bool p_shadow_pass) {
-			const GeometryInstanceForwardClustered *owner = p_surface->owner;
-			if (p_shadow_pass) {
-				sort_key = p_surface->get_shadow_sort_key();
-				double_sided_shadows = p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS;
-			} else {
-				sort_key = { p_surface->sort.sort_key1, p_surface->sort.sort_key2 };
-			}
-			// The depth layer is only used to sort, so elements in different ones can still be drawn at once.
-			sort_key.key_1 &= ~GeometryInstanceSurfaceDataCache::SORT_KEY1_DEPTH_LAYER_MASK;
-			mirror = owner->mirror;
-			can_repeat = !(owner->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH) && !owner->mesh_instance.is_valid();
-		}
-		BatchKey() {}
-
-		_FORCE_INLINE_ bool can_draw_together(const BatchKey &p_other) const {
-			return can_repeat && p_other.can_repeat && sort_key.key_1 == p_other.sort_key.key_1 && sort_key.key_2 == p_other.sort_key.key_2 && mirror == p_other.mirror && double_sided_shadows == p_other.double_sided_shadows;
-		}
-	};
-
-	BatchKey prev_key;
-	if (p_from > p_params->previous_elements) {
-		prev_key = BatchKey(p_params->elements[p_from - 1], p_params->shadow_pass);
+	if (p_render_info) {
+		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
 	}
 
-	for (uint32_t i = p_from; i < p_to; i++) {
-		GeometryInstanceSurfaceDataCache *surface = p_params->elements[i];
+	// If p_offset == 0, grow_instance_buffer resets and increment the buffer.
+	// If this behavior ever changes, _render_shadow_begin may need to change.
+	scene_state.grow_instance_buffer(p_render_list, p_offset + element_total, p_offset != 0u);
+	uint32_t previous_elements = 0;
+	if (!scene_state.curr_gpu_ptr[p_render_list] && element_total > 0u) {
+		// The old buffer was replaced for another larger one. We must start copying from scratch.
+		previous_elements = p_offset;
+		element_total += p_offset;
+		p_offset = 0u;
+		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
+	}
+
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	GeometryInstanceSurfaceDataCache *const *elements = rl->elements.ptr() + p_offset;
+	RenderElementInfo *element_infos = rl->element_info.ptr() + p_offset;
+	SceneState::InstanceData *instances_data = element_total > 0u ? scene_state.curr_gpu_ptr[p_render_list] + p_offset : nullptr;
+
+	uint32_t repeats = 0;
+	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
+	RenderListSorter<GeometryInstanceSurfaceDataCache>::SortKey prev_sort_key = {};
+	for (uint32_t i = 0; i < element_total; i++) {
+		GeometryInstanceSurfaceDataCache *surface = elements[i];
 		GeometryInstanceForwardClustered *inst = surface->owner;
 
-		if (likely(i + 8 < p_to)) {
-			prefetch_read(p_params->elements[i + 8]);
-			p_params->elements[i + 4]->owner->prefetch();
+		if (likely(i + 8 < element_total)) {
+			prefetch_read(elements[i + 8]);
+			elements[i + 4]->owner->prefetch();
 		}
 
 		// This is memory of the GPU, which is slow to read, and also to write when it isn't done in order.
-		SceneState::InstanceData &instance_data = p_params->instances_data[i];
+		SceneState::InstanceData &instance_data = instances_data[i];
 
 #ifdef REAL_T_IS_DOUBLE
 		if (likely(inst->store_transform_cache)) {
@@ -914,82 +904,51 @@ void RenderForwardClustered::_fill_instance_data_range(const FillInstanceDataPar
 #endif
 		instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
 
-		if (unlikely(i < p_params->previous_elements)) {
+		if (unlikely(i < previous_elements)) {
 			// These belong to other passes, for which the information was already filled.
 			continue;
 		}
 
-		const BatchKey key(surface, p_params->shadow_pass);
+		// The depth layer is only used to sort, so elements in different ones can still be drawn at once.
+		RenderListSorter<GeometryInstanceSurfaceDataCache>::SortKey sort_key = { surface->sort.sort_key1, surface->sort.sort_key2 };
+		if (p_shadow_pass) {
+			sort_key = surface->get_shadow_sort_key();
+		}
+		sort_key.key_1 &= ~GeometryInstanceSurfaceDataCache::SORT_KEY1_DEPTH_LAYER_MASK;
 
-		RenderElementInfo &element_info = p_params->element_infos[i];
-		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF);
-		element_info.repeat = key.can_draw_together(prev_key) ? 1 : 0; // Turned into the amount of repeats later.
+		const bool cant_repeat = inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid();
 
-		prev_key = key;
-	}
-}
-
-void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer, bool p_shadow_pass) {
-	RenderList *rl = &render_list[p_render_list];
-	uint32_t element_total = p_max_elements >= 0 ? uint32_t(p_max_elements) : rl->elements.size();
-
-	rl->element_info.resize(p_offset + element_total);
-
-	if (p_render_info) {
-		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
-	}
-
-	// If p_offset == 0, grow_instance_buffer resets and increment the buffer.
-	// If this behavior ever changes, _render_shadow_begin may need to change.
-	scene_state.grow_instance_buffer(p_render_list, p_offset + element_total, p_offset != 0u);
-	uint32_t previous_elements = 0;
-	if (!scene_state.curr_gpu_ptr[p_render_list] && element_total > 0u) {
-		// The old buffer was replaced for another larger one. We must start copying from scratch.
-		previous_elements = p_offset;
-		element_total += p_offset;
-		p_offset = 0u;
-		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
-	}
-
-	FillInstanceDataParams params;
-	params.elements = rl->elements.ptr() + p_offset;
-	params.element_infos = rl->element_info.ptr() + p_offset;
-	params.instances_data = element_total > 0u ? scene_state.curr_gpu_ptr[p_render_list] + p_offset : nullptr;
-	params.element_total = element_total;
-	params.previous_elements = previous_elements;
-	params.shadow_pass = p_shadow_pass;
-
-	if (element_total >= FILL_INSTANCE_DATA_TASK_ELEMENTS * 2) {
-		const uint32_t task_count = Math::division_round_up(element_total, FILL_INSTANCE_DATA_TASK_ELEMENTS);
-		WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RenderForwardClustered::_fill_instance_data_thread_function, (const FillInstanceDataParams *)&params, task_count, -1, true, SNAME("ForwardClusteredFillInstanceData"));
-		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
-	} else {
-		_fill_instance_data_range(&params, 0, element_total);
-	}
-
-	// At this point `repeat` only tells whether the element can be drawn along with the previous one.
-	// The information of the elements that belong to other passes was already filled.
-	RenderElementInfo *element_infos = params.element_infos;
-	uint32_t draw_calls = 0;
-	uint32_t repeats = 0;
-	for (uint32_t i = previous_elements; i < element_total; i++) {
-		if (repeats > 0 && element_infos[i].repeat && repeats < RenderElementInfo::MAX_REPEATS) {
+		if (prev_surface != nullptr && !cant_repeat && prev_sort_key.key_1 == sort_key.key_1 && prev_sort_key.key_2 == sort_key.key_2 && inst->mirror == prev_surface->owner->mirror && (!p_shadow_pass || !((surface->flags ^ prev_surface->flags) & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS)) && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
 			repeats++;
 		} else {
-			for (uint32_t j = 1; j <= repeats; j++) {
-				element_infos[i - j].repeat = j;
+			if (repeats > 0) {
+				for (uint32_t j = 1; j <= repeats; j++) {
+					element_infos[i - j].repeat = j;
+				}
 			}
 			repeats = 1;
-			draw_calls++;
+			if (p_render_info) {
+				p_render_info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME]++;
+			}
+		}
+
+		RenderElementInfo &element_info = element_infos[i];
+
+		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF);
+
+		if (cant_repeat) {
+			prev_surface = nullptr;
+		} else {
+			prev_surface = surface;
+			prev_sort_key = sort_key;
 		}
 	}
-	for (uint32_t j = 1; j <= repeats; j++) {
-		element_infos[element_total - j].repeat = j;
-	}
 
-	if (p_render_info) {
-		p_render_info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += draw_calls;
+	if (repeats > 0) {
+		for (uint32_t j = 1; j <= repeats; j++) {
+			element_infos[element_total - j].repeat = j;
+		}
 	}
 
 	if (p_update_buffer && element_total > 0u) {
@@ -4906,7 +4865,7 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	}
 }
 
-void RenderForwardClustered::_mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global, ProcessedSurfacePipelines &r_processed) {
+void RenderForwardClustered::_mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global) {
 	bool uses_alpha_pass = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA) != 0;
 	float multiplied_fade_alpha = p_surface_cache->owner->force_alpha * p_surface_cache->owner->parent_fade_alpha;
 	bool uses_fade = (multiplied_fade_alpha < FADE_ALPHA_PASS_THRESHOLD) || p_surface_cache->owner->fade_near || p_surface_cache->owner->fade_far;
@@ -4920,9 +4879,7 @@ void RenderForwardClustered::_mesh_generate_all_pipelines_for_surface_cache(Geom
 	surface.uses_transparent = uses_alpha_pass || uses_fade;
 	surface.uses_depth = (p_surface_cache->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE | GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) != 0;
 	surface.can_use_lightmap = p_surface_cache->owner->lightmap_instance.is_valid() || p_surface_cache->owner->lightmap_sh;
-	if (r_processed.add(surface)) {
-		_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
-	}
+	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
 }
 
 void RenderForwardClustered::_update_dirty_geometry_instances() {
@@ -4936,11 +4893,10 @@ void RenderForwardClustered::_update_dirty_geometry_instances() {
 void RenderForwardClustered::_update_dirty_geometry_pipelines() {
 	if (global_pipeline_data_required.key != global_pipeline_data_compiled.key) {
 		// Go through the entire list of surfaces and compile pipelines for everything again.
-		ProcessedSurfacePipelines processed;
 		SelfList<GeometryInstanceSurfaceDataCache> *list = geometry_surface_compilation_all_list.first();
 		while (list != nullptr) {
 			GeometryInstanceSurfaceDataCache *surface_cache = list->self();
-			_mesh_generate_all_pipelines_for_surface_cache(surface_cache, global_pipeline_data_required, processed);
+			_mesh_generate_all_pipelines_for_surface_cache(surface_cache, global_pipeline_data_required);
 
 			if (surface_cache->compilation_dirty_element.in_list()) {
 				// Remove any elements from the dirty list as they don't need to be processed again.
@@ -4957,10 +4913,9 @@ void RenderForwardClustered::_update_dirty_geometry_pipelines() {
 			return;
 		}
 
-		ProcessedSurfacePipelines processed;
 		while (geometry_surface_compilation_dirty_list.first() != nullptr) {
 			GeometryInstanceSurfaceDataCache *surface_cache = geometry_surface_compilation_dirty_list.first()->self();
-			_mesh_generate_all_pipelines_for_surface_cache(surface_cache, global_pipeline_data_compiled, processed);
+			_mesh_generate_all_pipelines_for_surface_cache(surface_cache, global_pipeline_data_compiled);
 			surface_cache->compilation_dirty_element.remove_from_list();
 		}
 	}

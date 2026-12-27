@@ -34,8 +34,6 @@
 #include "core/object/class_db.h"
 #include "scene/theme/theme_db.h"
 
-SafeNumeric<uint64_t> Theme::modification_count;
-
 // Dynamic properties.
 bool Theme::_set(const StringName &p_name, const Variant &p_value) {
 	String sname = p_name;
@@ -390,7 +388,6 @@ void Theme::rename_icon_type(const StringName &p_old_theme_type, const StringNam
 
 	icon_map[p_theme_type] = icon_map[p_old_theme_type];
 	icon_map.erase(p_old_theme_type);
-	modification_count.increment();
 }
 
 void Theme::get_icon_type_list(List<StringName> *p_list) const {
@@ -512,7 +509,6 @@ void Theme::rename_stylebox_type(const StringName &p_old_theme_type, const Strin
 
 	style_map[p_theme_type] = style_map[p_old_theme_type];
 	style_map.erase(p_old_theme_type);
-	modification_count.increment();
 }
 
 void Theme::get_stylebox_type_list(List<StringName> *p_list) const {
@@ -640,7 +636,6 @@ void Theme::rename_font_type(const StringName &p_old_theme_type, const StringNam
 
 	font_map[p_theme_type] = font_map[p_old_theme_type];
 	font_map.erase(p_old_theme_type);
-	modification_count.increment();
 }
 
 void Theme::get_font_type_list(List<StringName> *p_list) const {
@@ -733,7 +728,6 @@ void Theme::remove_font_size_type(const StringName &p_theme_type) {
 	}
 
 	font_size_map.erase(p_theme_type);
-	modification_count.increment();
 }
 
 void Theme::rename_font_size_type(const StringName &p_old_theme_type, const StringName &p_theme_type) {
@@ -745,7 +739,6 @@ void Theme::rename_font_size_type(const StringName &p_old_theme_type, const Stri
 
 	font_size_map[p_theme_type] = font_size_map[p_old_theme_type];
 	font_size_map.erase(p_old_theme_type);
-	modification_count.increment();
 }
 
 void Theme::get_font_size_type_list(List<StringName> *p_list) const {
@@ -832,7 +825,6 @@ void Theme::remove_color_type(const StringName &p_theme_type) {
 	}
 
 	color_map.erase(p_theme_type);
-	modification_count.increment();
 }
 
 void Theme::rename_color_type(const StringName &p_old_theme_type, const StringName &p_theme_type) {
@@ -844,7 +836,6 @@ void Theme::rename_color_type(const StringName &p_old_theme_type, const StringNa
 
 	color_map[p_theme_type] = color_map[p_old_theme_type];
 	color_map.erase(p_old_theme_type);
-	modification_count.increment();
 }
 
 void Theme::get_color_type_list(List<StringName> *p_list) const {
@@ -931,7 +922,6 @@ void Theme::remove_constant_type(const StringName &p_theme_type) {
 	}
 
 	constant_map.erase(p_theme_type);
-	modification_count.increment();
 }
 
 void Theme::rename_constant_type(const StringName &p_old_theme_type, const StringName &p_theme_type) {
@@ -943,7 +933,6 @@ void Theme::rename_constant_type(const StringName &p_old_theme_type, const Strin
 
 	constant_map[p_theme_type] = constant_map[p_old_theme_type];
 	constant_map.erase(p_old_theme_type);
-	modification_count.increment();
 }
 
 void Theme::get_constant_type_list(List<StringName> *p_list) const {
@@ -1688,9 +1677,6 @@ Vector<String> Theme::_get_type_list() const {
 
 // Theme bulk manipulations.
 void Theme::_emit_theme_changed(bool p_notify_list_changed) {
-	// This has to be done even if the notification is skipped.
-	modification_count.increment();
-
 	if (no_change_propagation) {
 		return;
 	}
