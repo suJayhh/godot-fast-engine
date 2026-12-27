@@ -40,10 +40,13 @@
 #include "core/variant/variant_internal.h"
 #include "scene/2d/audio_stream_player_2d.h"
 #include "scene/animation/animation_player.h"
+#include "scene/animation/animation_tree.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/resources/animation.h"
 #include "servers/audio/audio_server.h"
 #include "servers/audio/audio_stream.h"
+
+#include <typeinfo>
 
 #ifndef _3D_DISABLED
 #include "scene/3d/audio_stream_player_3d.h"
@@ -1139,8 +1142,8 @@ Variant AnimationMixer::post_process_key_value(const Ref<Animation> &p_anim, int
 
 void AnimationMixer::_update_uses_default_post_process() {
 	// Only the classes that are known to not override the method natively.
-	const StringName &native_class = get_class_name();
-	uses_default_post_process = (native_class == SNAME("AnimationTree") || native_class == SNAME("AnimationPlayer") || native_class == SNAME("AnimationMixer")) && !GDVIRTUAL_IS_OVERRIDDEN(_post_process_key_value);
+	const std::type_info &type = typeid(*this);
+	uses_default_post_process = (type == typeid(AnimationTree) || type == typeid(AnimationPlayer) || type == typeid(AnimationMixer)) && !GDVIRTUAL_IS_OVERRIDDEN(_post_process_key_value);
 }
 
 #ifndef _3D_DISABLED
@@ -1767,7 +1770,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 					if (err != OK) {
 						continue;
 					}
-					value = post_process_key_value(a, i, value, t->object_id, t->shape_index);
+					if (unlikely(!uses_default_post_process)) {
+						value = post_process_key_value(a, i, value, t->object_id, t->shape_index);
+					}
 					t->value += (value - t->init_value) * blend;
 #endif // _3D_DISABLED
 				} break;
@@ -1786,8 +1791,10 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						Variant value;
 						if (t->is_variant_interpolatable) {
 							value = is_value ? a->value_track_interpolate(i, time, is_discrete && force_continuous ? backward : false) : Variant(a->bezier_track_interpolate(i, time));
-							value = post_process_key_value(a, i, value, t->object_id);
-							if (value == Variant()) {
+							if (unlikely(!uses_default_post_process)) {
+								value = post_process_key_value(a, i, value, t->object_id);
+							}
+							if (value.get_type() == Variant::NIL || (value.get_type() == Variant::OBJECT && value == Variant())) {
 								continue;
 							}
 						} else {
@@ -2248,8 +2255,12 @@ void AnimationMixer::make_animation_instance(const StringName &p_name, const Pla
 	const Ref<Animation> &animation = get_animation_or_null(p_name);
 	ERR_FAIL_COND(animation.is_null());
 
+	make_animation_instance(animation, p_playback_info);
+}
+
+void AnimationMixer::make_animation_instance(const Ref<Animation> &p_animation, const PlaybackInfo &p_playback_info) {
 	AnimationInstance ai;
-	ai.animation = animation;
+	ai.animation = p_animation;
 	ai.playback_info = p_playback_info;
 
 	animation_instances.push_back(std::move(ai));

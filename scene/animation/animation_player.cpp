@@ -253,7 +253,7 @@ void AnimationPlayer::_process_playback_data(PlaybackData &cd, double p_delta, f
 	pi.is_external_seeking = !p_internal_seeked && !p_started;
 	pi.looped_flag = looped_flag;
 	pi.weight = p_blend;
-	make_animation_instance(cd.animation_name, pi);
+	make_animation_instance(p_from->animation, pi);
 }
 
 float AnimationPlayer::get_current_blend_amount() {
@@ -322,7 +322,7 @@ bool AnimationPlayer::_blend_pre_process(double p_delta, int p_track_count, cons
 		playback.started = false;
 	}
 
-	String prev_animation_name = playback.current.animation_name;
+	const StringName prev_animation_name = playback.current.animation_name;
 	_blend_playback_data(p_delta, started);
 
 	if (prev_animation_name != playback.current.animation_name) {
@@ -820,7 +820,7 @@ void AnimationPlayer::_stop_internal(bool p_reset, bool p_keep_state) {
 			seek_internal(start, true, true, true);
 		}
 		c.current.is_enabled = false;
-		c.current.animation_name = String();
+		c.current.animation_name = StringName();
 		c.current.speed_scale = 1;
 		emit_signal(SNAME("current_animation_changed"), "");
 	}

@@ -1695,8 +1695,8 @@ String AnimationNodeBlendTree::get_caption() const {
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeBlendTree::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	const Ref<AnimationNodeOutput> output = nodes[SceneStringName(output)].node;
-	ERR_FAIL_COND_V(output.is_null(), NodeTimeInfo());
+	const Node *output = nodes.getptr(SceneStringName(output));
+	ERR_FAIL_COND_V(output == nullptr || Object::cast_to<AnimationNodeOutput>(output->node.ptr()) == nullptr, NodeTimeInfo());
 
 	AnimationMixer::PlaybackInfo pi = p_playback_info;
 	pi.weight = 1.0;
