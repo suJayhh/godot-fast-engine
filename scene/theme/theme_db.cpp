@@ -541,7 +541,6 @@ void ThemeContext::set_themes(Vector<Ref<Theme>> &p_themes) {
 	}
 
 	themes.clear();
-	Theme::increase_modification_count();
 
 	for (const Ref<Theme> &theme : p_themes) {
 		if (theme.is_null()) {
@@ -552,6 +551,7 @@ void ThemeContext::set_themes(Vector<Ref<Theme>> &p_themes) {
 		theme->connect_changed(callable_mp(this, &ThemeContext::_emit_changed));
 	}
 
+	Theme::increase_modification_count();
 	_emit_changed();
 }
 

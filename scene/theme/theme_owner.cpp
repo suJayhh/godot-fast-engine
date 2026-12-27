@@ -174,20 +174,27 @@ void ThemeOwner::propagate_theme_changed(Node *p_to_node, Node *p_owner_node, bo
 	}
 }
 
-void ThemeOwner::update_cached_items(const StringName &p_type_variation, bool p_has_overrides) {
+bool ThemeOwner::begin_cached_items_update(const StringName &p_type_variation, bool p_has_overrides) {
 	const bool only_global = !owner_node && !p_has_overrides;
 	const uint64_t modification_count = Theme::get_modification_count();
 	const ThemeContext *context = _get_active_owner_context();
-	if (only_global && cached_items_valid && cached_items_modification_count == modification_count && cached_items_context == context && cached_items_type_variation == p_type_variation) {
-		return;
-	}
 
-	cached_items_valid = only_global;
+	// If other items were cached since the last update, they have to be cleared.
+	cached_items_current = cached_items_reusable && !cached_items_added && only_global && cached_items_modification_count == modification_count && cached_items_context == context && cached_items_type_variation == p_type_variation;
+
+	cached_items_reusable = only_global;
 	cached_items_modification_count = modification_count;
 	cached_items_context = context;
 	cached_items_type_variation = p_type_variation;
+	return cached_items_current;
+}
 
-	ThemeDB::get_singleton()->update_class_instance_items(holder);
+void ThemeOwner::update_cached_items() {
+	if (!cached_items_current) {
+		ThemeDB::get_singleton()->update_class_instance_items(holder);
+	}
+	cached_items_current = false;
+	cached_items_added = false;
 }
 
 // Theme lookup.

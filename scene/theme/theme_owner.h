@@ -47,7 +47,9 @@ class ThemeOwner : public Object {
 	ThemeContext *owner_context = nullptr;
 
 	// What the items cached by the holder depend on, if it's only the global themes.
-	bool cached_items_valid = false;
+	bool cached_items_reusable = false;
+	bool cached_items_added = false;
+	bool cached_items_current = false;
 	uint64_t cached_items_modification_count = 0;
 	const ThemeContext *cached_items_context = nullptr;
 	StringName cached_items_type_variation;
@@ -73,8 +75,11 @@ public:
 	void clear_theme_on_unparented(Node *p_for_node);
 	void propagate_theme_changed(Node *p_to_node, Node *p_owner_node, bool p_notify, bool p_assign);
 
-	// Updates the theme items cached by the holder, unless they would be the same as last time.
-	void update_cached_items(const StringName &p_type_variation, bool p_has_overrides);
+	// Returns `true` if the theme items cached by the holder would be the same after clearing and updating them,
+	// in which case they have to be kept. Always followed by `update_cached_items()`.
+	bool begin_cached_items_update(const StringName &p_type_variation, bool p_has_overrides);
+	void update_cached_items();
+	_FORCE_INLINE_ void cached_item_added() { cached_items_added = true; }
 
 	// Theme lookup.
 
