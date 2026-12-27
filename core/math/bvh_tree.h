@@ -44,6 +44,10 @@
 #include "core/templates/local_vector.h"
 #include "core/templates/pooled_list.h"
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h> // _BitScanForward
+#endif
+
 #define BVHABB_CLASS BVH_ABB<BOUNDS, POINT>
 
 // not sure if this is better yet so making optional
