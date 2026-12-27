@@ -69,6 +69,8 @@ private:
 		SafeFlag completed;
 		SafeNumeric<uint32_t> finished;
 		uint32_t tasks_used = 0;
+		uint32_t tasks_started = 0; // Protected by the mutex.
+		bool caller_owns_userdata = false; // It must not be freed by the tasks.
 	};
 
 	struct Task {
@@ -168,6 +170,7 @@ private:
 	uint32_t max_low_priority_threads = 0;
 	uint32_t low_priority_threads_used = 0;
 	uint32_t notify_index = 0; // For rotating across threads, no help distributing load.
+	uint32_t tasks_to_notify = 0; // Queued tasks for which a thread hasn't been awakened yet. The threads that start a task do it.
 
 	uint64_t last_task = 1;
 	int pump_task_count = 0;
@@ -177,10 +180,13 @@ private:
 	static void _thread_function(void *p_user);
 
 	void _process_task(Task *task);
+	static bool _process_group_elements(Group *p_group, const Callable &p_callable, void (*p_func)(void *, uint32_t), void *p_func_userdata, BaseTemplateUserdata *p_template_userdata);
+	void _run_group_task(BaseTemplateUserdata *p_template_userdata, uint32_t p_elements, const String &p_description);
 
 	void _post_tasks(Task **p_tasks, uint32_t p_count, bool p_high_priority, MutexLock<BinaryMutex> &p_lock, bool p_pump_task);
 	void _notify_threads(const ThreadData *p_current_thread_data, uint32_t p_process_count, uint32_t p_promote_count);
 
+	Task *_pop_task(const ThreadData *p_current_thread_data);
 	bool _try_promote_low_priority_task();
 
 	static WorkerThreadPool *singleton;
@@ -260,6 +266,18 @@ public:
 		ud->method = p_method;
 		ud->userdata = p_userdata;
 		return _add_group_task(Callable(), nullptr, nullptr, ud, p_elements, p_tasks, p_high_priority, p_description);
+	}
+	// Processes a group of elements and waits for it to be completed, with the calling thread processing elements too.
+	// This has less overhead than adding a group task and waiting for it, because the calling thread doesn't have to wait for other threads to
+	// be awakened, and those are only used if there's enough work. Only use it with methods that can run in the calling thread.
+	template <typename C, typename M, typename U>
+	void run_template_group_task(C *p_instance, M p_method, U p_userdata, int p_elements, const String &p_description = String()) {
+		ERR_FAIL_COND(p_elements < 0);
+		GroupUserData<C, M, U> userdata;
+		userdata.instance = p_instance;
+		userdata.method = p_method;
+		userdata.userdata = p_userdata;
+		_run_group_task(&userdata, p_elements, p_description);
 	}
 	GroupID add_native_group_task(void (*p_func)(void *, uint32_t), void *p_userdata, int p_elements, int p_tasks = -1, bool p_high_priority = false, const String &p_description = String());
 	GroupID add_group_task(const Callable &p_action, int p_elements, int p_tasks = -1, bool p_high_priority = false, const String &p_description = String());

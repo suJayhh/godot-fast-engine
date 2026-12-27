@@ -108,6 +108,84 @@ TEST_CASE("[WorkerThreadPool] Process elements using group tasks") {
 	}
 }
 
+struct GroupTaskRunner {
+	LocalVector<SafeNumeric<int>> elements;
+	int added = 0;
+
+	void process(uint32_t p_index, int p_amount) {
+		elements[p_index].add(p_amount);
+	}
+
+	bool run(int p_count) {
+		elements.clear();
+		elements.resize(p_count);
+		added = 0;
+		for (int amount = 1; amount < 4; amount++) {
+			WorkerThreadPool::get_singleton()->run_template_group_task(this, &GroupTaskRunner::process, amount, p_count);
+			added += amount;
+			// All the elements must have been processed at this point, so there's no need to wait.
+			for (const SafeNumeric<int> &element : elements) {
+				if (element.get() != added) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+};
+
+static SafeNumeric<int> failed_runs;
+
+static void static_run_group_test(void *p_arg) {
+	GroupTaskRunner runner;
+	if (!runner.run((uintptr_t)p_arg)) {
+		failed_runs.increment();
+	}
+}
+
+TEST_CASE("[WorkerThreadPool] Process elements in the calling thread too") {
+	SUBCASE("From a thread outside of the pool") {
+		bool all_run_once = true;
+		for (int count = 0; count < 600; count++) {
+			GroupTaskRunner runner;
+			all_run_once &= runner.run(count);
+		}
+		CHECK(all_run_once);
+	}
+
+	SUBCASE("From many threads, mixed with other tasks") {
+		failed_runs.set(0);
+		for (int iterations = 0; iterations < 500; iterations++) {
+			const int count = Math::pow(2.0f, Math::random(0.0f, 5.0f));
+
+			counter.clear();
+			counter.resize(count);
+			LocalVector<WorkerThreadPool::TaskID> tasks;
+			for (int i = 0; i < count; i++) {
+				tasks.push_back(WorkerThreadPool::get_singleton()->add_native_task(static_run_group_test, (void *)(uintptr_t)(Math::rand() % 100), Math::rand() % 2));
+			}
+			WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(static_group_test, (void *)0, count, -1, Math::rand() % 2);
+
+			GroupTaskRunner runner;
+			if (!runner.run(Math::rand() % 300)) {
+				failed_runs.increment();
+			}
+
+			WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+			for (const WorkerThreadPool::TaskID &task : tasks) {
+				WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+			}
+
+			for (const SafeNumeric<int> &element : counter) {
+				if (element.get() != 1) {
+					failed_runs.increment();
+				}
+			}
+		}
+		CHECK(failed_runs.get() == 0);
+	}
+}
+
 static void static_test_daemon(void *p_arg) {
 	while (!exit.is_set()) {
 		counter[0].add(1);

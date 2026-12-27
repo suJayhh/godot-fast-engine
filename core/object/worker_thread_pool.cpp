@@ -54,6 +54,54 @@ WorkerThreadPool *WorkerThreadPool::singleton = nullptr;
 thread_local WorkerThreadPool::UnlockableLocks WorkerThreadPool::unlockable_locks[MAX_UNLOCKABLE_LOCKS];
 #endif
 
+// Processes elements until there are none left to start. Returns whether the last ones to be completed were processed here.
+bool WorkerThreadPool::_process_group_elements(Group *p_group, const Callable &p_callable, void (*p_func)(void *, uint32_t), void *p_func_userdata, BaseTemplateUserdata *p_template_userdata) {
+	bool completed = false;
+
+	const uint32_t max = p_group->max;
+	// With many elements, take several at a time so the threads don't contend for the counters.
+	// The amount gets lower at the end, so the work is still balanced.
+	constexpr uint32_t MIN_ELEMENTS_TO_BATCH = 256;
+	constexpr uint32_t MAX_BATCH_SIZE = 64;
+	const uint32_t batch_divisor = max >= MIN_ELEMENTS_TO_BATCH ? p_group->tasks_used * 16 : 0;
+
+	while (true) {
+		uint32_t batch_size = 1;
+		if (batch_divisor) {
+			const uint32_t next_index = p_group->index.get();
+			if (next_index < max) {
+				batch_size = CLAMP((max - next_index) / batch_divisor, 1u, MAX_BATCH_SIZE);
+			}
+		}
+
+		const uint32_t from_index = p_group->index.postadd(batch_size);
+
+		if (from_index >= max) {
+			break;
+		}
+
+		const uint32_t to_index = MIN(from_index + batch_size, max);
+		for (uint32_t work_index = from_index; work_index < to_index; work_index++) {
+			if (p_func) {
+				p_func(p_func_userdata, work_index);
+			} else if (p_template_userdata) {
+				p_template_userdata->callback_indexed(work_index);
+			} else {
+				p_callable.call(work_index);
+			}
+		}
+
+		// This is the only way to ensure posting is done when all tasks are really complete.
+		uint32_t completed_amount = p_group->completed_index.add(to_index - from_index);
+
+		if (completed_amount == max) {
+			completed = true;
+		}
+	}
+
+	return completed;
+}
+
 void WorkerThreadPool::_process_task(Task *p_task) {
 #ifdef THREADS_ENABLED
 	int pool_thread_index = thread_ids[Thread::get_caller_id()];
@@ -92,50 +140,9 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 
 	if (p_task->group) {
 		// Handling a group
-		bool do_post = false;
+		const bool do_post = _process_group_elements(p_task->group, p_task->callable, p_task->native_group_func, p_task->native_func_userdata, p_task->template_userdata);
 
-		const uint32_t max = p_task->group->max;
-		// With many elements, take several at a time so the threads don't contend for the counters.
-		// The amount gets lower at the end, so the work is still balanced.
-		constexpr uint32_t MIN_ELEMENTS_TO_BATCH = 256;
-		constexpr uint32_t MAX_BATCH_SIZE = 64;
-		const uint32_t batch_divisor = max >= MIN_ELEMENTS_TO_BATCH ? p_task->group->tasks_used * 16 : 0;
-
-		while (true) {
-			uint32_t batch_size = 1;
-			if (batch_divisor) {
-				const uint32_t next_index = p_task->group->index.get();
-				if (next_index < max) {
-					batch_size = CLAMP((max - next_index) / batch_divisor, 1u, MAX_BATCH_SIZE);
-				}
-			}
-
-			const uint32_t from_index = p_task->group->index.postadd(batch_size);
-
-			if (from_index >= max) {
-				break;
-			}
-
-			const uint32_t to_index = MIN(from_index + batch_size, max);
-			for (uint32_t work_index = from_index; work_index < to_index; work_index++) {
-				if (p_task->native_group_func) {
-					p_task->native_group_func(p_task->native_func_userdata, work_index);
-				} else if (p_task->template_userdata) {
-					p_task->template_userdata->callback_indexed(work_index);
-				} else {
-					p_task->callable.call(work_index);
-				}
-			}
-
-			// This is the only way to ensure posting is done when all tasks are really complete.
-			uint32_t completed_amount = p_task->group->completed_index.add(to_index - from_index);
-
-			if (completed_amount == max) {
-				do_post = true;
-			}
-		}
-
-		if (do_post && p_task->template_userdata) {
+		if (do_post && p_task->template_userdata && !p_task->group->caller_owns_userdata) {
 			memdelete(p_task->template_userdata); // This is no longer needed at this point, so get rid of it.
 		}
 
@@ -229,8 +236,7 @@ void WorkerThreadPool::_thread_function(void *p_user) {
 				}
 
 				// Got a task to process! Remove it from the queue, then break into the task handling section.
-				task_to_process = thread_data->pool->task_queue.first()->self();
-				thread_data->pool->task_queue.remove(thread_data->pool->task_queue.first());
+				task_to_process = thread_data->pool->_pop_task(thread_data);
 				break;
 			}
 		}
@@ -345,6 +351,29 @@ void WorkerThreadPool::_notify_threads(const ThreadData *p_current_thread_data, 
 			to_process--;
 		}
 	}
+}
+
+// Must be called with the mutex locked, and with tasks in the queue.
+WorkerThreadPool::Task *WorkerThreadPool::_pop_task(const ThreadData *p_current_thread_data) {
+	Task *task = task_queue.first()->self();
+	task_queue.remove(task_queue.first());
+
+	if (task->group) {
+		task->group->tasks_started++;
+	}
+
+	if (tasks_to_notify > 0) {
+		if (task_queue.first()) {
+			// Each thread awakens two more, so the time to have all of them running doesn't increase much with many threads.
+			const uint32_t notify_count = MIN(tasks_to_notify, 2u);
+			tasks_to_notify -= notify_count;
+			_notify_threads(p_current_thread_data, notify_count, 0);
+		} else {
+			tasks_to_notify = 0;
+		}
+	}
+
+	return task;
 }
 
 bool WorkerThreadPool::_try_promote_low_priority_task() {
@@ -561,7 +590,7 @@ void WorkerThreadPool::_wait_collaboratively(ThreadData *p_caller_pool_thread, T
 					task_to_process = nullptr;
 					_notify_threads(p_caller_pool_thread, 1, 0);
 				} else {
-					task_queue.remove(task_queue.first());
+					_pop_task(p_caller_pool_thread);
 				}
 			}
 
@@ -741,6 +770,81 @@ bool WorkerThreadPool::is_group_task_completed(GroupID p_group) const {
 		ERR_FAIL_V_MSG(false, "Invalid Group ID");
 	}
 	return (*groupp)->completed.is_set();
+}
+
+void WorkerThreadPool::_run_group_task(BaseTemplateUserdata *p_template_userdata, uint32_t p_elements, const String &p_description) {
+	const uint32_t task_count = p_elements > 0 ? MIN(p_elements - 1, threads.size()) : 0;
+	if (task_count == 0) {
+		for (uint32_t i = 0; i < p_elements; i++) {
+			p_template_userdata->callback_indexed(i);
+		}
+		return;
+	}
+
+#ifdef THREADS_ENABLED
+	Group *group = nullptr;
+	Task **tasks_posted = (Task **)alloca(sizeof(Task *) * task_count);
+	{
+		MutexLock<BinaryMutex> lock(task_mutex);
+
+		while (runlevel == RUNLEVEL_EXIT_LANGUAGES) {
+			control_cond_var.wait(lock);
+		}
+
+		group = group_allocator.alloc();
+		group->max = p_elements;
+		group->tasks_used = task_count;
+		group->caller_owns_userdata = true;
+
+		for (uint32_t i = 0; i < task_count; i++) {
+			Task *task = task_allocator.alloc();
+			task->description = p_description;
+			task->group = group;
+			task->template_userdata = p_template_userdata;
+			task_queue.add_last(&task->task_elem);
+			tasks_posted[i] = task;
+		}
+
+		// Awakening threads is expensive compared to small amounts of work, so only one of them is by this thread.
+		// Then the others are awakened by the ones that start a task, unless everything has already been processed.
+		const HashMap<Thread::ID, int>::ConstIterator pool_thread = thread_ids.find(Thread::get_caller_id());
+		tasks_to_notify += task_count - 1;
+		_notify_threads(pool_thread ? &threads[pool_thread->value] : nullptr, 1, 0);
+	}
+
+	const bool completed = _process_group_elements(group, Callable(), nullptr, nullptr, p_template_userdata);
+
+	uint32_t finished_users = 1; // This thread.
+	{
+		// Every element is being processed at least, so the tasks that haven't been started aren't needed anymore.
+		// Tasks are always started in the order in which they were added.
+		MutexLock lock(task_mutex);
+		for (uint32_t i = group->tasks_started; i < task_count; i++) {
+			task_queue.remove(&tasks_posted[i]->task_elem);
+			task_allocator.free(tasks_posted[i]);
+			finished_users++;
+			if (tasks_to_notify > 0) {
+				tasks_to_notify--;
+			}
+		}
+	}
+
+	if (!completed) {
+		if (this == singleton) {
+			_unlock_unlockable_mutexes();
+		}
+		group->done_semaphore.wait();
+		if (this == singleton) {
+			_lock_unlockable_mutexes();
+		}
+	}
+
+	const uint32_t max_users = group->tasks_used + 1; // Read before to avoid another thread freeing the group after the increment.
+	if (group->finished.add(finished_users) == max_users) {
+		MutexLock lock(task_mutex);
+		group_allocator.free(group);
+	}
+#endif
 }
 
 void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
