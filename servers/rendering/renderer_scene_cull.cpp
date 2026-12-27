@@ -1166,6 +1166,7 @@ void RendererSceneCull::instance_set_ignore_culling(RID p_instance, bool p_enabl
 		} else {
 			idata.flags &= ~InstanceData::FLAG_IGNORE_ALL_CULLING;
 		}
+		instance->scenario->mark_instance_group_dirty(instance->array_index);
 	}
 }
 
@@ -1603,6 +1604,24 @@ void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instan
 	instance->instance_uniforms.get_property_list(*p_parameters);
 }
 
+// Returns half of the next power of two.
+static _FORCE_INLINE_ float _get_quantize_size(float p_longest_axis) {
+	uint32_t bits;
+	memcpy(&bits, &p_longest_axis, sizeof(bits));
+	const uint32_t exponent = bits >> 23;
+	const uint32_t mantissa = bits & 0x7fffff;
+	// It's the value without the mantissa, except when it's so close to a power of two that the precision of the logarithm matters.
+	constexpr uint32_t MANTISSA_MARGIN = 1 << 13;
+	if (likely(exponent > 0 && exponent < 255 && mantissa > MANTISSA_MARGIN && mantissa < 0x7fffff - MANTISSA_MARGIN)) {
+		float quantize_size;
+		bits &= 0x7f800000;
+		memcpy(&quantize_size, &bits, sizeof(quantize_size));
+		return quantize_size;
+	}
+
+	return Math::pow(2.0, Math::ceil(Math::log(p_longest_axis) / Math::log(2.0))) * 0.5; //one fifth
+}
+
 void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	p_instance->version++;
 
@@ -1753,8 +1772,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 		if (motion_longest_axis < longest_axis * 2) {
 			//moved but not a lot, use motion aabb quantizing
-			float quantize_size = Math::pow(2.0, Math::ceil(Math::log(motion_longest_axis) / Math::log(2.0))) * 0.5; //one fifth
-			bvh_aabb.quantize(quantize_size);
+			bvh_aabb.quantize(_get_quantize_size(motion_longest_axis));
 		}
 	}
 
@@ -1846,6 +1864,8 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 		p_instance->scenario->instance_data.push_back(idata);
 		p_instance->scenario->instance_aabbs.push_back(InstanceBounds(p_instance->transformed_aabb));
+		p_instance->scenario->update_instance_group_count();
+		p_instance->scenario->mark_instance_group_dirty(p_instance->array_index);
 		_update_instance_visibility_dependencies(p_instance);
 	} else {
 		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
@@ -1854,6 +1874,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].update(p_instance->indexer_id, bvh_aabb);
 		}
 		p_instance->scenario->instance_aabbs[p_instance->array_index] = InstanceBounds(p_instance->transformed_aabb);
+		p_instance->scenario->mark_instance_group_dirty(p_instance->array_index);
 	}
 
 	if (p_instance->visibility_index != -1) {
@@ -1956,8 +1977,11 @@ void RendererSceneCull::_unpair_instance(Instance *p_instance) {
 	}
 
 	// pop last
+	p_instance->scenario->mark_instance_group_dirty(p_instance->array_index);
+	p_instance->scenario->mark_instance_group_dirty(swap_with_index);
 	p_instance->scenario->instance_data.pop_back();
 	p_instance->scenario->instance_aabbs.pop_back();
+	p_instance->scenario->update_instance_group_count();
 
 	//uninitialize
 	p_instance->array_index = -1;
@@ -2889,8 +2913,77 @@ bool RendererSceneCull::_visibility_parent_check(const CullData &p_cull_data, co
 	return ((parent_flags & InstanceData::FLAG_VISIBILITY_DEPENDENCY_NEEDS_CHECK) == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE) || (parent_flags & InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN);
 }
 
+void RendererSceneCull::Scenario::update_instance_group_bounds(uint32_t p_group) {
+	const uint64_t from = uint64_t(p_group) << INSTANCE_GROUP_SHIFT;
+	const uint64_t to = MIN(from + INSTANCE_GROUP_SIZE, instance_data.size());
+
+	InstanceBounds bounds = instance_aabbs[from];
+	bool can_cull = true;
+	for (uint64_t i = from; i < to; i++) {
+		const InstanceBounds &instance_bounds = instance_aabbs[i];
+		for (uint32_t j = 0; j < 3; j++) {
+			bounds.bounds[j] = MIN(bounds.bounds[j], instance_bounds.bounds[j]);
+			bounds.bounds[j + 3] = MAX(bounds.bounds[j + 3], instance_bounds.bounds[j + 3]);
+			// Invalid instances aren't culled either.
+			can_cull = can_cull && !Math::is_nan(instance_bounds.bounds[j]) && !Math::is_nan(instance_bounds.bounds[j + 3]);
+		}
+		can_cull = can_cull && !(instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING);
+	}
+
+	if (!can_cull) {
+		for (uint32_t j = 0; j < 3; j++) {
+			bounds.bounds[j] = -Math::INF;
+			bounds.bounds[j + 3] = Math::INF;
+		}
+	}
+
+	instance_groups[p_group].bounds = bounds;
+	instance_groups[p_group].dirty = false;
+}
+
+void RendererSceneCull::_instance_groups_cull(const CullData &p_cull_data) {
+	Scenario *scenario = p_cull_data.scenario;
+	const Cull &c = *p_cull_data.cull;
+
+	visible_instance_groups.clear();
+
+	const uint32_t group_count = scenario->instance_groups.size();
+	for (uint32_t i = 0; i < group_count; i++) {
+		if (scenario->instance_groups[i].dirty) {
+			scenario->update_instance_group_bounds(i);
+		}
+
+		// If the bounds of the group are outside then so are the ones of all its instances, even when taking the precision into account:
+		// The distances to the planes can't be lower for the instances, as each operation keeps the order of the values.
+		const InstanceBounds &bounds = scenario->instance_groups[i].bounds;
+
+		VisibleInstanceGroup group;
+		group.index = i;
+		if (bounds.in_frustum(c.frustum)) {
+			group.tests |= VisibleInstanceGroup::IN_CAMERA;
+		}
+		for (uint32_t j = 0; j < c.shadow_count; j++) {
+			for (uint32_t k = 0; k < c.shadows[j].cascade_count; k++) {
+				if (bounds.in_frustum(c.shadows[j].cascades[k].frustum)) {
+					group.tests |= uint64_t(1) << (VisibleInstanceGroup::SHADOWS_SHIFT + j * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES + k);
+				}
+			}
+		}
+		for (uint32_t j = 0; j < c.sdfgi.region_count; j++) {
+			if (bounds.in_aabb(c.sdfgi.region_aabb[j])) {
+				group.tests |= VisibleInstanceGroup::IN_SDFGI;
+				break;
+			}
+		}
+
+		if (group.tests != 0) {
+			visible_instance_groups.push_back(group);
+		}
+	}
+}
+
 void RendererSceneCull::_scene_cull_threaded(uint32_t p_thread, CullData *cull_data) {
-	uint32_t cull_total = cull_data->scenario->instance_data.size();
+	uint32_t cull_total = visible_instance_groups.size();
 	uint32_t total_threads = WorkerThreadPool::get_singleton()->get_thread_count();
 	uint32_t cull_from = p_thread * cull_total / total_threads;
 	uint32_t cull_to = (p_thread + 1 == total_threads) ? cull_total : ((p_thread + 1) * cull_total / total_threads);
@@ -2898,7 +2991,7 @@ void RendererSceneCull::_scene_cull_threaded(uint32_t p_thread, CullData *cull_d
 	_scene_cull(*cull_data, scene_cull_result_threads[p_thread], cull_from, cull_to);
 }
 
-void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to) {
+void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint32_t p_from_group, uint32_t p_to_group) {
 	uint64_t frame_number = RSG::rasterizer->get_frame_number();
 	float lightmap_probe_update_speed = RSG::light_storage->lightmap_get_probe_capture_update_speed() * RSG::rasterizer->get_frame_delta_time();
 
@@ -2920,12 +3013,22 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 	float z_near = cull_data.camera_matrix->get_z_near();
 	bool is_orthogonal = cull_data.camera_matrix->is_orthogonal();
 
-	for (uint64_t i = p_from; i < p_to; i++) {
-		bool mesh_visible = false;
+	const uint64_t instance_count = cull_data.scenario->instance_data.size();
 
-		InstanceData &idata = cull_data.scenario->instance_data[i];
-		uint32_t visibility_flags = idata.flags & (InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE | InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN | InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN);
-		int32_t visibility_check = -1;
+	for (uint32_t group_index = p_from_group; group_index < p_to_group; group_index++) {
+		const VisibleInstanceGroup group = visible_instance_groups[group_index];
+		const uint64_t group_from = uint64_t(group.index) << Scenario::INSTANCE_GROUP_SHIFT;
+		const uint64_t group_to = MIN(group_from + Scenario::INSTANCE_GROUP_SIZE, instance_count);
+		const bool group_in_camera = group.tests & VisibleInstanceGroup::IN_CAMERA;
+		const bool group_in_sdfgi = group.tests & VisibleInstanceGroup::IN_SDFGI;
+		const uint64_t group_shadows = group.tests >> VisibleInstanceGroup::SHADOWS_SHIFT;
+
+		for (uint64_t i = group_from; i < group_to; i++) {
+			bool mesh_visible = false;
+
+			InstanceData &idata = cull_data.scenario->instance_data[i];
+			uint32_t visibility_flags = idata.flags & (InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE | InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN | InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN);
+			int32_t visibility_check = -1;
 
 #define HIDDEN_BY_VISIBILITY_CHECKS (visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE || visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN)
 #define LAYER_CHECK (cull_data.visible_layers & idata.layer_mask)
@@ -2935,337 +3038,337 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 #define VIS_CHECK (visibility_check < 0 ? (visibility_check = (visibility_flags != InstanceData::FLAG_VISIBILITY_DEPENDENCY_NEEDS_CHECK || (VIS_RANGE_CHECK && VIS_PARENT_CHECK))) : visibility_check)
 #define OCCLUSION_CULLED (cull_data.occlusion_buffer != nullptr && (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_OCCLUSION_CULLING) == 0 && cull_data.occlusion_buffer->is_occluded(cull_data.scenario->instance_aabbs[i].bounds, cull_data.cam_transform.origin, inv_cam_transform, *cull_data.camera_matrix, z_near, is_orthogonal, cull_data.scenario->instance_data[i].occlusion_timeout))
 
-		if (!HIDDEN_BY_VISIBILITY_CHECKS) {
-			if ((LAYER_CHECK && IN_FRUSTUM(cull_data.cull->frustum) && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
-				uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
-				if (base_type == RSE::INSTANCE_LIGHT) {
-					cull_result.lights.push_back(idata.instance);
-					cull_result.light_instances.push_back(RID::from_uint64(idata.instance_data_rid));
-					if (cull_data.shadow_atlas.is_valid() && RSG::light_storage->light_has_shadow(idata.base_rid)) {
-						RSG::light_storage->light_instance_mark_visible(RID::from_uint64(idata.instance_data_rid)); //mark it visible for shadow allocation later
-					}
+			if (!HIDDEN_BY_VISIBILITY_CHECKS) {
+				if ((group_in_camera && LAYER_CHECK && IN_FRUSTUM(cull_data.cull->frustum) && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
+					uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
+					if (base_type == RSE::INSTANCE_LIGHT) {
+						cull_result.lights.push_back(idata.instance);
+						cull_result.light_instances.push_back(RID::from_uint64(idata.instance_data_rid));
+						if (cull_data.shadow_atlas.is_valid() && RSG::light_storage->light_has_shadow(idata.base_rid)) {
+							RSG::light_storage->light_instance_mark_visible(RID::from_uint64(idata.instance_data_rid)); //mark it visible for shadow allocation later
+						}
 
-				} else if (base_type == RSE::INSTANCE_REFLECTION_PROBE) {
-					if (cull_data.render_reflection_probe != idata.instance) {
-						//avoid entering The Matrix
+					} else if (base_type == RSE::INSTANCE_REFLECTION_PROBE) {
+						if (cull_data.render_reflection_probe != idata.instance) {
+							//avoid entering The Matrix
 
-						if ((idata.flags & InstanceData::FLAG_REFLECTION_PROBE_DIRTY) || RSG::light_storage->reflection_probe_instance_needs_redraw(RID::from_uint64(idata.instance_data_rid))) {
-							InstanceReflectionProbeData *reflection_probe = static_cast<InstanceReflectionProbeData *>(idata.instance->base_data);
-							cull_data.cull->lock.lock();
-							if (!reflection_probe->update_list.in_list()) {
-								reflection_probe->render_step = 0;
-								reflection_probe_render_list.add_last(&reflection_probe->update_list);
+							if ((idata.flags & InstanceData::FLAG_REFLECTION_PROBE_DIRTY) || RSG::light_storage->reflection_probe_instance_needs_redraw(RID::from_uint64(idata.instance_data_rid))) {
+								InstanceReflectionProbeData *reflection_probe = static_cast<InstanceReflectionProbeData *>(idata.instance->base_data);
+								cull_data.cull->lock.lock();
+								if (!reflection_probe->update_list.in_list()) {
+									reflection_probe->render_step = 0;
+									reflection_probe_render_list.add_last(&reflection_probe->update_list);
+								}
+								cull_data.cull->lock.unlock();
+
+								idata.flags &= ~InstanceData::FLAG_REFLECTION_PROBE_DIRTY;
 							}
-							cull_data.cull->lock.unlock();
 
-							idata.flags &= ~InstanceData::FLAG_REFLECTION_PROBE_DIRTY;
+							if (RSG::light_storage->reflection_probe_instance_has_reflection(RID::from_uint64(idata.instance_data_rid))) {
+								cull_result.reflections.push_back(RID::from_uint64(idata.instance_data_rid));
+							}
 						}
+					} else if (base_type == RSE::INSTANCE_DECAL) {
+						cull_result.decals.push_back(RID::from_uint64(idata.instance_data_rid));
 
-						if (RSG::light_storage->reflection_probe_instance_has_reflection(RID::from_uint64(idata.instance_data_rid))) {
-							cull_result.reflections.push_back(RID::from_uint64(idata.instance_data_rid));
+					} else if (base_type == RSE::INSTANCE_VOXEL_GI) {
+						InstanceVoxelGIData *voxel_gi = static_cast<InstanceVoxelGIData *>(idata.instance->base_data);
+						cull_data.cull->lock.lock();
+						if (!voxel_gi->update_element.in_list()) {
+							voxel_gi_update_list.add(&voxel_gi->update_element);
 						}
-					}
-				} else if (base_type == RSE::INSTANCE_DECAL) {
-					cull_result.decals.push_back(RID::from_uint64(idata.instance_data_rid));
+						cull_data.cull->lock.unlock();
+						cull_result.voxel_gi_instances.push_back(RID::from_uint64(idata.instance_data_rid));
 
-				} else if (base_type == RSE::INSTANCE_VOXEL_GI) {
-					InstanceVoxelGIData *voxel_gi = static_cast<InstanceVoxelGIData *>(idata.instance->base_data);
-					cull_data.cull->lock.lock();
-					if (!voxel_gi->update_element.in_list()) {
-						voxel_gi_update_list.add(&voxel_gi->update_element);
-					}
-					cull_data.cull->lock.unlock();
-					cull_result.voxel_gi_instances.push_back(RID::from_uint64(idata.instance_data_rid));
+					} else if (base_type == RSE::INSTANCE_LIGHTMAP) {
+						cull_result.lightmaps.push_back(RID::from_uint64(idata.instance_data_rid));
+					} else if (base_type == RSE::INSTANCE_FOG_VOLUME) {
+						cull_result.fog_volumes.push_back(RID::from_uint64(idata.instance_data_rid));
+					} else if (base_type == RSE::INSTANCE_VISIBLITY_NOTIFIER) {
+						InstanceVisibilityNotifierData *vnd = idata.visibility_notifier;
+						if (!vnd->list_element.in_list()) {
+							visible_notifier_list_lock.lock();
+							visible_notifier_list.add(&vnd->list_element);
+							visible_notifier_list_lock.unlock();
+							vnd->just_visible = true;
+						}
+						vnd->visible_in_frame = RSG::rasterizer->get_frame_number();
+					} else if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && !(idata.flags & InstanceData::FLAG_CAST_SHADOWS_ONLY)) {
+						bool keep = true;
 
-				} else if (base_type == RSE::INSTANCE_LIGHTMAP) {
-					cull_result.lightmaps.push_back(RID::from_uint64(idata.instance_data_rid));
-				} else if (base_type == RSE::INSTANCE_FOG_VOLUME) {
-					cull_result.fog_volumes.push_back(RID::from_uint64(idata.instance_data_rid));
-				} else if (base_type == RSE::INSTANCE_VISIBLITY_NOTIFIER) {
-					InstanceVisibilityNotifierData *vnd = idata.visibility_notifier;
-					if (!vnd->list_element.in_list()) {
-						visible_notifier_list_lock.lock();
-						visible_notifier_list.add(&vnd->list_element);
-						visible_notifier_list_lock.unlock();
-						vnd->just_visible = true;
-					}
-					vnd->visible_in_frame = RSG::rasterizer->get_frame_number();
-				} else if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && !(idata.flags & InstanceData::FLAG_CAST_SHADOWS_ONLY)) {
-					bool keep = true;
-
-					if (idata.flags & InstanceData::FLAG_REDRAW_IF_VISIBLE) {
-						RenderingServerDefault::redraw_request();
-					}
-
-					if (base_type == RSE::INSTANCE_MESH) {
-						mesh_visible = true;
-					} else if (base_type == RSE::INSTANCE_PARTICLES) {
-						//particles visible? process them
-						if (RSG::particles_storage->particles_is_inactive(idata.base_rid)) {
-							//but if nothing is going on, don't do it.
-							keep = false;
-						} else {
-							cull_data.cull->lock.lock();
-							RSG::particles_storage->particles_request_process(idata.base_rid);
-							cull_data.cull->lock.unlock();
-
-							RS::get_singleton()->call_on_render_thread(callable_mp_static(&RendererSceneCull::_scene_particles_set_view_axis).bind(idata.base_rid, -cull_data.cam_transform.basis.get_column(2).normalized(), cull_data.cam_transform.basis.get_column(1).normalized()));
-							//particles visible? request redraw
+						if (idata.flags & InstanceData::FLAG_REDRAW_IF_VISIBLE) {
 							RenderingServerDefault::redraw_request();
 						}
-					}
 
-					if (idata.parent_array_index != -1) {
-						float fade = 1.0f;
-						const uint32_t &parent_flags = cull_data.scenario->instance_data[idata.parent_array_index].flags;
-						if (parent_flags & InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN) {
-							const int32_t &parent_idx = cull_data.scenario->instance_data[idata.parent_array_index].visibility_index;
-							fade = cull_data.scenario->instance_visibility[parent_idx].children_fade_alpha;
+						if (base_type == RSE::INSTANCE_MESH) {
+							mesh_visible = true;
+						} else if (base_type == RSE::INSTANCE_PARTICLES) {
+							//particles visible? process them
+							if (RSG::particles_storage->particles_is_inactive(idata.base_rid)) {
+								//but if nothing is going on, don't do it.
+								keep = false;
+							} else {
+								cull_data.cull->lock.lock();
+								RSG::particles_storage->particles_request_process(idata.base_rid);
+								cull_data.cull->lock.unlock();
+
+								RS::get_singleton()->call_on_render_thread(callable_mp_static(&RendererSceneCull::_scene_particles_set_view_axis).bind(idata.base_rid, -cull_data.cam_transform.basis.get_column(2).normalized(), cull_data.cam_transform.basis.get_column(1).normalized()));
+								//particles visible? request redraw
+								RenderingServerDefault::redraw_request();
+							}
 						}
-						idata.instance_geometry->set_parent_fade_alpha(fade);
-					}
 
-					if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_LIGHT) && (idata.flags & InstanceData::FLAG_GEOM_LIGHTING_DIRTY)) {
-						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
-						ERR_FAIL_NULL(geom->geometry_instance);
-						// Clear any existing light instances for this mesh and find the max count per-mesh, and total (per-scene).
-						geom->geometry_instance->clear_light_instances();
-						if ((max_lights_per_mesh > 0) && (max_lights_total > 0)) {
-							// For the top N lights, track the score and the index into the internal light storage array.
-							uint32_t total_omni_count = 0, total_spot_count = 0, total_area_count = 0;
-							bool omni_needs_heap = true, spot_needs_heap = true, area_needs_heap = true;
-							uint32_t omni_count = 0, spot_count = 0, area_count = 0;
-							omni_score_idx.clear();
-							spot_score_idx.clear();
-							area_score_idx.clear();
-							SortArray<Pair<float, uint32_t>> heapify; // SortArray has heap functions, but no local storage.
-							// Iterate over the lights (possibly > max_renderable_lights), keeping the closest to the mesh center.
-							Vector3 mesh_center = idata.instance->transformed_aabb.get_center();
-							for (const Instance *E : geom->lights) {
-								RSE::LightType light_type = RSG::light_storage->light_get_type(E->base);
-								if (((RSE::LIGHT_OMNI == light_type) && (total_omni_count++ < max_lights_total)) ||
-										((RSE::LIGHT_SPOT == light_type) && (total_spot_count++ < max_lights_total)) ||
-										((RSE::LIGHT_AREA == light_type) && (total_area_count++ < max_lights_total))) {
-									// Perform culling.
-									if (!(RSG::light_storage->light_get_cull_mask(E->base) & idata.layer_mask)) {
-										continue;
-									}
-									if ((RSG::light_storage->light_get_bake_mode(E->base) == RSE::LIGHT_BAKE_STATIC) && idata.instance->lightmap) {
-										continue;
-									}
+						if (idata.parent_array_index != -1) {
+							float fade = 1.0f;
+							const uint32_t &parent_flags = cull_data.scenario->instance_data[idata.parent_array_index].flags;
+							if (parent_flags & InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN) {
+								const int32_t &parent_idx = cull_data.scenario->instance_data[idata.parent_array_index].visibility_index;
+								fade = cull_data.scenario->instance_visibility[parent_idx].children_fade_alpha;
+							}
+							idata.instance_geometry->set_parent_fade_alpha(fade);
+						}
 
-									InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
-									// Large scores are worse, so linear with distance, inverse with energy and range.
-									Vector3 light_center = E->transformed_aabb.get_center();
-									float light_range_energy =
-											RSG::light_storage->light_get_param(E->base, RSE::LightParam::LIGHT_PARAM_RANGE) *
-											RSG::light_storage->light_get_param(E->base, RSE::LightParam::LIGHT_PARAM_ENERGY);
-									float light_inst_score = mesh_center.distance_to(light_center) / MAX(0.01f, light_range_energy);
-									// Of the N lights (on a per-light-type basis, Omni or Spot) keep only the M "best" lights.
-									// If N <= M, we can simply store the lights, but once we exceed M, we need check each new
-									// light and see if it's score is better than the worst light stored to date.  If the new
-									// light is better, we can replace the current worst light with the new one.  In order to
-									// efficiently track our currently worst light we use a "max heap".  This loosely orders
-									// the elements in an array as a binary-tree structure, and has the properties that finding
-									// the worst score element is O(1) (it will always be stored in element [0]), and removing
-									// the old max and inserting a new value is O(log M).
+						if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_LIGHT) && (idata.flags & InstanceData::FLAG_GEOM_LIGHTING_DIRTY)) {
+							InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
+							ERR_FAIL_NULL(geom->geometry_instance);
+							// Clear any existing light instances for this mesh and find the max count per-mesh, and total (per-scene).
+							geom->geometry_instance->clear_light_instances();
+							if ((max_lights_per_mesh > 0) && (max_lights_total > 0)) {
+								// For the top N lights, track the score and the index into the internal light storage array.
+								uint32_t total_omni_count = 0, total_spot_count = 0, total_area_count = 0;
+								bool omni_needs_heap = true, spot_needs_heap = true, area_needs_heap = true;
+								uint32_t omni_count = 0, spot_count = 0, area_count = 0;
+								omni_score_idx.clear();
+								spot_score_idx.clear();
+								area_score_idx.clear();
+								SortArray<Pair<float, uint32_t>> heapify; // SortArray has heap functions, but no local storage.
+								// Iterate over the lights (possibly > max_renderable_lights), keeping the closest to the mesh center.
+								Vector3 mesh_center = idata.instance->transformed_aabb.get_center();
+								for (const Instance *E : geom->lights) {
+									RSE::LightType light_type = RSG::light_storage->light_get_type(E->base);
+									if (((RSE::LIGHT_OMNI == light_type) && (total_omni_count++ < max_lights_total)) ||
+											((RSE::LIGHT_SPOT == light_type) && (total_spot_count++ < max_lights_total)) ||
+											((RSE::LIGHT_AREA == light_type) && (total_area_count++ < max_lights_total))) {
+										// Perform culling.
+										if (!(RSG::light_storage->light_get_cull_mask(E->base) & idata.layer_mask)) {
+											continue;
+										}
+										if ((RSG::light_storage->light_get_bake_mode(E->base) == RSE::LIGHT_BAKE_STATIC) && idata.instance->lightmap) {
+											continue;
+										}
+
+										InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
+										// Large scores are worse, so linear with distance, inverse with energy and range.
+										Vector3 light_center = E->transformed_aabb.get_center();
+										float light_range_energy =
+												RSG::light_storage->light_get_param(E->base, RSE::LightParam::LIGHT_PARAM_RANGE) *
+												RSG::light_storage->light_get_param(E->base, RSE::LightParam::LIGHT_PARAM_ENERGY);
+										float light_inst_score = mesh_center.distance_to(light_center) / MAX(0.01f, light_range_energy);
+										// Of the N lights (on a per-light-type basis, Omni or Spot) keep only the M "best" lights.
+										// If N <= M, we can simply store the lights, but once we exceed M, we need check each new
+										// light and see if it's score is better than the worst light stored to date.  If the new
+										// light is better, we can replace the current worst light with the new one.  In order to
+										// efficiently track our currently worst light we use a "max heap".  This loosely orders
+										// the elements in an array as a binary-tree structure, and has the properties that finding
+										// the worst score element is O(1) (it will always be stored in element [0]), and removing
+										// the old max and inserting a new value is O(log M).
 #define VERIFY_RELEVANT_LIGHT_HEAP 0
 #if VERIFY_RELEVANT_LIGHT_HEAP
-									WARN_PRINT_ONCE("VERIFY_RELEVANT_LIGHT_HEAP is True");
+										WARN_PRINT_ONCE("VERIFY_RELEVANT_LIGHT_HEAP is True");
 #endif
-									switch (light_type) {
-										case RSE::LIGHT_OMNI: {
-											if (omni_count < max_lights_per_mesh) {
-												// We have room to just add it, and track the score and where it goes.
-												omni_score_idx.push_back(Pair(light_inst_score, omni_count));
-												geom->geometry_instance->pair_light_instance(light->instance, light_type, omni_count++);
-											} else {
-												if (omni_needs_heap) {
-													// We need to make this a heap one time.
-													heapify.make_heap(0, omni_count, &omni_score_idx[0]);
-													omni_needs_heap = false;
-												}
-												if (light_inst_score < omni_score_idx[0].first) {
-#if VERIFY_RELEVANT_LIGHT_HEAP
-													// The [0] element should have the max score.
-													for (uint32_t vi = 1; vi < max_lights_per_mesh; ++vi) {
-														if (omni_score_idx[vi].first > omni_score_idx[0].first) {
-															ERR_PRINT_ONCE("Relevant Omni Light Heap Error");
-														}
+										switch (light_type) {
+											case RSE::LIGHT_OMNI: {
+												if (omni_count < max_lights_per_mesh) {
+													// We have room to just add it, and track the score and where it goes.
+													omni_score_idx.push_back(Pair(light_inst_score, omni_count));
+													geom->geometry_instance->pair_light_instance(light->instance, light_type, omni_count++);
+												} else {
+													if (omni_needs_heap) {
+														// We need to make this a heap one time.
+														heapify.make_heap(0, omni_count, &omni_score_idx[0]);
+														omni_needs_heap = false;
 													}
-#endif
-													uint32_t replace_index = omni_score_idx[0].second;
-													geom->geometry_instance->pair_light_instance(light->instance, light_type, replace_index);
-													heapify.adjust_heap(0, 0, omni_count, Pair(light_inst_score, replace_index), &omni_score_idx[0]);
-												}
-											}
-										} break;
-										case RSE::LIGHT_SPOT: {
-											if (spot_count < max_lights_per_mesh) {
-												// We have room to just add it, and track the score and where it goes.
-												spot_score_idx.push_back(Pair(light_inst_score, spot_count));
-												geom->geometry_instance->pair_light_instance(light->instance, light_type, spot_count++);
-											} else {
-												if (spot_needs_heap) {
-													// We need to make this a heap one time.
-													heapify.make_heap(0, spot_count, &spot_score_idx[0]);
-													spot_needs_heap = false;
-												}
-												if (light_inst_score < spot_score_idx[0].first) {
+													if (light_inst_score < omni_score_idx[0].first) {
 #if VERIFY_RELEVANT_LIGHT_HEAP
-													// The [0] element should have the max score.
-													for (uint32_t vi = 1; vi < max_lights_per_mesh; ++vi) {
-														if (spot_score_idx[vi].first > spot_score_idx[0].first) {
-															ERR_PRINT_ONCE("Relevant Spot Light Heap Error");
+														// The [0] element should have the max score.
+														for (uint32_t vi = 1; vi < max_lights_per_mesh; ++vi) {
+															if (omni_score_idx[vi].first > omni_score_idx[0].first) {
+																ERR_PRINT_ONCE("Relevant Omni Light Heap Error");
+															}
 														}
-													}
 #endif
-													uint32_t replace_index = spot_score_idx[0].second;
-													geom->geometry_instance->pair_light_instance(light->instance, light_type, replace_index);
-													heapify.adjust_heap(0, 0, spot_count, Pair(light_inst_score, replace_index), &spot_score_idx[0]);
+														uint32_t replace_index = omni_score_idx[0].second;
+														geom->geometry_instance->pair_light_instance(light->instance, light_type, replace_index);
+														heapify.adjust_heap(0, 0, omni_count, Pair(light_inst_score, replace_index), &omni_score_idx[0]);
+													}
 												}
-											}
-										} break;
-										case RSE::LIGHT_AREA: {
-											if (area_count < max_lights_per_mesh) {
-												// We have room to just add it, and track the score and where it goes.
-												area_score_idx.push_back(Pair(light_inst_score, area_count));
-												geom->geometry_instance->pair_light_instance(light->instance, light_type, area_count++);
-											} else {
-												if (area_needs_heap) {
-													// We need to make this a heap one time.
-													heapify.make_heap(0, area_count, &area_score_idx[0]);
-													area_needs_heap = false;
-												}
-												if (light_inst_score < area_score_idx[0].first) {
+											} break;
+											case RSE::LIGHT_SPOT: {
+												if (spot_count < max_lights_per_mesh) {
+													// We have room to just add it, and track the score and where it goes.
+													spot_score_idx.push_back(Pair(light_inst_score, spot_count));
+													geom->geometry_instance->pair_light_instance(light->instance, light_type, spot_count++);
+												} else {
+													if (spot_needs_heap) {
+														// We need to make this a heap one time.
+														heapify.make_heap(0, spot_count, &spot_score_idx[0]);
+														spot_needs_heap = false;
+													}
+													if (light_inst_score < spot_score_idx[0].first) {
 #if VERIFY_RELEVANT_LIGHT_HEAP
-													// The [0] element should have the max score.
-													for (uint32_t vi = 1; vi < max_lights_per_mesh; ++vi) {
-														if (area_score_idx[vi].first > area_score_idx[0].first) {
-															ERR_PRINT_ONCE("Relevant Area Light Heap Error");
+														// The [0] element should have the max score.
+														for (uint32_t vi = 1; vi < max_lights_per_mesh; ++vi) {
+															if (spot_score_idx[vi].first > spot_score_idx[0].first) {
+																ERR_PRINT_ONCE("Relevant Spot Light Heap Error");
+															}
 														}
-													}
 #endif
-													uint32_t replace_index = area_score_idx[0].second;
-													geom->geometry_instance->pair_light_instance(light->instance, light_type, replace_index);
-													heapify.adjust_heap(0, 0, area_count, Pair(light_inst_score, replace_index), &area_score_idx[0]);
+														uint32_t replace_index = spot_score_idx[0].second;
+														geom->geometry_instance->pair_light_instance(light->instance, light_type, replace_index);
+														heapify.adjust_heap(0, 0, spot_count, Pair(light_inst_score, replace_index), &spot_score_idx[0]);
+													}
 												}
-											}
-										} break;
-										default:
-											break;
+											} break;
+											case RSE::LIGHT_AREA: {
+												if (area_count < max_lights_per_mesh) {
+													// We have room to just add it, and track the score and where it goes.
+													area_score_idx.push_back(Pair(light_inst_score, area_count));
+													geom->geometry_instance->pair_light_instance(light->instance, light_type, area_count++);
+												} else {
+													if (area_needs_heap) {
+														// We need to make this a heap one time.
+														heapify.make_heap(0, area_count, &area_score_idx[0]);
+														area_needs_heap = false;
+													}
+													if (light_inst_score < area_score_idx[0].first) {
+#if VERIFY_RELEVANT_LIGHT_HEAP
+														// The [0] element should have the max score.
+														for (uint32_t vi = 1; vi < max_lights_per_mesh; ++vi) {
+															if (area_score_idx[vi].first > area_score_idx[0].first) {
+																ERR_PRINT_ONCE("Relevant Area Light Heap Error");
+															}
+														}
+#endif
+														uint32_t replace_index = area_score_idx[0].second;
+														geom->geometry_instance->pair_light_instance(light->instance, light_type, replace_index);
+														heapify.adjust_heap(0, 0, area_count, Pair(light_inst_score, replace_index), &area_score_idx[0]);
+													}
+												}
+											} break;
+											default:
+												break;
+										}
 									}
 								}
 							}
+							idata.flags &= ~InstanceData::FLAG_GEOM_LIGHTING_DIRTY;
 						}
-						idata.flags &= ~InstanceData::FLAG_GEOM_LIGHTING_DIRTY;
-					}
 
-					if (idata.flags & InstanceData::FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY) {
-						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
+						if (idata.flags & InstanceData::FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY) {
+							InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
 
-						ERR_FAIL_NULL(geom->geometry_instance);
-						cull_data.cull->lock.lock();
-						geom->geometry_instance->set_softshadow_projector_pairing(geom->softshadow_count > 0, geom->projector_count > 0);
-						cull_data.cull->lock.unlock();
-						idata.flags &= ~InstanceData::FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY;
-					}
+							ERR_FAIL_NULL(geom->geometry_instance);
+							cull_data.cull->lock.lock();
+							geom->geometry_instance->set_softshadow_projector_pairing(geom->softshadow_count > 0, geom->projector_count > 0);
+							cull_data.cull->lock.unlock();
+							idata.flags &= ~InstanceData::FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY;
+						}
 
-					if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (idata.flags & InstanceData::FLAG_GEOM_REFLECTION_DIRTY)) {
-						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
-						uint32_t idx = 0;
+						if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (idata.flags & InstanceData::FLAG_GEOM_REFLECTION_DIRTY)) {
+							InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
+							uint32_t idx = 0;
 
-						for (const Instance *E : geom->reflection_probes) {
-							InstanceReflectionProbeData *reflection_probe = static_cast<InstanceReflectionProbeData *>(E->base_data);
+							for (const Instance *E : geom->reflection_probes) {
+								InstanceReflectionProbeData *reflection_probe = static_cast<InstanceReflectionProbeData *>(E->base_data);
 
-							instance_pair_buffer[idx++] = reflection_probe->instance;
-							if (idx == MAX_INSTANCE_PAIRS) {
-								break;
+								instance_pair_buffer[idx++] = reflection_probe->instance;
+								if (idx == MAX_INSTANCE_PAIRS) {
+									break;
+								}
 							}
+
+							ERR_FAIL_NULL(geom->geometry_instance);
+							geom->geometry_instance->pair_reflection_probe_instances(instance_pair_buffer, idx);
+							idata.flags &= ~InstanceData::FLAG_GEOM_REFLECTION_DIRTY;
 						}
 
-						ERR_FAIL_NULL(geom->geometry_instance);
-						geom->geometry_instance->pair_reflection_probe_instances(instance_pair_buffer, idx);
-						idata.flags &= ~InstanceData::FLAG_GEOM_REFLECTION_DIRTY;
-					}
+						if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (idata.flags & InstanceData::FLAG_GEOM_DECAL_DIRTY)) {
+							InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
+							uint32_t idx = 0;
 
-					if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (idata.flags & InstanceData::FLAG_GEOM_DECAL_DIRTY)) {
-						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
-						uint32_t idx = 0;
+							for (const Instance *E : geom->decals) {
+								InstanceDecalData *decal = static_cast<InstanceDecalData *>(E->base_data);
 
-						for (const Instance *E : geom->decals) {
-							InstanceDecalData *decal = static_cast<InstanceDecalData *>(E->base_data);
-
-							instance_pair_buffer[idx++] = decal->instance;
-							if (idx == MAX_INSTANCE_PAIRS) {
-								break;
+								instance_pair_buffer[idx++] = decal->instance;
+								if (idx == MAX_INSTANCE_PAIRS) {
+									break;
+								}
 							}
+
+							ERR_FAIL_NULL(geom->geometry_instance);
+							geom->geometry_instance->pair_decal_instances(instance_pair_buffer, idx);
+
+							idata.flags &= ~InstanceData::FLAG_GEOM_DECAL_DIRTY;
 						}
 
-						ERR_FAIL_NULL(geom->geometry_instance);
-						geom->geometry_instance->pair_decal_instances(instance_pair_buffer, idx);
+						if (idata.flags & InstanceData::FLAG_GEOM_VOXEL_GI_DIRTY) {
+							InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
+							uint32_t idx = 0;
+							for (const Instance *E : geom->voxel_gi_instances) {
+								InstanceVoxelGIData *voxel_gi = static_cast<InstanceVoxelGIData *>(E->base_data);
 
-						idata.flags &= ~InstanceData::FLAG_GEOM_DECAL_DIRTY;
-					}
-
-					if (idata.flags & InstanceData::FLAG_GEOM_VOXEL_GI_DIRTY) {
-						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
-						uint32_t idx = 0;
-						for (const Instance *E : geom->voxel_gi_instances) {
-							InstanceVoxelGIData *voxel_gi = static_cast<InstanceVoxelGIData *>(E->base_data);
-
-							instance_pair_buffer[idx++] = voxel_gi->probe_instance;
-							if (idx == MAX_INSTANCE_PAIRS) {
-								break;
+								instance_pair_buffer[idx++] = voxel_gi->probe_instance;
+								if (idx == MAX_INSTANCE_PAIRS) {
+									break;
+								}
 							}
+
+							ERR_FAIL_NULL(geom->geometry_instance);
+							geom->geometry_instance->pair_voxel_gi_instances(instance_pair_buffer, idx);
+
+							idata.flags &= ~InstanceData::FLAG_GEOM_VOXEL_GI_DIRTY;
 						}
 
-						ERR_FAIL_NULL(geom->geometry_instance);
-						geom->geometry_instance->pair_voxel_gi_instances(instance_pair_buffer, idx);
-
-						idata.flags &= ~InstanceData::FLAG_GEOM_VOXEL_GI_DIRTY;
-					}
-
-					if ((idata.flags & InstanceData::FLAG_LIGHTMAP_CAPTURE) && idata.instance->last_frame_pass != frame_number && !idata.instance->lightmap_target_sh.is_empty() && !idata.instance->lightmap_sh.is_empty()) {
-						InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
-						Color *sh = idata.instance->lightmap_sh.ptrw();
-						const Color *target_sh = idata.instance->lightmap_target_sh.ptr();
-						for (uint32_t j = 0; j < 9; j++) {
-							sh[j] = sh[j].lerp(target_sh[j], MIN(1.0, lightmap_probe_update_speed));
+						if ((idata.flags & InstanceData::FLAG_LIGHTMAP_CAPTURE) && idata.instance->last_frame_pass != frame_number && !idata.instance->lightmap_target_sh.is_empty() && !idata.instance->lightmap_sh.is_empty()) {
+							InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(idata.instance->base_data);
+							Color *sh = idata.instance->lightmap_sh.ptrw();
+							const Color *target_sh = idata.instance->lightmap_target_sh.ptr();
+							for (uint32_t j = 0; j < 9; j++) {
+								sh[j] = sh[j].lerp(target_sh[j], MIN(1.0, lightmap_probe_update_speed));
+							}
+							ERR_FAIL_NULL(geom->geometry_instance);
+							cull_data.cull->lock.lock();
+							geom->geometry_instance->set_lightmap_capture(sh);
+							cull_data.cull->lock.unlock();
+							idata.instance->last_frame_pass = frame_number;
 						}
-						ERR_FAIL_NULL(geom->geometry_instance);
-						cull_data.cull->lock.lock();
-						geom->geometry_instance->set_lightmap_capture(sh);
-						cull_data.cull->lock.unlock();
-						idata.instance->last_frame_pass = frame_number;
-					}
 
-					if (keep) {
-						cull_result.geometry_instances.push_back(idata.instance_geometry);
-					}
-				}
-			}
-
-			for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
-				for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
-					// The order of these checks doesn't matter for the result, so the fastest one goes first.
-					if (!IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum)) {
-						continue;
-					}
-					if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
-						continue;
-					}
-					if (VIS_CHECK) {
-						uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
-
-						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask)) {
-							cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
-							mesh_visible = true;
+						if (keep) {
+							cull_result.geometry_instances.push_back(idata.instance_geometry);
 						}
 					}
 				}
+
+				for (uint32_t j = 0; group_shadows != 0 && j < cull_data.cull->shadow_count; j++) {
+					for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
+						// The order of these checks doesn't matter for the result, so the fastest one goes first.
+						if (!((group_shadows >> (j * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES + k)) & 1) || !IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum)) {
+							continue;
+						}
+						if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
+							continue;
+						}
+						if (VIS_CHECK) {
+							uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
+
+							if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask)) {
+								cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
+								mesh_visible = true;
+							}
+						}
+					}
+				}
 			}
-		}
 
 #undef HIDDEN_BY_VISIBILITY_CHECKS
 #undef LAYER_CHECK
@@ -3275,30 +3378,31 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 #undef VIS_CHECK
 #undef OCCLUSION_CULLED
 
-		for (uint32_t j = 0; j < cull_data.cull->sdfgi.region_count; j++) {
-			if (cull_data.scenario->instance_aabbs[i].in_aabb(cull_data.cull->sdfgi.region_aabb[j])) {
-				uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
+			for (uint32_t j = 0; group_in_sdfgi && j < cull_data.cull->sdfgi.region_count; j++) {
+				if (cull_data.scenario->instance_aabbs[i].in_aabb(cull_data.cull->sdfgi.region_aabb[j])) {
+					uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 
-				if (base_type == RSE::INSTANCE_LIGHT) {
-					InstanceLightData *instance_light = (InstanceLightData *)idata.instance->base_data;
-					if (instance_light->bake_mode == RSE::LIGHT_BAKE_STATIC && cull_data.cull->sdfgi.region_cascade[j] <= instance_light->max_sdfgi_cascade) {
-						if (sdfgi_last_light_index != i || sdfgi_last_light_cascade != cull_data.cull->sdfgi.region_cascade[j]) {
-							sdfgi_last_light_index = i;
-							sdfgi_last_light_cascade = cull_data.cull->sdfgi.region_cascade[j];
-							cull_result.sdfgi_cascade_lights[sdfgi_last_light_cascade].push_back(instance_light->instance);
+					if (base_type == RSE::INSTANCE_LIGHT) {
+						InstanceLightData *instance_light = (InstanceLightData *)idata.instance->base_data;
+						if (instance_light->bake_mode == RSE::LIGHT_BAKE_STATIC && cull_data.cull->sdfgi.region_cascade[j] <= instance_light->max_sdfgi_cascade) {
+							if (sdfgi_last_light_index != i || sdfgi_last_light_cascade != cull_data.cull->sdfgi.region_cascade[j]) {
+								sdfgi_last_light_index = i;
+								sdfgi_last_light_cascade = cull_data.cull->sdfgi.region_cascade[j];
+								cull_result.sdfgi_cascade_lights[sdfgi_last_light_cascade].push_back(instance_light->instance);
+							}
 						}
-					}
-				} else if ((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-					if ((idata.flags & InstanceData::FLAG_USES_BAKED_LIGHT) && (cull_data.visible_layers & idata.layer_mask)) {
-						cull_result.sdfgi_region_geometry_instances[j].push_back(idata.instance_geometry);
-						mesh_visible = true;
+					} else if ((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+						if ((idata.flags & InstanceData::FLAG_USES_BAKED_LIGHT) && (cull_data.visible_layers & idata.layer_mask)) {
+							cull_result.sdfgi_region_geometry_instances[j].push_back(idata.instance_geometry);
+							mesh_visible = true;
+						}
 					}
 				}
 			}
-		}
 
-		if (mesh_visible && cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_USES_MESH_INSTANCE) {
-			cull_result.mesh_instances.push_back(cull_data.scenario->instance_data[i].instance->mesh_instance);
+			if (mesh_visible && cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_USES_MESH_INSTANCE) {
+				cull_result.mesh_instances.push_back(cull_data.scenario->instance_data[i].instance->mesh_instance);
+			}
 		}
 	}
 }
@@ -3347,9 +3451,9 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				continue;
 			}
 
-			if (visibility_cull_data.cull_count > thread_cull_threshold) {
-				WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RendererSceneCull::_visibility_cull_threaded, &visibility_cull_data, WorkerThreadPool::get_singleton()->get_thread_count(), -1, true, SNAME("VisibilityCullInstances"));
-				WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
+			// Each instance takes much less time here than when culling the scene, so more of them are needed for the threads to be worth it.
+			if (visibility_cull_data.cull_count > thread_cull_threshold * 4) {
+				WorkerThreadPool::get_singleton()->run_template_group_task(this, &RendererSceneCull::_visibility_cull_threaded, &visibility_cull_data, WorkerThreadPool::get_singleton()->get_thread_count(), SNAME("VisibilityCullInstances"));
 			} else {
 				_visibility_cull(visibility_cull_data, visibility_cull_data.cull_offset, visibility_cull_data.cull_offset + visibility_cull_data.cull_count);
 			}
@@ -3429,9 +3533,6 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	scene_cull_result.clear();
 
 	{
-		uint64_t cull_from = 0;
-		uint64_t cull_to = scenario->instance_data.size();
-
 		CullData cull_data;
 
 		//prepare for eventual thread usage
@@ -3448,14 +3549,15 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		uint64_t time_from = OS::get_singleton()->get_ticks_usec();
 #endif
 
-		if (cull_to > thread_cull_threshold) {
+		_instance_groups_cull(cull_data);
+
+		if (visible_instance_groups.size() * Scenario::INSTANCE_GROUP_SIZE > thread_cull_threshold) {
 			//multiple threads
 			for (InstanceCullResult &thread : scene_cull_result_threads) {
 				thread.clear();
 			}
 
-			WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RendererSceneCull::_scene_cull_threaded, &cull_data, scene_cull_result_threads.size(), -1, true, SNAME("RenderCullInstances"));
-			WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
+			WorkerThreadPool::get_singleton()->run_template_group_task(this, &RendererSceneCull::_scene_cull_threaded, &cull_data, scene_cull_result_threads.size(), SNAME("RenderCullInstances"));
 
 			for (InstanceCullResult &thread : scene_cull_result_threads) {
 				scene_cull_result.append_from(thread);
@@ -3463,7 +3565,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 		} else {
 			//single threaded
-			_scene_cull(cull_data, scene_cull_result, cull_from, cull_to);
+			_scene_cull(cull_data, scene_cull_result, 0, visible_instance_groups.size());
 		}
 
 #ifdef DEBUG_CULL_TIME
@@ -4412,6 +4514,7 @@ bool RendererSceneCull::free(RID p_rid) {
 		}
 		scenario->instance_aabbs.reset();
 		scenario->instance_data.reset();
+		scenario->instance_groups.reset();
 		scenario->instance_visibility.reset();
 
 		RSG::light_storage->shadow_atlas_free(scenario->reflection_probe_shadow_atlas);

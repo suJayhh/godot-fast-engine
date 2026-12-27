@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/plane.h"
+#include "core/math/simd_config.h"
 #include "core/math/vector3.h"
 #include "core/templates/hashfuncs.h"
 
@@ -118,6 +119,9 @@ struct [[nodiscard]] AABB {
 	Variant intersects_ray_bind(const Vector3 &p_from, const Vector3 &p_dir) const;
 
 	_FORCE_INLINE_ void quantize(real_t p_unit);
+#ifdef MATH_SSE2
+	_FORCE_INLINE_ bool _quantize_power_of_2(float p_unit);
+#endif
 	_FORCE_INLINE_ AABB quantized(real_t p_unit) const;
 
 	_FORCE_INLINE_ void set_end(const Vector3 &p_end) {
@@ -487,7 +491,56 @@ void AABB::grow_by(real_t p_amount) {
 	size.z += 2.0f * p_amount;
 }
 
+#ifdef MATH_SSE2
+// Fast path of `quantize()` for powers of two, for which the operations here are exact. This gives the same results as using `Math::fposmodp()`.
+// Returns whether the values are supported.
+_FORCE_INLINE_ bool AABB::_quantize_power_of_2(float p_unit) {
+	uint32_t unit_bits;
+	memcpy(&unit_bits, &p_unit, sizeof(unit_bits));
+	const uint32_t exponent = unit_bits >> 23;
+	if (unlikely((unit_bits & 0x7fffff) != 0 || exponent < 1 || exponent > 253)) {
+		return false;
+	}
+	const uint32_t inverse_unit_bits = (254 - exponent) << 23;
+
+	const __m128 unit = _mm_set1_ps(p_unit);
+	const __m128 inverse_unit = _mm_castsi128_ps(_mm_set1_epi32(inverse_unit_bits));
+	const __m128 sign = _mm_set1_ps(-0.0f);
+	const __m128 max_quotient = _mm_set1_ps(1 << 23);
+
+	__m128 values[2];
+	values[0] = _mm_loadu_ps(&position.x);
+	values[1] = _mm_loadu_ps(&position.z);
+	values[1] = _mm_shuffle_ps(values[1], values[1], _MM_SHUFFLE(3, 3, 2, 1));
+	values[1] = _mm_add_ps(values[1], values[0]);
+
+	for (__m128 &value : values) {
+		const __m128 quotient = _mm_mul_ps(value, inverse_unit);
+		if (unlikely((_mm_movemask_ps(_mm_cmplt_ps(_mm_andnot_ps(sign, quotient), max_quotient)) & 7) != 7)) {
+			return false;
+		}
+		__m128 remainder = _mm_sub_ps(value, _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvttps_epi32(quotient)), unit));
+		remainder = _mm_add_ps(remainder, _mm_and_ps(_mm_cmplt_ps(remainder, _mm_setzero_ps()), unit));
+		value = _mm_sub_ps(value, remainder);
+	}
+
+	values[1] = _mm_sub_ps(_mm_add_ps(values[1], unit), values[0]);
+
+	_mm_storel_pi((__m64 *)&position.x, values[0]);
+	_mm_store_ss(&position.z, _mm_movehl_ps(values[0], values[0]));
+	_mm_storel_pi((__m64 *)&size.x, values[1]);
+	_mm_store_ss(&size.z, _mm_movehl_ps(values[1], values[1]));
+	return true;
+}
+#endif
+
 void AABB::quantize(real_t p_unit) {
+#ifdef MATH_SSE2
+	if (likely(_quantize_power_of_2(p_unit))) {
+		return;
+	}
+#endif
+
 	size += position;
 
 	position.x -= Math::fposmodp(position.x, p_unit);

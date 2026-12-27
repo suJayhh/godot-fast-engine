@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/aabb.h"
+#include "core/math/simd_config.h"
 #include "core/templates/list.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/paged_allocator.h"
@@ -71,20 +72,55 @@ private:
 	struct Volume {
 		Vector3 min, max;
 
+#ifdef MATH_SSE2
+		// All the accesses to memory have the same layout, so the loads don't have to wait for previous stores.
+		_ALWAYS_INLINE_ __m128 _load_min_and_max_x() const {
+			return _mm_loadu_ps(&min.x);
+		}
+		_ALWAYS_INLINE_ __m128 _load_max_yz() const {
+			return _mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&max.y);
+		}
+		_ALWAYS_INLINE_ static __m128 _get_max(__m128 p_min_and_max_x, __m128 p_max_yz) {
+			const __m128 xxyz = _mm_shuffle_ps(p_min_and_max_x, p_max_yz, _MM_SHUFFLE(1, 0, 3, 3));
+			return _mm_shuffle_ps(xxyz, xxyz, _MM_SHUFFLE(3, 3, 2, 0));
+		}
+		_ALWAYS_INLINE_ __m128 _get_sum() const {
+			const __m128 min_and_max_x = _load_min_and_max_x();
+			return _mm_add_ps(min_and_max_x, _get_max(min_and_max_x, _load_max_yz()));
+		}
+#endif
+
 		_FORCE_INLINE_ Vector3 get_center() const { return ((min + max) / 2); }
 		_FORCE_INLINE_ Vector3 get_length() const { return (max - min); }
 
 		_FORCE_INLINE_ bool contains(const Volume &a) const {
+#ifdef MATH_SSE2
+			const __m128 min_and_max_x = _load_min_and_max_x();
+			const __m128 other_min_and_max_x = a._load_min_and_max_x();
+			return (_mm_movemask_ps(_mm_cmple_ps(min_and_max_x, other_min_and_max_x)) & 7) == 7 &&
+					(_mm_movemask_ps(_mm_cmpge_ps(min_and_max_x, other_min_and_max_x)) & 8) &&
+					(_mm_movemask_ps(_mm_cmpge_ps(_load_max_yz(), a._load_max_yz())) & 3) == 3;
+#else
 			return ((min.x <= a.min.x) &&
 					(min.y <= a.min.y) &&
 					(min.z <= a.min.z) &&
 					(max.x >= a.max.x) &&
 					(max.y >= a.max.y) &&
 					(max.z >= a.max.z));
+#endif
 		}
 
 		_FORCE_INLINE_ Volume merge(const Volume &b) const {
 			Volume r;
+#ifdef MATH_SSE2
+			const __m128 min_and_max_x = _load_min_and_max_x();
+			const __m128 other_min_and_max_x = b._load_min_and_max_x();
+			const __m128 r_min = _mm_min_ps(min_and_max_x, other_min_and_max_x);
+			const __m128 r_max_x = _mm_max_ps(min_and_max_x, other_min_and_max_x);
+			const __m128 r_max_yz = _mm_max_ps(_load_max_yz(), b._load_max_yz());
+			_mm_storeu_ps(&r.min.x, _mm_shuffle_ps(r_min, _mm_shuffle_ps(r_min, r_max_x, _MM_SHUFFLE(3, 3, 2, 2)), _MM_SHUFFLE(2, 0, 1, 0)));
+			_mm_storel_pi((__m64 *)&r.max.y, r_max_yz);
+#else
 			for (int i = 0; i < 3; ++i) {
 				if (min[i] < b.min[i]) {
 					r.min[i] = min[i];
@@ -97,6 +133,7 @@ private:
 					r.max[i] = b.max[i];
 				}
 			}
+#endif
 			return r;
 		}
 
@@ -107,12 +144,36 @@ private:
 		}
 
 		_FORCE_INLINE_ bool is_not_equal_to(const Volume &b) const {
+#ifdef MATH_SSE2
+			return (_mm_movemask_ps(_mm_cmpneq_ps(_load_min_and_max_x(), b._load_min_and_max_x())) |
+						   (_mm_movemask_ps(_mm_cmpneq_ps(_load_max_yz(), b._load_max_yz())) & 3)) != 0;
+#else
 			return ((min.x != b.min.x) ||
 					(min.y != b.min.y) ||
 					(min.z != b.min.z) ||
 					(max.x != b.max.x) ||
 					(max.y != b.max.y) ||
 					(max.z != b.max.z));
+#endif
+		}
+
+		_FORCE_INLINE_ bool is_equal_approx(const Volume &b) const {
+#ifdef MATH_SSE2
+			// Same as `Math::is_equal_approx()` for each component.
+			const __m128 epsilon = _mm_set1_ps((float)CMP_EPSILON);
+			const __m128 sign = _mm_set1_ps(-0.0f);
+			const __m128 values[2] = { _load_min_and_max_x(), _load_max_yz() };
+			const __m128 other_values[2] = { b._load_min_and_max_x(), b._load_max_yz() };
+			int equal = 15;
+			for (int i = 0; i < 2; i++) {
+				const __m128 tolerance = _mm_max_ps(_mm_mul_ps(epsilon, _mm_andnot_ps(sign, values[i])), epsilon);
+				const __m128 difference = _mm_andnot_ps(sign, _mm_sub_ps(values[i], other_values[i]));
+				equal &= _mm_movemask_ps(_mm_or_ps(_mm_cmpeq_ps(values[i], other_values[i]), _mm_cmplt_ps(difference, tolerance)));
+			}
+			return equal == 15;
+#else
+			return min.is_equal_approx(b.min) && max.is_equal_approx(b.max);
+#endif
 		}
 
 		_FORCE_INLINE_ real_t get_proximity_to(const Volume &b) const {
@@ -121,17 +182,35 @@ private:
 		}
 
 		_FORCE_INLINE_ int select_by_proximity(const Volume &a, const Volume &b) const {
+#ifdef MATH_SSE2
+			const __m128 sign = _mm_set1_ps(-0.0f);
+			const __m128 sum = _get_sum();
+			const __m128 distance_a = _mm_andnot_ps(sign, _mm_sub_ps(sum, a._get_sum()));
+			const __m128 distance_b = _mm_andnot_ps(sign, _mm_sub_ps(sum, b._get_sum()));
+			const __m128 xy = _mm_unpacklo_ps(distance_a, distance_b);
+			const __m128 proximity = _mm_add_ps(_mm_add_ps(xy, _mm_movehl_ps(xy, xy)), _mm_unpackhi_ps(distance_a, distance_b));
+			return _mm_comilt_ss(proximity, _mm_shuffle_ps(proximity, proximity, _MM_SHUFFLE(1, 1, 1, 1))) ? 0 : 1;
+#else
 			return (get_proximity_to(a) < get_proximity_to(b) ? 0 : 1);
+#endif
 		}
 
 		//
 		_FORCE_INLINE_ bool intersects(const Volume &b) const {
+#ifdef MATH_SSE2
+			const __m128 min_and_max_x = _load_min_and_max_x();
+			const __m128 other_min_and_max_x = b._load_min_and_max_x();
+			const __m128 min_inside = _mm_cmple_ps(min_and_max_x, _get_max(other_min_and_max_x, b._load_max_yz()));
+			const __m128 max_inside = _mm_cmpge_ps(_get_max(min_and_max_x, _load_max_yz()), other_min_and_max_x);
+			return (_mm_movemask_ps(_mm_and_ps(min_inside, max_inside)) & 7) == 7;
+#else
 			return ((min.x <= b.max.x) &&
 					(max.x >= b.min.x) &&
 					(min.y <= b.max.y) &&
 					(max.y >= b.min.y) &&
 					(min.z <= b.max.z) &&
 					(max.z >= b.min.z));
+#endif
 		}
 
 		_FORCE_INLINE_ bool intersects_convex(const Plane *p_planes, int p_plane_count, const Vector3 *p_points, int p_point_count) const {

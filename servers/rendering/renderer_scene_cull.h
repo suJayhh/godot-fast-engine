@@ -375,6 +375,30 @@ public:
 		PagedArray<InstanceData> instance_data;
 		VisibilityArray instance_visibility;
 
+		// Bounds of each group of consecutive instances, used to skip the whole group when it's outside of what's being culled.
+		// The instances that must not be culled make the bounds of their group infinite.
+		static constexpr uint32_t INSTANCE_GROUP_SHIFT = 4;
+		static constexpr uint32_t INSTANCE_GROUP_SIZE = 1 << INSTANCE_GROUP_SHIFT;
+
+		struct InstanceGroup {
+			InstanceBounds bounds;
+			bool dirty = true;
+		};
+
+		LocalVector<InstanceGroup> instance_groups;
+
+		// Must be called after changing the bounds of an instance, or whether it can be culled.
+		_FORCE_INLINE_ void mark_instance_group_dirty(uint32_t p_array_index) {
+			instance_groups[p_array_index >> INSTANCE_GROUP_SHIFT].dirty = true;
+		}
+
+		// Must be called after adding or removing instances.
+		_FORCE_INLINE_ void update_instance_group_count() {
+			instance_groups.resize((instance_data.size() + INSTANCE_GROUP_SIZE - 1) >> INSTANCE_GROUP_SHIFT);
+		}
+
+		void update_instance_group_bounds(uint32_t p_group);
+
 		Scenario() {
 			indexers[INDEXER_GEOMETRY].set_index(INDEXER_GEOMETRY);
 			indexers[INDEXER_VOLUMES].set_index(INDEXER_VOLUMES);
@@ -1177,8 +1201,22 @@ public:
 		uint64_t visibility_viewport_mask;
 	};
 
+	// Group of instances in which at least one of the culling tests may pass for some of the instances.
+	struct VisibleInstanceGroup {
+		static constexpr uint64_t IN_CAMERA = 1 << 0;
+		static constexpr uint64_t IN_SDFGI = 1 << 1;
+		static constexpr uint32_t SHADOWS_SHIFT = 2; // One bit for each cascade of each light.
+		static_assert(SHADOWS_SHIFT + RendererSceneRender::MAX_DIRECTIONAL_LIGHTS * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES <= 64);
+
+		uint64_t tests = 0;
+		uint32_t index = 0;
+	};
+
+	LocalVector<VisibleInstanceGroup> visible_instance_groups;
+
+	void _instance_groups_cull(const CullData &p_cull_data);
 	void _scene_cull_threaded(uint32_t p_thread, CullData *cull_data);
-	void _scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to);
+	void _scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint32_t p_from_group, uint32_t p_to_group);
 	static void _scene_particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis);
 	_FORCE_INLINE_ bool _visibility_parent_check(const CullData &p_cull_data, const InstanceData &p_instance_data);
 

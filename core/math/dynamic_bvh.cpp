@@ -366,7 +366,7 @@ bool DynamicBVH::update(const ID &p_id, const AABB &p_box) {
 	volume.min = p_box.position;
 	volume.max = p_box.position + p_box.size;
 
-	if (leaf->volume.min.is_equal_approx(volume.min) && leaf->volume.max.is_equal_approx(volume.max)) {
+	if (leaf->volume.is_equal_approx(volume)) {
 		// noop
 		return false;
 	}
