@@ -252,4 +252,28 @@ TEST_CASE("[WorkerThreadPool] Run a yielding daemon as the only hope for other t
 	CHECK_MESSAGE(all_needed_yield, "All legit tasks should have needed the daemon yielding to run.");
 }
 
+static void static_slow_task(void *p_arg) {
+	OS::get_singleton()->delay_usec(10000);
+	((SafeNumeric<uint32_t> *)p_arg)->increment();
+}
+
+TEST_CASE("[WorkerThreadPool] Exit while low priority tasks are waiting for their turn") {
+	// Not the singleton, since that one is needed by the other tests.
+	WorkerThreadPool *pool = memnew(WorkerThreadPool(false));
+	pool->init(4, 0.25); // Only one thread at a time can run low priority tasks.
+
+	SafeNumeric<uint32_t> completed;
+	for (int i = 0; i < 4; i++) {
+		pool->add_native_task(static_slow_task, &completed, false);
+	}
+	OS::get_singleton()->delay_usec(2000);
+
+	// This waits for the threads to have nothing left to do, so it must neither hang nor leave tasks behind.
+	pool->exit_languages_threads();
+	CHECK(completed.get() == 4);
+
+	pool->finish();
+	memdelete(pool);
+}
+
 } // namespace TestWorkerThreadPool
