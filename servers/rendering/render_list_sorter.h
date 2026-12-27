@@ -141,23 +141,36 @@ class RenderListSorter {
 	}
 
 public:
+	struct SortKey {
+		uint64_t key_1;
+		uint64_t key_2;
+	};
+
 	// Sorts by the 128 bits of the sorting key.
 	void sort_by_key(T **p_elements, uint32_t p_count) {
+		sort_by_custom_key(p_elements, p_count, [](const T *p_element) {
+			return SortKey{ p_element->sort.sort_key1, p_element->sort.sort_key2 };
+		});
+	}
+
+	// Sorts by the 128 bits of the key returned for each element.
+	template <typename F>
+	void sort_by_custom_key(T **p_elements, uint32_t p_count, F p_get_key) {
 		if (p_count < 2) {
 			return;
 		}
 
 		// Most of the bits of the keys are the same for all the elements, so the rest usually fit in a smaller key.
-		const uint64_t first_key_1 = p_elements[0]->sort.sort_key1;
-		const uint64_t first_key_2 = p_elements[0]->sort.sort_key2;
+		const SortKey first_key = p_get_key(p_elements[0]);
 		uint64_t different_bits_1 = 0;
 		uint64_t different_bits_2 = 0;
 		for (uint32_t i = 0; i < p_count; i++) {
 			if (likely(i + PREFETCH_DISTANCE < p_count)) {
 				prefetch_read(p_elements[i + PREFETCH_DISTANCE]);
 			}
-			different_bits_1 |= p_elements[i]->sort.sort_key1 ^ first_key_1;
-			different_bits_2 |= p_elements[i]->sort.sort_key2 ^ first_key_2;
+			const SortKey sort_key = p_get_key(p_elements[i]);
+			different_bits_1 |= sort_key.key_1 ^ first_key.key_1;
+			different_bits_2 |= sort_key.key_2 ^ first_key.key_2;
 		}
 
 		uint32_t bit_count = 0;
@@ -173,7 +186,8 @@ public:
 		if (unlikely(bit_count > 64)) {
 			double_key_elements.resize_uninitialized(p_count);
 			for (uint32_t i = 0; i < p_count; i++) {
-				double_key_elements[i] = { p_elements[i]->sort.sort_key1, p_elements[i]->sort.sort_key2, p_elements[i] };
+				const SortKey sort_key = p_get_key(p_elements[i]);
+				double_key_elements[i] = { sort_key.key_1, sort_key.key_2, p_elements[i] };
 			}
 			SortArray<DoubleKeyElement> sorter;
 			sorter.sort(double_key_elements.ptr(), p_count);
@@ -187,7 +201,8 @@ public:
 		bool sorted = true;
 		uint64_t previous_key = 0;
 		for (uint32_t i = 0; i < p_count; i++) {
-			const uint64_t key = _get_compact_key(p_elements[i]->sort.sort_key1, ranges_1, range_count_1) | _get_compact_key(p_elements[i]->sort.sort_key2, ranges_2, range_count_2);
+			const SortKey sort_key = p_get_key(p_elements[i]);
+			const uint64_t key = _get_compact_key(sort_key.key_1, ranges_1, range_count_1) | _get_compact_key(sort_key.key_2, ranges_2, range_count_2);
 			key_elements[i] = { key, p_elements[i] };
 			sorted = sorted && previous_key <= key;
 			previous_key = key;
