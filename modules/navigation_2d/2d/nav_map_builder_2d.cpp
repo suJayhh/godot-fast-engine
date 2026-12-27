@@ -406,6 +406,10 @@ void NavMapBuilder2D::_build_update_map_iteration(NavMapIterationBuild2D &r_buil
 		p_path_query_slot.path_corridor.clear();
 
 		p_path_query_slot.path_corridor.resize(total_polygon_count);
+		for (NavigationPoly &navigation_poly : p_path_query_slot.path_corridor) {
+			navigation_poly.reset();
+		}
+		p_path_query_slot.used_poly_ids.clear();
 
 		p_path_query_slot.poly_to_id.clear();
 		p_path_query_slot.poly_to_id.reserve(total_polygon_count);

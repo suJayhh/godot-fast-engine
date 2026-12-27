@@ -460,7 +460,23 @@ Error GLTFDocument::_serialize_nodes(Ref<GLTFState> p_state) {
 }
 
 String GLTFDocument::_gen_unique_name(Ref<GLTFState> p_state, const String &p_name) {
-	return _gen_unique_name_static(p_state->unique_names, p_name);
+	const String s_name = p_name.validate_node_name();
+
+	// Names are only ever added, so continue after the last index that was used for this name.
+	HashMap<String, int>::Iterator next_index = p_state->next_unique_name_index.find(s_name);
+	if (!next_index) {
+		next_index = p_state->next_unique_name_index.insert(s_name, 1);
+	}
+
+	String u_name;
+	do {
+		const int index = next_index->value++;
+		u_name = index > 1 ? s_name + itos(index) : s_name;
+	} while (p_state->unique_names.has(u_name));
+
+	p_state->unique_names.insert(u_name);
+
+	return u_name;
 }
 
 String GLTFDocument::_sanitize_animation_name(const String &p_name) {
@@ -1543,13 +1559,19 @@ Error GLTFDocument::_parse_meshes(Ref<GLTFState> p_state) {
 				vertex_num = 0;
 				for (int vert_i = 0; vert_i < orig_vertex_num; vert_i++) {
 					if (used_w[vert_i]) {
-						rev_w[vert_i] = indices_mapping.size();
-						indices_mapping.push_back(vert_i);
-						indices_vec4_mapping.push_back(vert_i * 4 + 0);
-						indices_vec4_mapping.push_back(vert_i * 4 + 1);
-						indices_vec4_mapping.push_back(vert_i * 4 + 2);
-						indices_vec4_mapping.push_back(vert_i * 4 + 3);
-						vertex_num++;
+						rev_w[vert_i] = vertex_num++;
+					}
+				}
+				indices_mapping.resize(vertex_num);
+				indices_vec4_mapping.resize(vertex_num * 4);
+				int *mapping_w = indices_mapping.ptrw();
+				int *vec4_mapping_w = indices_vec4_mapping.ptrw();
+				for (int vert_i = 0; vert_i < orig_vertex_num; vert_i++) {
+					if (used_w[vert_i]) {
+						*mapping_w++ = vert_i;
+						for (int k = 0; k < 4; k++) {
+							*vec4_mapping_w++ = vert_i * 4 + k;
+						}
 					}
 				}
 			}
@@ -7399,26 +7421,4 @@ void GLTFDocument::set_visibility_mode(VisibilityMode p_visibility_mode) {
 
 GLTFDocument::VisibilityMode GLTFDocument::get_visibility_mode() const {
 	return _visibility_mode;
-}
-
-String GLTFDocument::_gen_unique_name_static(HashSet<String> &r_unique_names, const String &p_name) {
-	const String s_name = p_name.validate_node_name();
-
-	String u_name;
-	int index = 1;
-	while (true) {
-		u_name = s_name;
-
-		if (index > 1) {
-			u_name += itos(index);
-		}
-		if (!r_unique_names.has(u_name)) {
-			break;
-		}
-		index++;
-	}
-
-	r_unique_names.insert(u_name);
-
-	return u_name;
 }

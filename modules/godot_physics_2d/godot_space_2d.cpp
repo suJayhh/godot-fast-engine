@@ -357,6 +357,9 @@ bool GodotPhysicsDirectSpaceState2D::cast_motion(const ShapeParameters &p_parame
 				}
 			} else {
 				low = fraction;
+				if (low >= best_safe) {
+					break; // It only grows from here, so this can no longer be the closest one.
+				}
 				if ((j == 0) || (hi < 1.0)) { // Did it collide before?
 					// When alternating or first iteration, use dichotomy.
 					fraction_coeff = 0.5;
@@ -878,6 +881,9 @@ bool GodotSpace2D::test_body_motion(GodotBody2D *p_body, const PhysicsServer2D::
 						}
 					} else {
 						low = fraction;
+						if (low >= best_safe) {
+							break; // It only grows from here, so this can no longer be the closest one.
+						}
 						if ((k == 0) || (hi < 1.0)) { // Did it collide before?
 							// When alternating or first iteration, use dichotomy.
 							fraction_coeff = 0.5;

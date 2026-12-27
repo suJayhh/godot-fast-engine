@@ -101,22 +101,59 @@ void Reverb::process(float *p_src, float *p_dst, int p_frames) {
 		}
 	}
 
+	int comb_size_limits[MAX_COMBS];
 	for (int i = 0; i < MAX_COMBS; i++) {
-		Comb &c = comb[i];
+		comb_size_limits[i] = comb[i].size - std::rint((float)comb[i].extra_spread_frames * (1.0 - params.extra_spread));
+	}
 
-		int size_limit = c.size - std::rint((float)c.extra_spread_frames * (1.0 - params.extra_spread));
-		for (int j = 0; j < p_frames; j++) {
-			if (c.pos >= size_limit) { //reset this now just in case
+	// Each frame of a comb depends on its previous one, but they don't depend on each other, so process all of them together.
+	for (int from = 0; from < p_frames;) {
+		// Stop when any of them has to go back to the beginning.
+		int to = p_frames;
+		float *buffers[MAX_COMBS];
+		float feedback[MAX_COMBS];
+		double one_minus_damp[MAX_COMBS];
+		float damp[MAX_COMBS];
+		float history[MAX_COMBS];
+
+		for (int i = 0; i < MAX_COMBS; i++) {
+			Comb &c = comb[i];
+			if (c.pos >= comb_size_limits[i]) { //reset this now just in case
 				c.pos = 0;
 			}
+			// If the limit isn't greater than zero, it's always reset.
+			to = MIN(to, from + MAX(comb_size_limits[i] - c.pos, 1));
 
-			float out = undenormalize(c.buffer[c.pos] * c.feedback);
-			out = out * (1.0 - c.damp) + c.damp_h * c.damp; //lowpass
-			c.damp_h = out;
-			c.buffer[c.pos] = input_buffer[j] + out;
-			p_dst[j] += out;
-			c.pos++;
+			buffers[i] = c.buffer + c.pos;
+			feedback[i] = c.feedback;
+			damp[i] = c.damp;
+			one_minus_damp[i] = 1.0 - c.damp;
+			history[i] = c.damp_h;
 		}
+
+		const int amount = to - from;
+
+		for (int j = 0; j < amount; j++) {
+			const float in = input_buffer[from + j];
+			float sum = p_dst[from + j];
+
+			for (int i = 0; i < MAX_COMBS; i++) {
+				float out = undenormalize(buffers[i][j] * feedback[i]);
+				out = out * one_minus_damp[i] + history[i] * damp[i]; //lowpass
+				history[i] = out;
+				buffers[i][j] = in + out;
+				sum += out;
+			}
+
+			p_dst[from + j] = sum;
+		}
+
+		for (int i = 0; i < MAX_COMBS; i++) {
+			comb[i].damp_h = history[i];
+			comb[i].pos += amount;
+		}
+
+		from = to;
 	}
 
 	static const float allpass_feedback = 0.7;
@@ -156,15 +193,25 @@ void Reverb::process(float *p_src, float *p_dst, int p_frames) {
 		AllPass &a = allpass[i];
 		int size_limit = a.size - std::rint((float)a.extra_spread_frames * (1.0 - params.extra_spread));
 
-		for (int j = 0; j < p_frames; j++) {
+		for (int from = 0; from < p_frames;) {
 			if (a.pos >= size_limit) {
 				a.pos = 0;
 			}
 
-			float aux = a.buffer[a.pos];
-			a.buffer[a.pos] = undenormalize(allpass_feedback * aux + p_dst[j]);
-			p_dst[j] = aux - allpass_feedback * a.buffer[a.pos];
-			a.pos++;
+			// Frames only depend on the ones from the previous time through the buffer, so there's no dependency until it ends.
+			const int amount = MIN(p_frames - from, MAX(size_limit - a.pos, 1));
+			float *buffer = a.buffer + a.pos;
+			float *dst = p_dst + from;
+
+			for (int j = 0; j < amount; j++) {
+				const float aux = buffer[j];
+				const float value = undenormalize(allpass_feedback * aux + dst[j]);
+				buffer[j] = value;
+				dst[j] = aux - allpass_feedback * value;
+			}
+
+			a.pos += amount;
+			from += amount;
 		}
 	}
 

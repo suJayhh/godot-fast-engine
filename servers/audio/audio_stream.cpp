@@ -31,6 +31,7 @@
 #include "audio_stream.h"
 
 #include "core/config/project_settings.h"
+#include "core/math/simd_config.h"
 #include "core/object/class_db.h"
 
 void AudioStreamPlayback::start(double p_from_pos) {
@@ -181,29 +182,58 @@ void AudioStreamPlaybackResampled::_bind_methods() {
 	GDVIRTUAL_BIND(_get_stream_sampling_rate);
 }
 
-int AudioStreamPlaybackResampled::mix(AudioFrame *p_buffer, float p_rate_scale, int p_frames) {
-	float target_rate = AudioServer::get_singleton()->get_mix_rate();
-	float playback_speed_scale = AudioServer::get_singleton()->get_playback_speed_scale();
+void AudioStreamPlaybackResampled::_resample(AudioFrame *p_buffer, int p_frames, uint64_t p_increment) {
+	// Standard cubic interpolation (great quality/performance ratio).
+	// This used to be moved to a LUT for greater performance, but nowadays CPU speed is generally faster than memory.
+	int i = 0;
 
-	uint64_t mix_increment = uint64_t(((get_stream_sampling_rate() * p_rate_scale * playback_speed_scale) / double(target_rate)) * double(FP_LEN));
+#ifdef MATH_SSE2
+	// Two frames at once.
+	const __m128 one = _mm_set1_ps(1.0f);
+	const __m128 half = _mm_set1_ps(0.5f);
 
-	int mixed_frames_total = -1;
+	for (; i + 2 <= p_frames; i += 2) {
+		const uint64_t offset_a = mix_offset;
+		const uint64_t offset_b = mix_offset + p_increment;
+		mix_offset = offset_b + p_increment;
 
-	int i;
-	for (i = 0; i < p_frames; i++) {
+		// The oldest of the four frames used for each one, as `CUBIC_INTERP_HISTORY` is one more than needed.
+		const float *frames_a = internal_buffer[1 + uint32_t(offset_a >> FP_BITS)].levels;
+		const float *frames_b = internal_buffer[1 + uint32_t(offset_b >> FP_BITS)].levels;
+
+		const __m128 y01_a = _mm_loadu_ps(frames_a);
+		const __m128 y23_a = _mm_loadu_ps(frames_a + 4);
+		const __m128 y01_b = _mm_loadu_ps(frames_b);
+		const __m128 y23_b = _mm_loadu_ps(frames_b + 4);
+
+		const __m128 y0 = _mm_movelh_ps(y01_a, y01_b);
+		const __m128 y1 = _mm_movehl_ps(y01_b, y01_a);
+		const __m128 y2 = _mm_movelh_ps(y23_a, y23_b);
+		const __m128 y3 = _mm_movehl_ps(y23_b, y23_a);
+
+		const float mu_a = (offset_a & FP_MASK) / float(FP_LEN);
+		const float mu_b = (offset_b & FP_MASK) / float(FP_LEN);
+		const __m128 mu = _mm_setr_ps(mu_a, mu_a, mu_b, mu_b);
+
+		const __m128 mu2 = _mm_mul_ps(mu, mu);
+		const __m128 h11 = _mm_mul_ps(mu2, _mm_sub_ps(mu, one));
+		const __m128 z = _mm_sub_ps(mu2, h11);
+		const __m128 h01 = _mm_sub_ps(z, h11);
+		const __m128 h10 = _mm_sub_ps(mu, z);
+
+		const __m128 tangents = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(y2, y0), h10), _mm_mul_ps(_mm_sub_ps(y3, y1), h11));
+		const __m128 result = _mm_add_ps(_mm_add_ps(y1, _mm_mul_ps(_mm_sub_ps(y2, y1), h01)), _mm_mul_ps(tangents, half));
+		_mm_storeu_ps(p_buffer[i].levels, result);
+	}
+#endif
+
+	for (; i < p_frames; i++) {
 		uint32_t idx = CUBIC_INTERP_HISTORY + uint32_t(mix_offset >> FP_BITS);
-		//standard cubic interpolation (great quality/performance ratio)
-		//this used to be moved to a LUT for greater performance, but nowadays CPU speed is generally faster than memory.
 		float mu = (mix_offset & FP_MASK) / float(FP_LEN);
 		AudioFrame y0 = internal_buffer[idx - 3];
 		AudioFrame y1 = internal_buffer[idx - 2];
 		AudioFrame y2 = internal_buffer[idx - 1];
 		AudioFrame y3 = internal_buffer[idx - 0];
-
-		if (idx >= internal_buffer_end && mixed_frames_total == -1) {
-			// The internal buffer ends somewhere in this range, and we haven't yet recorded the number of good frames we have.
-			mixed_frames_total = i;
-		}
 
 		float mu2 = mu * mu;
 		float h11 = mu2 * (mu - 1);
@@ -213,7 +243,40 @@ int AudioStreamPlaybackResampled::mix(AudioFrame *p_buffer, float p_rate_scale, 
 
 		p_buffer[i] = y1 + (y2 - y1) * h01 + ((y2 - y0) * h10 + (y3 - y1) * h11) * 0.5;
 
-		mix_offset += mix_increment;
+		mix_offset += p_increment;
+	}
+}
+
+int AudioStreamPlaybackResampled::mix(AudioFrame *p_buffer, float p_rate_scale, int p_frames) {
+	float target_rate = AudioServer::get_singleton()->get_mix_rate();
+	float playback_speed_scale = AudioServer::get_singleton()->get_playback_speed_scale();
+
+	uint64_t mix_increment = uint64_t(((get_stream_sampling_rate() * p_rate_scale * playback_speed_scale) / double(target_rate)) * double(FP_LEN));
+
+	int mixed_frames_total = -1;
+
+	constexpr uint64_t INTERNAL_BUFFER_END = uint64_t(INTERNAL_BUFFER_LEN) << FP_BITS;
+
+	int i = 0;
+	while (i < p_frames) {
+		// Mix as many frames as possible before having to refill the internal buffer.
+		int to_mix = p_frames - i;
+		if (mix_increment > 0) {
+			to_mix = MIN(uint64_t(to_mix), (INTERNAL_BUFFER_END - mix_offset + mix_increment - 1) / mix_increment);
+		}
+
+		if (mixed_frames_total == -1 && internal_buffer_end < CUBIC_INTERP_HISTORY + INTERNAL_BUFFER_LEN) {
+			// The internal buffer ends somewhere in this range, and we haven't yet recorded the number of good frames we have.
+			for (int j = 0; j < to_mix; j++) {
+				if (CUBIC_INTERP_HISTORY + uint32_t((mix_offset + mix_increment * j) >> FP_BITS) >= internal_buffer_end) {
+					mixed_frames_total = i + j;
+					break;
+				}
+			}
+		}
+
+		_resample(p_buffer + i, to_mix, mix_increment);
+		i += to_mix;
 
 		while ((mix_offset >> FP_BITS) >= INTERNAL_BUFFER_LEN) {
 			internal_buffer[0] = internal_buffer[INTERNAL_BUFFER_LEN + 0];

@@ -34,6 +34,7 @@
 #include "nav_base_iteration_2d.h"
 
 #include "core/math/rect2.h"
+#include "servers/nav_polygon_bounds.h"
 
 class NavRegion2D;
 class NavRegionIteration2D;
@@ -76,11 +77,13 @@ public:
 	Transform2D transform;
 	real_t surface_area = 0.0;
 	Rect2 bounds;
+	NavPolygonBounds<2> polygon_bounds;
 	LocalVector<Nav2D::ConnectableEdge> external_edges;
 
 	const Transform2D &get_transform() const { return transform; }
 	real_t get_surface_area() const { return surface_area; }
 	Rect2 get_bounds() const { return bounds; }
+	const NavPolygonBounds<2> &get_polygon_bounds() const { return polygon_bounds; }
 	const LocalVector<Nav2D::ConnectableEdge> &get_external_edges() const { return external_edges; }
 
 	virtual ~NavRegionIteration2D() override {

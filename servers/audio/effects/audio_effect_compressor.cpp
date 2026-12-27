@@ -67,10 +67,9 @@ void AudioEffectCompressorInstance::process(const AudioFrame *p_src_frames, Audi
 
 		float peak = MAX(s.left, s.right);
 
-		float overdb = 2.08136898f * Math::linear_to_db(peak / threshold);
-
-		if (overdb < 0.0) { //we only care about what goes over to compress
-			overdb = 0.0;
+		float overdb = 0.0;
+		if (!(peak <= threshold)) { //we only care about what goes over to compress
+			overdb = 2.08136898f * Math::linear_to_db(peak / threshold);
 		}
 
 		if (overdb - rundb > 5) { // diffeence is too large

@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/math/audio_frame.h"
 #include "core/typedefs.h"
 
 class AudioFilterSW {
@@ -67,10 +68,17 @@ public:
 		void set_filter(AudioFilterSW *p_filter, bool p_clear_history = true);
 		void process(float *p_samples, int p_amount, int p_stride = 1, bool p_interpolate = false);
 		void update_coeffs(int p_interp_buffer_len = 0);
+		// Same as calling `update_coeffs()` for both of them, which must have the same filter.
+		static void update_stereo_coeffs(Processor &r_left, Processor &r_right, int p_interp_buffer_len);
+		// Same as calling `process_one_interp()` for the left samples and then for the right ones.
+		static void process_stereo_interp(Processor &r_left, Processor &r_right, AudioFrame *p_frames, int p_amount);
 		_ALWAYS_INLINE_ void process_one(float &p_sample);
 		_ALWAYS_INLINE_ void process_one_interp(float &p_sample);
 
 		Processor();
+
+	private:
+		void _interpolate_coeffs(const Coeffs &p_new_coeffs, int p_interp_buffer_len);
 	};
 
 private:

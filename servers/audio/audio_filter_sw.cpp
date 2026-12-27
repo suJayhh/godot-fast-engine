@@ -31,6 +31,7 @@
 #include "audio_filter_sw.h"
 
 #include "core/math/math_funcs.h"
+#include "core/math/simd_config.h"
 
 void AudioFilterSW::set_mode(Mode p_mode) {
 	mode = p_mode;
@@ -230,17 +231,98 @@ void AudioFilterSW::Processor::update_coeffs(int p_interp_buffer_len) {
 	}
 
 	if (p_interp_buffer_len) { //interpolate
-		Coeffs old_coeffs = coeffs;
-		filter->prepare_coefficients(&coeffs);
-		incr_coeffs.a1 = (coeffs.a1 - old_coeffs.a1) / p_interp_buffer_len;
-		incr_coeffs.a2 = (coeffs.a2 - old_coeffs.a2) / p_interp_buffer_len;
-		incr_coeffs.b0 = (coeffs.b0 - old_coeffs.b0) / p_interp_buffer_len;
-		incr_coeffs.b1 = (coeffs.b1 - old_coeffs.b1) / p_interp_buffer_len;
-		incr_coeffs.b2 = (coeffs.b2 - old_coeffs.b2) / p_interp_buffer_len;
-		coeffs = old_coeffs;
+		Coeffs new_coeffs;
+		filter->prepare_coefficients(&new_coeffs);
+		_interpolate_coeffs(new_coeffs, p_interp_buffer_len);
 	} else {
 		filter->prepare_coefficients(&coeffs);
 	}
+}
+
+void AudioFilterSW::Processor::_interpolate_coeffs(const Coeffs &p_new_coeffs, int p_interp_buffer_len) {
+	incr_coeffs.a1 = (p_new_coeffs.a1 - coeffs.a1) / p_interp_buffer_len;
+	incr_coeffs.a2 = (p_new_coeffs.a2 - coeffs.a2) / p_interp_buffer_len;
+	incr_coeffs.b0 = (p_new_coeffs.b0 - coeffs.b0) / p_interp_buffer_len;
+	incr_coeffs.b1 = (p_new_coeffs.b1 - coeffs.b1) / p_interp_buffer_len;
+	incr_coeffs.b2 = (p_new_coeffs.b2 - coeffs.b2) / p_interp_buffer_len;
+}
+
+void AudioFilterSW::Processor::update_stereo_coeffs(Processor &r_left, Processor &r_right, int p_interp_buffer_len) {
+	ERR_FAIL_COND(!r_left.filter || r_left.filter != r_right.filter || p_interp_buffer_len <= 0);
+
+	Coeffs new_coeffs;
+	r_left.filter->prepare_coefficients(&new_coeffs);
+	r_left._interpolate_coeffs(new_coeffs, p_interp_buffer_len);
+	r_right._interpolate_coeffs(new_coeffs, p_interp_buffer_len);
+}
+
+void AudioFilterSW::Processor::process_stereo_interp(Processor &r_left, Processor &r_right, AudioFrame *p_frames, int p_amount) {
+#ifdef MATH_SSE2
+#define LOAD_PAIR(m_member) _mm_setr_pd(r_left.m_member, r_right.m_member)
+#define STORE_PAIR(m_member, m_value) \
+	_mm_storel_pd(&r_left.m_member, m_value); \
+	_mm_storeh_pd(&r_right.m_member, m_value);
+#define STORE_HISTORY(m_member, m_value) \
+	r_left.m_member = _mm_cvtsd_f64(m_value); \
+	r_right.m_member = _mm_cvtsd_f64(_mm_unpackhi_pd(m_value, m_value));
+
+	__m128d b0 = LOAD_PAIR(coeffs.b0);
+	__m128d b1 = LOAD_PAIR(coeffs.b1);
+	__m128d b2 = LOAD_PAIR(coeffs.b2);
+	__m128d a1 = LOAD_PAIR(coeffs.a1);
+	__m128d a2 = LOAD_PAIR(coeffs.a2);
+	const __m128d incr_b0 = LOAD_PAIR(incr_coeffs.b0);
+	const __m128d incr_b1 = LOAD_PAIR(incr_coeffs.b1);
+	const __m128d incr_b2 = LOAD_PAIR(incr_coeffs.b2);
+	const __m128d incr_a1 = LOAD_PAIR(incr_coeffs.a1);
+	const __m128d incr_a2 = LOAD_PAIR(incr_coeffs.a2);
+	// These have the precision of a `float`.
+	__m128d ha1 = LOAD_PAIR(ha1);
+	__m128d ha2 = LOAD_PAIR(ha2);
+	__m128d hb1 = LOAD_PAIR(hb1);
+	__m128d hb2 = LOAD_PAIR(hb2);
+
+	for (int i = 0; i < p_amount; i++) {
+		const __m128d sample = _mm_setr_pd(p_frames[i].left, p_frames[i].right);
+
+		__m128d result = _mm_add_pd(_mm_mul_pd(sample, b0), _mm_mul_pd(hb1, b1));
+		result = _mm_add_pd(result, _mm_mul_pd(hb2, b2));
+		result = _mm_add_pd(result, _mm_mul_pd(ha1, a1));
+		result = _mm_add_pd(result, _mm_mul_pd(ha2, a2));
+		const __m128 result_single = _mm_cvtpd_ps(result);
+		_mm_storel_pi(reinterpret_cast<__m64 *>(p_frames[i].levels), result_single);
+
+		ha2 = ha1;
+		hb2 = hb1;
+		hb1 = sample;
+		ha1 = _mm_cvtps_pd(result_single);
+
+		b0 = _mm_add_pd(b0, incr_b0);
+		b1 = _mm_add_pd(b1, incr_b1);
+		b2 = _mm_add_pd(b2, incr_b2);
+		a1 = _mm_add_pd(a1, incr_a1);
+		a2 = _mm_add_pd(a2, incr_a2);
+	}
+
+	STORE_PAIR(coeffs.b0, b0);
+	STORE_PAIR(coeffs.b1, b1);
+	STORE_PAIR(coeffs.b2, b2);
+	STORE_PAIR(coeffs.a1, a1);
+	STORE_PAIR(coeffs.a2, a2);
+	STORE_HISTORY(ha1, ha1);
+	STORE_HISTORY(ha2, ha2);
+	STORE_HISTORY(hb1, hb1);
+	STORE_HISTORY(hb2, hb2);
+
+#undef LOAD_PAIR
+#undef STORE_PAIR
+#undef STORE_HISTORY
+#else
+	for (int i = 0; i < p_amount; i++) {
+		r_left.process_one_interp(p_frames[i].left);
+		r_right.process_one_interp(p_frames[i].right);
+	}
+#endif
 }
 
 void AudioFilterSW::Processor::process(float *p_samples, int p_amount, int p_stride, bool p_interpolate) {

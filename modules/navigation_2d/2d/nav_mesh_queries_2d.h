@@ -52,6 +52,8 @@ public:
 		bool in_use = false;
 		uint32_t slot_index = 0;
 		AHashMap<const Nav2D::Polygon *, uint32_t> poly_to_id;
+		// The ones of `path_corridor` changed by the last query.
+		LocalVector<uint32_t> used_poly_ids;
 	};
 
 	struct NavMeshPathQueryTask2D {
@@ -138,6 +140,7 @@ public:
 
 	static void query_task_map_iteration_get_path(NavMeshPathQueryTask2D &p_query_task, const NavMapIteration2D &p_map_iteration);
 	static void _query_task_push_back_point_with_metadata(NavMeshPathQueryTask2D &p_query_task, const Vector2 &p_point, const Nav2D::Polygon *p_point_polygon);
+	static void _query_task_find_closest_polygon(const NavMeshPathQueryTask2D &p_query_task, const NavMapIteration2D &p_map_iteration, const Vector2 &p_position, const Nav2D::Polygon *&r_polygon, Vector2 &r_closest_point);
 	static void _query_task_find_start_end_positions(NavMeshPathQueryTask2D &p_query_task, const NavMapIteration2D &p_map_iteration);
 	static void _query_task_build_path_corridor(NavMeshPathQueryTask2D &p_query_task, const NavMapIteration2D &p_map_iteration);
 	static void _query_task_post_process_corridorfunnel(NavMeshPathQueryTask2D &p_query_task);

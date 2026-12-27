@@ -159,6 +159,11 @@ bool JoltPhysicsDirectSpaceState3D::_cast_motion_impl(const JPH::Shape &p_jolt_s
 				} else {
 					coeff = 0.75f;
 				}
+
+				// The safe fraction only grows from here, so this body can no longer be the closest one.
+				if (collided && lo >= r_closest_safe) {
+					break;
+				}
 			}
 		}
 

@@ -35,6 +35,7 @@
 #include "core/error/error_macros.h"
 #include "core/io/resource_loader.h"
 #include "core/math/audio_frame.h"
+#include "core/math/simd_config.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/string/string_name.h"
@@ -634,7 +635,20 @@ void AudioServer::_mix_step() {
 			}
 
 			// Apply volume and compute peak.
-			for (uint32_t j = 0; j < buffer_size; j++) {
+			uint32_t j = 0;
+#ifdef MATH_SSE2
+			const __m128 volume_simd = _mm_set1_ps(volume);
+			const __m128 abs_mask = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+			__m128 peak_simd = _mm_setzero_ps();
+			for (; j + 2 <= buffer_size; j += 2) {
+				const __m128 frames = _mm_mul_ps(_mm_loadu_ps(buf[j].levels), volume_simd);
+				_mm_storeu_ps(buf[j].levels, frames);
+				peak_simd = _mm_max_ps(_mm_and_ps(frames, abs_mask), peak_simd);
+			}
+			peak_simd = _mm_max_ps(peak_simd, _mm_movehl_ps(peak_simd, peak_simd));
+			_mm_storel_pi(reinterpret_cast<__m64 *>(peak.levels), peak_simd);
+#endif
+			for (; j < buffer_size; j++) {
 				buf[j] *= volume;
 
 				float l = Math::abs(buf[j].left);
@@ -664,7 +678,7 @@ void AudioServer::_mix_step() {
 				// If not master bus, send.
 				AudioFrame *target_buf = thread_get_channel_mix_buffer(send->index_cache, k);
 
-				for (uint32_t j = 0; j < buffer_size; j++) {
+				for (j = 0; j < buffer_size; j++) {
 					target_buf[j] += buf[j];
 				}
 			}
@@ -673,6 +687,45 @@ void AudioServer::_mix_step() {
 
 	mix_frames += buffer_size;
 	to_mix = buffer_size;
+}
+
+// Frames are processed in blocks small enough to stay in the closest cache.
+static constexpr uint32_t MIX_BLOCK_SIZE = 64;
+
+static _FORCE_INLINE_ void _apply_volume_ramp(AudioFrame *r_mixed, const AudioFrame *p_source_buf, const AudioFrame &p_vol_start, const AudioFrame &p_vol_final, uint32_t p_from, uint32_t p_amount, uint32_t p_buffer_size) {
+	// TODO: Make lerp speed buffer-size-invariant if buffer_size ever becomes a project setting to avoid very small buffer sizes causing pops due to too-fast lerps.
+	uint32_t i = 0;
+#ifdef MATH_SSE2
+	const __m128 vol_start = _mm_setr_ps(p_vol_start.left, p_vol_start.right, p_vol_start.left, p_vol_start.right);
+	const __m128 vol_final = _mm_setr_ps(p_vol_final.left, p_vol_final.right, p_vol_final.left, p_vol_final.right);
+	const __m128 size = _mm_set1_ps(p_buffer_size);
+	const __m128 one = _mm_set1_ps(1.0f);
+	const __m128i two = _mm_set1_epi32(2);
+	__m128i frame_idx = _mm_setr_epi32(p_from, p_from, p_from + 1, p_from + 1);
+	for (; i + 2 <= p_amount; i += 2) {
+		const __m128 lerp_param = _mm_div_ps(_mm_cvtepi32_ps(frame_idx), size);
+		const __m128 vol = _mm_add_ps(_mm_mul_ps(vol_final, lerp_param), _mm_mul_ps(vol_start, _mm_sub_ps(one, lerp_param)));
+		_mm_storeu_ps(r_mixed[i].levels, _mm_mul_ps(vol, _mm_loadu_ps(p_source_buf[p_from + i].levels)));
+		frame_idx = _mm_add_epi32(frame_idx, two);
+	}
+#endif
+	for (; i < p_amount; i++) {
+		const float lerp_param = (float)(p_from + i) / p_buffer_size;
+		const AudioFrame vol = p_vol_final * lerp_param + (1 - lerp_param) * p_vol_start;
+		r_mixed[i] = vol * p_source_buf[p_from + i];
+	}
+}
+
+static _FORCE_INLINE_ void _add_frames(AudioFrame *r_out_buf, const AudioFrame *p_frames, uint32_t p_amount) {
+	uint32_t i = 0;
+#ifdef MATH_SSE2
+	for (; i + 2 <= p_amount; i += 2) {
+		_mm_storeu_ps(r_out_buf[i].levels, _mm_add_ps(_mm_loadu_ps(r_out_buf[i].levels), _mm_loadu_ps(p_frames[i].levels)));
+	}
+#endif
+	for (; i < p_amount; i++) {
+		r_out_buf[i] += p_frames[i];
+	}
 }
 
 void AudioServer::_mix_step_for_channel(AudioFrame *p_out_buf, AudioFrame *p_source_buf, AudioFrame p_vol_start, AudioFrame p_vol_final, float p_attenuation_filter_cutoff_hz, float p_highshelf_gain, AudioFilterSW::Processor *p_processor_l, AudioFilterSW::Processor *p_processor_r) {
@@ -691,25 +744,23 @@ void AudioServer::_mix_step_for_channel(AudioFrame *p_out_buf, AudioFrame *p_sou
 
 		bool is_just_started = p_vol_start.left == 0 && p_vol_start.right == 0;
 		p_processor_l->set_filter(&filter, /* clear_history= */ is_just_started);
-		p_processor_l->update_coeffs(buffer_size);
 		p_processor_r->set_filter(&filter, /* clear_history= */ is_just_started);
-		p_processor_r->update_coeffs(buffer_size);
+		AudioFilterSW::Processor::update_stereo_coeffs(*p_processor_l, *p_processor_r, buffer_size);
 
-		for (unsigned int frame_idx = 0; frame_idx < buffer_size; frame_idx++) {
-			// TODO: Make lerp speed buffer-size-invariant if buffer_size ever becomes a project setting to avoid very small buffer sizes causing pops due to too-fast lerps.
-			float lerp_param = (float)frame_idx / buffer_size;
-			AudioFrame vol = p_vol_final * lerp_param + (1 - lerp_param) * p_vol_start;
-			AudioFrame mixed = vol * p_source_buf[frame_idx];
-			p_processor_l->process_one_interp(mixed.left);
-			p_processor_r->process_one_interp(mixed.right);
-			p_out_buf[frame_idx] += mixed;
+		AudioFrame mixed[MIX_BLOCK_SIZE];
+		for (uint32_t from = 0; from < buffer_size; from += MIX_BLOCK_SIZE) {
+			const uint32_t amount = MIN(buffer_size - from, (uint32_t)MIX_BLOCK_SIZE);
+			_apply_volume_ramp(mixed, p_source_buf, p_vol_start, p_vol_final, from, amount, buffer_size);
+			AudioFilterSW::Processor::process_stereo_interp(*p_processor_l, *p_processor_r, mixed, amount);
+			_add_frames(p_out_buf + from, mixed, amount);
 		}
 
 	} else {
-		for (unsigned int frame_idx = 0; frame_idx < buffer_size; frame_idx++) {
-			// TODO: Make lerp speed buffer-size-invariant if buffer_size ever becomes a project setting to avoid very small buffer sizes causing pops due to too-fast lerps.
-			float lerp_param = (float)frame_idx / buffer_size;
-			p_out_buf[frame_idx] += (p_vol_final * lerp_param + (1 - lerp_param) * p_vol_start) * p_source_buf[frame_idx];
+		AudioFrame mixed[MIX_BLOCK_SIZE];
+		for (uint32_t from = 0; from < buffer_size; from += MIX_BLOCK_SIZE) {
+			const uint32_t amount = MIN(buffer_size - from, (uint32_t)MIX_BLOCK_SIZE);
+			_apply_volume_ramp(mixed, p_source_buf, p_vol_start, p_vol_final, from, amount, buffer_size);
+			_add_frames(p_out_buf + from, mixed, amount);
 		}
 	}
 }

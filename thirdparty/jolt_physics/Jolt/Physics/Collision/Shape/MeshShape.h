@@ -191,6 +191,10 @@ private:
 	template <class Visitor>
 	void							WalkTreePerTriangle(const SubShapeIDCreator &inSubShapeIDCreator2, Visitor &ioVisitor) const;
 
+	/// Same as WalkTreePerTriangle but for a visitor that collides a shape with the triangles. Triangles that are outside of the box returned by ioVisitor.GetTriangleBox are skipped.
+	template <class Visitor>
+	void							WalkTreePerTriangleInBox(const SubShapeIDCreator &inSubShapeIDCreator2, Visitor &ioVisitor) const;
+
 	/// Decode a sub shape ID
 	inline void						DecodeSubShapeID(const SubShapeID &inSubShapeID, const void *&outTriangleBlock, uint32 &outTriangleIndex) const;
 
