@@ -434,6 +434,11 @@ Comment: metal-cpp
 Copyright: 2024, Apple Inc.
 License: Apache-2.0
 
+Files: thirdparty/mimalloc/*
+Comment: mimalloc
+Copyright: 2018-2026, Microsoft Research, Daan Leijen
+License: Expat
+
 Files: thirdparty/mingw-std-threads/*
 Comment: mingw-std-threads
 Copyright: 2016, Mega Limited

@@ -463,6 +463,7 @@ def configure_msvc(env: "SConsEnvironment"):
         "dwrite",
         "wbemuuid",
         "ntdll",
+        "synchronization",
         "hid",
         "mincore",
     ]
@@ -860,6 +861,7 @@ def configure_mingw(env: "SConsEnvironment"):
             "dwrite",
             "wbemuuid",
             "ntdll",
+            "synchronization",
             "hid",
             "mincore",
         ]

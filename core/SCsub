@@ -79,6 +79,33 @@ if env["builtin_clipper2"]:
 
     env_thirdparty.add_source_files(thirdparty_obj, thirdparty_clipper_sources)
 
+# mimalloc, a general purpose allocator which is quite faster than the ones provided by most platforms.
+# Emscripten comes with its own port, and sanitizers need to see the actual allocations.
+env.mimalloc_enabled = (
+    env["builtin_mimalloc"]
+    and env["platform"] != "web"
+    and not any(env.get(f"use_{sanitizer}san", False) for sanitizer in ["a", "l", "m", "t", "ub"])
+)
+if env.mimalloc_enabled:
+    thirdparty_mimalloc_dir = "#thirdparty/mimalloc/"
+
+    env_mimalloc = env_thirdparty.Clone()
+    env_mimalloc.Prepend(CPPPATH=[thirdparty_mimalloc_dir + "include"])
+    # Statistics and profiling hooks are left out, as they are not exposed by the engine.
+    env_mimalloc.Append(
+        CPPDEFINES=[
+            "MI_BUILD_RELEASE",
+            ("MI_DEBUG", 0),
+            ("MI_STATS", 0),
+            ("MI_PROFILE", 0),
+        ]
+    )
+    # The library is meant to be built from this single file.
+    env_mimalloc.add_source_files(thirdparty_obj, [thirdparty_mimalloc_dir + "src/static.c"])
+
+    env.Prepend(CPPPATH=[thirdparty_mimalloc_dir + "include"])
+    env.Append(CPPDEFINES=["MIMALLOC_ENABLED"])
+
 # Zlib library, can be unbundled
 if env["builtin_zlib"]:
     thirdparty_zlib_dir = "#thirdparty/zlib/"
