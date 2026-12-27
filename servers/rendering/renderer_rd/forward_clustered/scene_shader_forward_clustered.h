@@ -189,8 +189,8 @@ public:
 		};
 
 		struct PipelineKey {
-			RD::VertexFormatID vertex_format_id;
-			RD::FramebufferFormatID framebuffer_format_id;
+			RD::VertexFormatID vertex_format_id = 0;
+			RD::FramebufferFormatID framebuffer_format_id = 0;
 			RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_MAX;
 			RSE::PrimitiveType primitive_type = RSE::PRIMITIVE_MAX;
 			PipelineVersion version = PipelineVersion::PIPELINE_VERSION_MAX;
@@ -212,6 +212,20 @@ public:
 				h = hash_murmur3_one_32(wireframe, h);
 				h = hash_murmur3_one_32(ubershader, h);
 				return hash_fmix32(h);
+			}
+
+			_FORCE_INLINE_ bool operator!=(const PipelineKey &p_other) const {
+				return vertex_format_id != p_other.vertex_format_id ||
+						framebuffer_format_id != p_other.framebuffer_format_id ||
+						cull_mode != p_other.cull_mode ||
+						primitive_type != p_other.primitive_type ||
+						version != p_other.version ||
+						color_pass_flags != p_other.color_pass_flags ||
+						shader_specialization.packed_0 != p_other.shader_specialization.packed_0 ||
+						shader_specialization.packed_1 != p_other.shader_specialization.packed_1 ||
+						shader_specialization.packed_2 != p_other.shader_specialization.packed_2 ||
+						wireframe != p_other.wireframe ||
+						ubershader != p_other.ubershader;
 			}
 		};
 

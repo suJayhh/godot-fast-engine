@@ -219,6 +219,9 @@ bool RenderingLightCuller::_prepare_light(const RendererSceneCull::Instance &p_i
 			// Replace frustum arguments with cascade's.
 			LightCullPlanes &destination = data.directional_cull_planes[p_directional_light_id].planes[i];
 			visible = _add_light_camera_planes(destination, lsource, { cull_planes, frustum_points });
+#ifdef MATH_SSE2
+			destination.plane_groups.set_planes(destination.cull_planes, destination.num_cull_planes);
+#endif
 		}
 	}
 
@@ -237,6 +240,9 @@ bool RenderingLightCuller::cull_directional_light(const RendererSceneCull::Insta
 
 	LightCullPlanes &cull_planes = data.directional_cull_planes[p_directional_light_id].planes[p_cascade];
 
+#if defined(MATH_SSE2) && !defined(LIGHT_CULLER_DEBUG_DIRECTIONAL_LIGHT)
+	return !cull_planes.plane_groups.is_projection_outside(p_bound.bounds);
+#else
 	Vector3 mins = Vector3(p_bound.bounds[0], p_bound.bounds[1], p_bound.bounds[2]);
 	Vector3 maxs = Vector3(p_bound.bounds[3], p_bound.bounds[4], p_bound.bounds[5]);
 	AABB bb(mins, maxs - mins);
@@ -254,6 +260,7 @@ bool RenderingLightCuller::cull_directional_light(const RendererSceneCull::Insta
 	}
 
 	return true;
+#endif
 }
 
 void RenderingLightCuller::cull_regular_light(PagedArray<RendererSceneCull::Instance *> &r_instance_shadow_cull_result) {

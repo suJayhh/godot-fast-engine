@@ -33,6 +33,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/math/projection.h"
+#include "core/math/simd_config.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 
@@ -87,7 +88,7 @@ void RaycastOcclusionCull::RaycastHZBuffer::update_camera_rays(const Transform3D
 	td.thread_count = WorkerThreadPool::get_singleton()->get_thread_count();
 
 	td.z_near = -p_near_bottom_left.z;
-	td.z_far = p_z_far * 1.05f;
+	td.z_far = _get_ray_length(p_z_far);
 	td.camera_pos = p_cam_transform.origin;
 	td.camera_dir = -p_cam_transform.basis.get_column(2);
 	td.camera_orthogonal = p_cam_orthogonal;
@@ -106,6 +107,12 @@ void RaycastOcclusionCull::RaycastHZBuffer::update_camera_rays(const Transform3D
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 }
 
+void RaycastOcclusionCull::RaycastHZBuffer::clear_occlusion(real_t p_z_far) {
+	const float ray_length = _get_ray_length(p_z_far);
+	debug_tex_range = ray_length;
+	set_uniform_depth(ray_length);
+}
+
 void RaycastOcclusionCull::RaycastHZBuffer::_camera_rays_threaded(uint32_t p_thread, const CameraRayThreadData *p_data) {
 	uint32_t total_tiles = camera_rays_tile_count;
 	uint32_t total_threads = p_data->thread_count;
@@ -117,42 +124,82 @@ void RaycastOcclusionCull::RaycastHZBuffer::_camera_rays_threaded(uint32_t p_thr
 void RaycastOcclusionCull::RaycastHZBuffer::_generate_camera_rays(const CameraRayThreadData *p_data, int p_from, int p_to) {
 	const Size2i &buffer_size = sizes[0];
 
+	// Every component has its own loop over the rays, so they can be vectorized.
 	for (int i = p_from; i < p_to; i++) {
 		CameraRayTile &tile = camera_rays[i];
 		int tile_x = (i % tile_grid_size.x) * TILE_SIZE;
 		int tile_y = (i / tile_grid_size.x) * TILE_SIZE;
 
+		float u[TILE_RAYS];
+		float v[TILE_RAYS];
 		for (int j = 0; j < TILE_RAYS; j++) {
-			int x = tile_x + j % TILE_SIZE;
-			int y = tile_y + j / TILE_SIZE;
+			u[j] = (float(tile_x + j % TILE_SIZE) + 0.5f) / buffer_size.x;
+			v[j] = (float(tile_y + j / TILE_SIZE) + 0.5f) / buffer_size.y;
+		}
 
-			float u = (float(x) + 0.5f) / buffer_size.x;
-			float v = (float(y) + 0.5f) / buffer_size.y;
-			Vector3 pixel_pos = p_data->pixel_corner + u * p_data->pixel_u_interp + v * p_data->pixel_v_interp;
-
-			tile.ray.tnear[j] = p_data->z_near;
-
-			Vector3 dir;
-			if (p_data->camera_orthogonal) {
-				dir = p_data->camera_dir;
-				tile.ray.org_x[j] = pixel_pos.x - dir.x * p_data->z_near;
-				tile.ray.org_y[j] = pixel_pos.y - dir.y * p_data->z_near;
-				tile.ray.org_z[j] = pixel_pos.z - dir.z * p_data->z_near;
-			} else {
-				dir = (pixel_pos - p_data->camera_pos).normalized();
-				tile.ray.org_x[j] = p_data->camera_pos.x;
-				tile.ray.org_y[j] = p_data->camera_pos.y;
-				tile.ray.org_z[j] = p_data->camera_pos.z;
-				tile.ray.tnear[j] /= dir.dot(p_data->camera_dir);
+		real_t pixel_pos[3][TILE_RAYS];
+		for (int axis = 0; axis < 3; axis++) {
+			const real_t corner = p_data->pixel_corner[axis];
+			const real_t u_interp = p_data->pixel_u_interp[axis];
+			const real_t v_interp = p_data->pixel_v_interp[axis];
+			for (int j = 0; j < TILE_RAYS; j++) {
+				pixel_pos[axis][j] = corner + u_interp * u[j] + v_interp * v[j];
 			}
+		}
 
-			tile.ray.dir_x[j] = dir.x;
-			tile.ray.dir_y[j] = dir.y;
-			tile.ray.dir_z[j] = dir.z;
+		const Vector3 camera_dir = p_data->camera_dir;
+		if (p_data->camera_orthogonal) {
+			for (int j = 0; j < TILE_RAYS; j++) {
+				tile.ray.org_x[j] = pixel_pos[0][j] - camera_dir.x * p_data->z_near;
+				tile.ray.org_y[j] = pixel_pos[1][j] - camera_dir.y * p_data->z_near;
+				tile.ray.org_z[j] = pixel_pos[2][j] - camera_dir.z * p_data->z_near;
+				tile.ray.dir_x[j] = camera_dir.x;
+				tile.ray.dir_y[j] = camera_dir.y;
+				tile.ray.dir_z[j] = camera_dir.z;
+				tile.ray.tnear[j] = p_data->z_near;
+			}
+		} else {
+			const Vector3 camera_pos = p_data->camera_pos;
+			int j = 0;
+#ifdef MATH_SSE2
+			const __m128 dir_x = _mm_set1_ps(camera_dir.x);
+			const __m128 dir_y = _mm_set1_ps(camera_dir.y);
+			const __m128 dir_z = _mm_set1_ps(camera_dir.z);
+			for (; j < TILE_RAYS; j += 4) {
+				__m128 x = _mm_sub_ps(_mm_loadu_ps(&pixel_pos[0][j]), _mm_set1_ps(camera_pos.x));
+				__m128 y = _mm_sub_ps(_mm_loadu_ps(&pixel_pos[1][j]), _mm_set1_ps(camera_pos.y));
+				__m128 z = _mm_sub_ps(_mm_loadu_ps(&pixel_pos[2][j]), _mm_set1_ps(camera_pos.z));
+				const __m128 length_squared = _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, x), _mm_mul_ps(y, y)), _mm_mul_ps(z, z));
+				const __m128 length = _mm_sqrt_ps(length_squared);
+				// Same as `Vector3::normalize()`, which gives a zero vector if there's no length.
+				const __m128 has_length = _mm_cmpneq_ps(length_squared, _mm_setzero_ps());
+				x = _mm_and_ps(_mm_div_ps(x, length), has_length);
+				y = _mm_and_ps(_mm_div_ps(y, length), has_length);
+				z = _mm_and_ps(_mm_div_ps(z, length), has_length);
+				_mm_storeu_ps(&tile.ray.dir_x[j], x);
+				_mm_storeu_ps(&tile.ray.dir_y[j], y);
+				_mm_storeu_ps(&tile.ray.dir_z[j], z);
+				const __m128 dot = _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, dir_x), _mm_mul_ps(y, dir_y)), _mm_mul_ps(z, dir_z));
+				_mm_storeu_ps(&tile.ray.tnear[j], _mm_div_ps(_mm_set1_ps(p_data->z_near), dot));
+			}
+#endif
+			for (; j < TILE_RAYS; j++) {
+				const Vector3 dir = (Vector3(pixel_pos[0][j], pixel_pos[1][j], pixel_pos[2][j]) - camera_pos).normalized();
+				tile.ray.dir_x[j] = dir.x;
+				tile.ray.dir_y[j] = dir.y;
+				tile.ray.dir_z[j] = dir.z;
+				tile.ray.tnear[j] = p_data->z_near / dir.dot(camera_dir);
+			}
+			for (j = 0; j < TILE_RAYS; j++) {
+				tile.ray.org_x[j] = camera_pos.x;
+				tile.ray.org_y[j] = camera_pos.y;
+				tile.ray.org_z[j] = camera_pos.z;
+			}
+		}
 
+		for (int j = 0; j < TILE_RAYS; j++) {
 			tile.ray.tfar[j] = p_data->z_far;
 			tile.ray.time[j] = 0.0f;
-
 			tile.ray.flags[j] = 0;
 			tile.ray.mask[j] = ~0U;
 			tile.hit.geomID[j] = RTC_INVALID_GEOMETRY_ID;
@@ -166,17 +213,18 @@ void RaycastOcclusionCull::RaycastHZBuffer::sort_rays(const Vector3 &p_camera_di
 	Size2i buffer_size = sizes[0];
 	for (int i = 0; i < tile_grid_size.y; i++) {
 		for (int j = 0; j < tile_grid_size.x; j++) {
-			for (int tile_i = 0; tile_i < TILE_SIZE; tile_i++) {
-				for (int tile_j = 0; tile_j < TILE_SIZE; tile_j++) {
-					int x = j * TILE_SIZE + tile_j;
-					int y = i * TILE_SIZE + tile_i;
-					if (x >= buffer_size.x || y >= buffer_size.y) {
-						continue;
+			const float *depths = camera_rays[i * tile_grid_size.x + j].ray.tfar;
+			const int x = j * TILE_SIZE;
+			const int width = MIN(TILE_SIZE, buffer_size.x - x);
+			const int height = MIN(TILE_SIZE, buffer_size.y - i * TILE_SIZE);
+			for (int tile_i = 0; tile_i < height; tile_i++) {
+				float *row = &mips[0][(i * TILE_SIZE + tile_i) * buffer_size.x + x];
+				if (likely(width == TILE_SIZE)) {
+					memcpy(row, depths + tile_i * TILE_SIZE, sizeof(float) * TILE_SIZE);
+				} else {
+					for (int tile_j = 0; tile_j < width; tile_j++) {
+						row[tile_j] = depths[tile_i * TILE_SIZE + tile_j];
 					}
-					int k = tile_i * TILE_SIZE + tile_j;
-					int tile_index = i * tile_grid_size.x + j;
-
-					mips[0][y * buffer_size.x + x] = camera_rays[tile_index].ray.tfar[k];
 				}
 			}
 		}
@@ -487,13 +535,14 @@ void RaycastOcclusionCull::Scenario::_raycast(uint32_t p_idx, const RaycastThrea
 	rtcIntersect16((const int *)&p_raycast_data->masks[p_idx * TILE_RAYS], ebr_scene[current_scene_idx], &p_raycast_data->rays[p_idx], &args);
 }
 
+bool RaycastOcclusionCull::Scenario::can_raycast() const {
+	// Embree is initialized on demand when there is some scenario with occluders in it.
+	return raycast_singleton->ebr_device != nullptr && ebr_scene[current_scene_idx] != nullptr;
+}
+
 void RaycastOcclusionCull::Scenario::raycast(CameraRayTile *r_rays, const uint32_t *p_valid_masks, uint32_t p_tile_count) const {
 	ERR_FAIL_NULL(singleton);
-	if (raycast_singleton->ebr_device == nullptr) {
-		return; // Embree is initialized on demand when there is some scenario with occluders in it.
-	}
-
-	if (ebr_scene[current_scene_idx] == nullptr) {
+	if (!can_raycast()) {
 		return;
 	}
 
@@ -606,6 +655,12 @@ void RaycastOcclusionCull::buffer_update(RID p_buffer, const Transform3D &p_cam_
 
 	Scenario &scenario = scenarios[buffer.scenario_rid];
 	scenario.update();
+
+	if (!scenario.can_raycast()) {
+		// There are no occluders, so all the rays would reach their maximum distance.
+		buffer.clear_occlusion(p_cam_projection.get_z_far());
+		return;
+	}
 
 	Rect2 vp_rect = _get_viewport_rect(p_cam_projection);
 	Vector2 bottom_left = vp_rect.position;

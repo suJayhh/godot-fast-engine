@@ -75,12 +75,18 @@ void RendererCanvasRenderRD::_update_transform_2d_to_mat2x4(const Transform2D &p
 }
 
 void RendererCanvasRenderRD::_update_transform_2d_to_mat2x3(const Transform2D &p_transform, float *p_mat2x3) {
+#ifdef MATH_SSE2
+	// Same layout. The blocks have the same size as when they are read later.
+	_mm_storeu_ps(p_mat2x3, _mm_loadu_ps(&p_transform.columns[0].x));
+	_mm_storel_epi64((__m128i *)(p_mat2x3 + 4), _mm_loadl_epi64((const __m128i *)&p_transform.columns[2].x));
+#else
 	p_mat2x3[0] = p_transform.columns[0][0];
 	p_mat2x3[1] = p_transform.columns[0][1];
 	p_mat2x3[2] = p_transform.columns[1][0];
 	p_mat2x3[3] = p_transform.columns[1][1];
 	p_mat2x3[4] = p_transform.columns[2][0];
 	p_mat2x3[5] = p_transform.columns[2][1];
+#endif
 }
 
 void RendererCanvasRenderRD::_update_transform_to_mat4(const Transform3D &p_transform, float *p_mat4) {
@@ -494,8 +500,14 @@ RID RendererCanvasRenderRD::_get_pipeline_specialization_or_ubershader(CanvasSha
 
 		bool wait_for_compilation = r_pipeline_key.ubershader || ubershader_iterations == 1;
 		RSE::PipelineSource source = RSE::PIPELINE_SOURCE_CANVAS;
+		if (state.current_pipeline_shader_data == p_shader_data && state.current_pipeline_key == r_pipeline_key) {
+			return state.current_pipeline;
+		}
 		RID pipeline = p_shader_data->pipeline_hash_map.get_pipeline(r_pipeline_key, r_pipeline_key.hash(), wait_for_compilation, source);
 		if (pipeline.is_valid()) {
+			state.current_pipeline_shader_data = p_shader_data;
+			state.current_pipeline_key = r_pipeline_key;
+			state.current_pipeline = pipeline;
 			return pipeline;
 		}
 
@@ -916,6 +928,7 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 	}
 
 	texture_info_map.clear();
+	last_texture_info = nullptr;
 
 	// Save the previous instance data pointer in case more items are rendered in the same frame.
 	state.prev_instance_data = state.instance_data;
@@ -2198,6 +2211,13 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 		for (int i = 0; i < p_item_count; i++) {
 			Item *ci = items[i];
 
+			if (likely(i + 6 < p_item_count)) {
+				items[i + 6]->prefetch();
+				const Item::Command *next_command = items[i + 3]->commands;
+				prefetch_read(next_command);
+				prefetch_read(reinterpret_cast<const uint8_t *>(next_command) + 64);
+			}
+
 			if (ci->final_clip_owner != current_batch->clip) {
 				current_batch = _new_batch(batch_broken);
 				current_batch->clip = ci->final_clip_owner;
@@ -2300,6 +2320,8 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 
 	Item *current_clip = nullptr;
 	state.current_batch_uniform_set = RID();
+	state.current_batch_tex_info = nullptr;
+	state.current_pipeline_shader_data = nullptr;
 
 	for (uint32_t i = 0; i <= state.current_batch_index; i++) {
 		Batch *current_batch = &state.canvas_instance_batches[i];
@@ -2339,6 +2361,75 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 
 	state.current_batch_index = 0;
 	state.canvas_instance_batches.clear();
+}
+
+void RendererCanvasRenderRD::_write_rect_instance(InstanceData &r_instance_data, const InstanceData &p_template_instance, const Color &p_modulation, const Rect2 &p_dst_rect, const Rect2 &p_src_rect, uint32_t p_flags) {
+	// This is memory of the GPU, so it must never be read, and it's faster to write it completely and in order.
+#ifdef MATH_SSE2
+	float *target = r_instance_data.world;
+	const __m128 zero = _mm_setzero_ps();
+	_mm_storeu_ps(target, _mm_loadu_ps(p_template_instance.world));
+	_mm_storeu_ps(target + 4, _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(p_template_instance.world + 4)))); // The last 2 are `ninepatch_pixel_size`.
+	_mm_storeu_ps(r_instance_data.modulation, _mm_loadu_ps(&p_modulation.r));
+	_mm_storeu_ps(r_instance_data.ninepatch_margins, zero);
+	_mm_storeu_ps(r_instance_data.dst_rect, _mm_loadu_ps(&p_dst_rect.position.x));
+	_mm_storeu_ps(r_instance_data.src_rect, _mm_loadu_ps(&p_src_rect.position.x));
+	_mm_storeu_si128((__m128i *)r_instance_data.pad, _mm_setr_epi32(0, 0, p_flags, p_template_instance.instance_uniforms_ofs));
+	_mm_storeu_si128((__m128i *)r_instance_data.lights, _mm_setr_epi32(p_template_instance.lights[0], p_template_instance.lights[1], p_template_instance.lights[2], p_template_instance.lights[3]));
+	static_assert(offsetof(InstanceData, ninepatch_pixel_size) == 24 && offsetof(InstanceData, pad) == 96 && offsetof(InstanceData, flags) == 104 && offsetof(InstanceData, instance_uniforms_ofs) == 108 && sizeof(InstanceData) == 128);
+#else
+	InstanceData instance_data = p_template_instance;
+
+	instance_data.modulation[0] = p_modulation.r;
+	instance_data.modulation[1] = p_modulation.g;
+	instance_data.modulation[2] = p_modulation.b;
+	instance_data.modulation[3] = p_modulation.a;
+
+	instance_data.src_rect[0] = p_src_rect.position.x;
+	instance_data.src_rect[1] = p_src_rect.position.y;
+	instance_data.src_rect[2] = p_src_rect.size.width;
+	instance_data.src_rect[3] = p_src_rect.size.height;
+
+	instance_data.dst_rect[0] = p_dst_rect.position.x;
+	instance_data.dst_rect[1] = p_dst_rect.position.y;
+	instance_data.dst_rect[2] = p_dst_rect.size.width;
+	instance_data.dst_rect[3] = p_dst_rect.size.height;
+
+	instance_data.flags = p_flags;
+
+	memcpy(&r_instance_data, &instance_data, sizeof(InstanceData));
+#endif
+}
+
+void RendererCanvasRenderRD::_advance_batch(bool &r_batch_broken, Batch *&r_current_batch) {
+	r_current_batch->instance_count++;
+	state.instance_data_index++;
+	if (state.instance_data_index >= state.max_instances_per_buffer) {
+		RD::get_singleton()->buffer_flush(r_current_batch->instance_buffer);
+		state.instance_data = nullptr;
+		_allocate_instance_buffer();
+		state.instance_data_index = 0;
+		r_batch_broken = false; // Force a new batch to be created
+		r_current_batch = _new_batch(r_batch_broken);
+		r_current_batch->instance_buffer = state.instance_buffers._get(0);
+	}
+}
+
+RendererCanvasRenderRD::TextureInfo *RendererCanvasRenderRD::_get_texture_info(RID p_texture, TextureState &p_state) {
+	// Usually it's the same texture as in the last command.
+	if (likely(last_texture_info != nullptr && last_texture_state == p_state)) {
+		return last_texture_info;
+	}
+
+	TextureInfo *texture_info = texture_info_map.getptr(p_state);
+	if (!texture_info) {
+		texture_info = &texture_info_map.insert(p_state, TextureInfo())->value;
+		_prepare_batch_texture_info(p_texture, p_state, texture_info);
+	}
+
+	last_texture_state = p_state;
+	last_texture_info = texture_info;
+	return texture_info;
 }
 
 void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTarget p_render_target, const Transform2D &p_base_transform, Item *&r_current_clip, Light *p_lights, bool &r_batch_broken, bool &r_sdf_used, Batch *&r_current_batch) {
@@ -2397,6 +2488,9 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 		r_current_batch->use_lighting = use_lighting;
 	}
 
+	const Item::CommandRect *previous_rect = nullptr; // Only if the previous command is also a rect.
+	Color rect_modulate; // Color of the previous rect.
+
 	const Item::Command *c = p_item->commands;
 	while (c) {
 		if (skipping && c->type != Item::Command::TYPE_ANIMATION_SLICE) {
@@ -2404,132 +2498,120 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 			continue;
 		}
 
+		if (c->type != Item::Command::TYPE_RECT) {
+			previous_rect = nullptr;
+		}
+
 		switch (c->type) {
 			case Item::Command::TYPE_RECT: {
 				const Item::CommandRect *rect = static_cast<const Item::CommandRect *>(c);
 
-				// 1: If commands are different, start a new batch.
-				if (r_current_batch->command_type != Item::Command::TYPE_RECT) {
-					r_current_batch = _new_batch(r_batch_broken);
-					r_current_batch->command_type = Item::Command::TYPE_RECT;
-					r_current_batch->command = c;
-					// default variant
-					r_current_batch->shader_variant = SHADER_VARIANT_QUAD;
-					r_current_batch->render_primitive = RD::RENDER_PRIMITIVE_TRIANGLES;
-					r_current_batch->flags = 0;
-				}
+				TextureInfo *tex_info;
+				if (previous_rect && rect->texture == previous_rect->texture && rect->flags == previous_rect->flags && rect->px_range == previous_rect->px_range && rect->outline == previous_rect->outline && !(rect->flags & CANVAS_RECT_LCD)) {
+					// This is common, as it's the case for most of the characters in a text. The batch can't change.
+					tex_info = r_current_batch->tex_info;
+					if (rect->modulate != previous_rect->modulate) {
+						rect_modulate = rect->modulate * base_color;
+						if (use_linear_colors) {
+							rect_modulate = rect_modulate.srgb_to_linear();
+						}
+					}
+				} else {
+					// 1: If commands are different, start a new batch.
+					if (r_current_batch->command_type != Item::Command::TYPE_RECT) {
+						r_current_batch = _new_batch(r_batch_broken);
+						r_current_batch->command_type = Item::Command::TYPE_RECT;
+						r_current_batch->command = c;
+						// default variant
+						r_current_batch->shader_variant = SHADER_VARIANT_QUAD;
+						r_current_batch->render_primitive = RD::RENDER_PRIMITIVE_TRIANGLES;
+						r_current_batch->flags = 0;
+					}
 
-				RSE::CanvasItemTextureRepeat rect_repeat = texture_repeat;
-				if (bool(rect->flags & CANVAS_RECT_TILE)) {
-					rect_repeat = RSE::CanvasItemTextureRepeat::CANVAS_ITEM_TEXTURE_REPEAT_ENABLED;
-				}
+					RSE::CanvasItemTextureRepeat rect_repeat = texture_repeat;
+					if (bool(rect->flags & CANVAS_RECT_TILE)) {
+						rect_repeat = RSE::CanvasItemTextureRepeat::CANVAS_ITEM_TEXTURE_REPEAT_ENABLED;
+					}
 
-				Color modulated = rect->modulate * base_color;
-				if (use_linear_colors) {
-					modulated = modulated.srgb_to_linear();
-				}
+					rect_modulate = rect->modulate * base_color;
+					if (use_linear_colors) {
+						rect_modulate = rect_modulate.srgb_to_linear();
+					}
 
-				bool has_blend = bool(rect->flags & CANVAS_RECT_LCD);
-				// Start a new batch if the blend mode has changed,
-				// or blend mode is enabled and the modulation has changed.
-				if (has_blend != r_current_batch->has_blend || (has_blend && modulated != r_current_batch->modulate)) {
-					r_current_batch = _new_batch(r_batch_broken);
-					r_current_batch->has_blend = has_blend;
-					r_current_batch->modulate = modulated;
-					r_current_batch->shader_variant = SHADER_VARIANT_QUAD;
-					r_current_batch->render_primitive = RD::RENDER_PRIMITIVE_TRIANGLES;
-				}
+					bool has_blend = bool(rect->flags & CANVAS_RECT_LCD);
+					// Start a new batch if the blend mode has changed,
+					// or blend mode is enabled and the modulation has changed.
+					if (has_blend != r_current_batch->has_blend || (has_blend && rect_modulate != r_current_batch->modulate)) {
+						r_current_batch = _new_batch(r_batch_broken);
+						r_current_batch->has_blend = has_blend;
+						r_current_batch->modulate = rect_modulate;
+						r_current_batch->shader_variant = SHADER_VARIANT_QUAD;
+						r_current_batch->render_primitive = RD::RENDER_PRIMITIVE_TRIANGLES;
+					}
 
-				bool has_msdf = bool(rect->flags & CANVAS_RECT_MSDF);
-				TextureState tex_state(rect->texture, texture_filter, rect_repeat, has_msdf, use_linear_colors);
-				TextureInfo *tex_info = texture_info_map.getptr(tex_state);
-				if (!tex_info) {
-					tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
-					_prepare_batch_texture_info(rect->texture, tex_state, tex_info);
-				}
+					bool has_msdf = bool(rect->flags & CANVAS_RECT_MSDF);
+					TextureState tex_state(rect->texture, texture_filter, rect_repeat, has_msdf, use_linear_colors);
+					tex_info = _get_texture_info(rect->texture, tex_state);
 
-				if (has_msdf != r_current_batch->use_msdf || rect->px_range != r_current_batch->msdf_pix_range || rect->outline != r_current_batch->msdf_outline) {
-					r_current_batch = _new_batch(r_batch_broken);
-					r_current_batch->use_msdf = has_msdf;
-					r_current_batch->msdf_pix_range = rect->px_range;
-					r_current_batch->msdf_outline = rect->outline;
-				}
+					if (has_msdf != r_current_batch->use_msdf || rect->px_range != r_current_batch->msdf_pix_range || rect->outline != r_current_batch->msdf_outline) {
+						r_current_batch = _new_batch(r_batch_broken);
+						r_current_batch->use_msdf = has_msdf;
+						r_current_batch->msdf_pix_range = rect->px_range;
+						r_current_batch->msdf_outline = rect->outline;
+					}
 
-				bool has_lcd = bool(rect->flags & CANVAS_RECT_LCD);
-				if (has_lcd != r_current_batch->use_lcd) {
-					r_current_batch = _new_batch(r_batch_broken);
-					r_current_batch->use_lcd = has_lcd;
-				}
+					bool has_lcd = bool(rect->flags & CANVAS_RECT_LCD);
+					if (has_lcd != r_current_batch->use_lcd) {
+						r_current_batch = _new_batch(r_batch_broken);
+						r_current_batch->use_lcd = has_lcd;
+					}
 
-				if (r_current_batch->tex_info != tex_info) {
-					r_current_batch = _new_batch(r_batch_broken);
-					r_current_batch->tex_info = tex_info;
+					if (r_current_batch->tex_info != tex_info) {
+						r_current_batch = _new_batch(r_batch_broken);
+						r_current_batch->tex_info = tex_info;
+					}
 				}
+				previous_rect = rect;
 
-				InstanceData *instance_data = new_instance_data(*r_current_batch, template_instance);
-				Rect2 src_rect;
-				Rect2 dst_rect;
+				Rect2 src_rect(0, 0, 1, 1);
+				Rect2 dst_rect = rect->rect;
+				uint32_t flags = template_instance.flags;
+
+				if (dst_rect.size.width < 0) {
+					dst_rect.position.x += dst_rect.size.width;
+					dst_rect.size.width *= -1;
+				}
+				if (dst_rect.size.height < 0) {
+					dst_rect.position.y += dst_rect.size.height;
+					dst_rect.size.height *= -1;
+				}
 
 				if (rect->texture.is_valid()) {
-					src_rect = (rect->flags & CANVAS_RECT_REGION) ? Rect2(rect->source.position * tex_info->texpixel_size, rect->source.size * tex_info->texpixel_size) : Rect2(0, 0, 1, 1);
-					dst_rect = Rect2(rect->rect.position, rect->rect.size);
-
-					if (dst_rect.size.width < 0) {
-						dst_rect.position.x += dst_rect.size.width;
-						dst_rect.size.width *= -1;
-					}
-					if (dst_rect.size.height < 0) {
-						dst_rect.position.y += dst_rect.size.height;
-						dst_rect.size.height *= -1;
+					if (rect->flags & CANVAS_RECT_REGION) {
+						src_rect = Rect2(rect->source.position * tex_info->texpixel_size, rect->source.size * tex_info->texpixel_size);
 					}
 
-					if (rect->flags & CANVAS_RECT_FLIP_H) {
-						src_rect.size.x *= -1;
-					}
+					if (rect->flags & (CANVAS_RECT_FLIP_H | CANVAS_RECT_FLIP_V | CANVAS_RECT_TRANSPOSE | CANVAS_RECT_CLIP_UV)) {
+						if (rect->flags & CANVAS_RECT_FLIP_H) {
+							src_rect.size.x *= -1;
+						}
 
-					if (rect->flags & CANVAS_RECT_FLIP_V) {
-						src_rect.size.y *= -1;
-					}
+						if (rect->flags & CANVAS_RECT_FLIP_V) {
+							src_rect.size.y *= -1;
+						}
 
-					if (rect->flags & CANVAS_RECT_TRANSPOSE) {
-						instance_data->flags |= INSTANCE_FLAGS_TRANSPOSE_RECT;
-					}
+						if (rect->flags & CANVAS_RECT_TRANSPOSE) {
+							flags |= INSTANCE_FLAGS_TRANSPOSE_RECT;
+						}
 
-					if (rect->flags & CANVAS_RECT_CLIP_UV) {
-						instance_data->flags |= INSTANCE_FLAGS_CLIP_RECT_UV;
+						if (rect->flags & CANVAS_RECT_CLIP_UV) {
+							flags |= INSTANCE_FLAGS_CLIP_RECT_UV;
+						}
 					}
-
-				} else {
-					dst_rect = Rect2(rect->rect.position, rect->rect.size);
-
-					if (dst_rect.size.width < 0) {
-						dst_rect.position.x += dst_rect.size.width;
-						dst_rect.size.width *= -1;
-					}
-					if (dst_rect.size.height < 0) {
-						dst_rect.position.y += dst_rect.size.height;
-						dst_rect.size.height *= -1;
-					}
-
-					src_rect = Rect2(0, 0, 1, 1);
 				}
 
-				instance_data->modulation[0] = modulated.r;
-				instance_data->modulation[1] = modulated.g;
-				instance_data->modulation[2] = modulated.b;
-				instance_data->modulation[3] = modulated.a;
-
-				instance_data->src_rect[0] = src_rect.position.x;
-				instance_data->src_rect[1] = src_rect.position.y;
-				instance_data->src_rect[2] = src_rect.size.width;
-				instance_data->src_rect[3] = src_rect.size.height;
-
-				instance_data->dst_rect[0] = dst_rect.position.x;
-				instance_data->dst_rect[1] = dst_rect.position.y;
-				instance_data->dst_rect[2] = dst_rect.size.width;
-				instance_data->dst_rect[3] = dst_rect.size.height;
-
-				_add_to_batch(r_batch_broken, r_current_batch);
+				_write_rect_instance(state.instance_data[state.instance_data_index], template_instance, rect_modulate, dst_rect, src_rect, flags);
+				_advance_batch(r_batch_broken, r_current_batch);
 			} break;
 
 			case Item::Command::TYPE_NINEPATCH: {
@@ -2548,11 +2630,7 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 				}
 
 				TextureState tex_state(np->texture, texture_filter, texture_repeat, false, use_linear_colors);
-				TextureInfo *tex_info = texture_info_map.getptr(tex_state);
-				if (!tex_info) {
-					tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
-					_prepare_batch_texture_info(np->texture, tex_state, tex_info);
-				}
+				TextureInfo *tex_info = _get_texture_info(np->texture, tex_state);
 
 				if (r_current_batch->tex_info != tex_info) {
 					r_current_batch = _new_batch(r_batch_broken);
@@ -2624,11 +2702,7 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 				r_current_batch->use_lcd = false;
 
 				TextureState tex_state(polygon->texture, texture_filter, texture_repeat, false, use_linear_colors);
-				TextureInfo *tex_info = texture_info_map.getptr(tex_state);
-				if (!tex_info) {
-					tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
-					_prepare_batch_texture_info(polygon->texture, tex_state, tex_info);
-				}
+				TextureInfo *tex_info = _get_texture_info(polygon->texture, tex_state);
 
 				if (r_current_batch->tex_info != tex_info) {
 					r_current_batch = _new_batch(r_batch_broken);
@@ -2689,11 +2763,7 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 				}
 
 				TextureState tex_state(primitive->texture, texture_filter, texture_repeat, false, use_linear_colors);
-				TextureInfo *tex_info = texture_info_map.getptr(tex_state);
-				if (!tex_info) {
-					tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
-					_prepare_batch_texture_info(primitive->texture, tex_state, tex_info);
-				}
+				TextureInfo *tex_info = _get_texture_info(primitive->texture, tex_state);
 
 				if (r_current_batch->tex_info != tex_info) {
 					r_current_batch = _new_batch(r_batch_broken);
@@ -2757,11 +2827,7 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 				if (c->type == Item::Command::TYPE_MESH) {
 					const Item::CommandMesh *m = static_cast<const Item::CommandMesh *>(c);
 					TextureState tex_state(m->texture, texture_filter, texture_repeat, false, use_linear_colors);
-					TextureInfo *tex_info = texture_info_map.getptr(tex_state);
-					if (!tex_info) {
-						tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
-						_prepare_batch_texture_info(m->texture, tex_state, tex_info);
-					}
+					TextureInfo *tex_info = _get_texture_info(m->texture, tex_state);
 					r_current_batch->tex_info = tex_info;
 					instance_data = new_instance_data(*r_current_batch, template_instance, true);
 
@@ -2784,11 +2850,7 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 					}
 
 					TextureState tex_state(mm->texture, texture_filter, texture_repeat, false, use_linear_colors);
-					TextureInfo *tex_info = texture_info_map.getptr(tex_state);
-					if (!tex_info) {
-						tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
-						_prepare_batch_texture_info(mm->texture, tex_state, tex_info);
-					}
+					TextureInfo *tex_info = _get_texture_info(mm->texture, tex_state);
 					r_current_batch->tex_info = tex_info;
 					instance_data = new_instance_data(*r_current_batch, template_instance, true);
 
@@ -2806,11 +2868,7 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 
 					const Item::CommandParticles *pt = static_cast<const Item::CommandParticles *>(c);
 					TextureState tex_state(pt->texture, texture_filter, texture_repeat, false, use_linear_colors);
-					TextureInfo *tex_info = texture_info_map.getptr(tex_state);
-					if (!tex_info) {
-						tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
-						_prepare_batch_texture_info(pt->texture, tex_state, tex_info);
-					}
+					TextureInfo *tex_info = _get_texture_info(pt->texture, tex_state);
 					r_current_batch->tex_info = tex_info;
 					instance_data = new_instance_data(*r_current_batch, template_instance, true);
 
@@ -2922,11 +2980,7 @@ void RendererCanvasRenderRD::_record_item_commands(const Item *p_item, RenderTar
 		}
 
 		TextureState tex_state(default_canvas_texture, texture_filter, texture_repeat, false, use_linear_colors);
-		TextureInfo *tex_info = texture_info_map.getptr(tex_state);
-		if (!tex_info) {
-			tex_info = &texture_info_map.insert(tex_state, TextureInfo())->value;
-			_prepare_batch_texture_info(default_canvas_texture, tex_state, tex_info);
-		}
+		TextureInfo *tex_info = _get_texture_info(default_canvas_texture, tex_state);
 
 		if (r_current_batch->tex_info != tex_info) {
 			r_current_batch = _new_batch(r_batch_broken);
@@ -3006,7 +3060,7 @@ void RendererCanvasRenderRD::_canvas_texture_invalidation_callback(bool p_delete
 }
 
 void RendererCanvasRenderRD::_render_batch(RD::DrawListID p_draw_list, CanvasShaderData *p_shader_data, RenderingDevice::FramebufferFormatID p_framebuffer_format, Light *p_lights, Batch const *p_batch, RenderingServerTypes::RenderInfo *r_render_info) {
-	{
+	if (state.current_batch_tex_info != p_batch->tex_info) {
 		RendererRD::TextureStorage *ts = RendererRD::TextureStorage::get_singleton();
 
 		RIDSetKey key(p_batch->tex_info->state);
@@ -3044,6 +3098,7 @@ void RendererCanvasRenderRD::_render_batch(RD::DrawListID p_draw_list, CanvasSha
 			state.current_batch_uniform_set = *uniform_set;
 			RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, *uniform_set, BATCH_UNIFORM_SET);
 		}
+		state.current_batch_tex_info = p_batch->tex_info;
 	}
 
 	RID pipeline;
@@ -3292,18 +3347,8 @@ void RendererCanvasRenderRD::_add_to_batch(bool &r_batch_broken, Batch *&r_curre
 	DEV_ASSERT(r_current_batch->command_type == Item::Command::TYPE_RECT ||
 			r_current_batch->command_type == Item::Command::TYPE_NINEPATCH ||
 			r_current_batch->command_type == Item::Command::TYPE_PRIMITIVE);
-	r_current_batch->instance_count++;
 	memcpy(&state.instance_data[state.instance_data_index], &state.intermediary_instance_data, sizeof(InstanceData));
-	state.instance_data_index++;
-	if (state.instance_data_index >= state.max_instances_per_buffer) {
-		RD::get_singleton()->buffer_flush(r_current_batch->instance_buffer);
-		state.instance_data = nullptr;
-		_allocate_instance_buffer();
-		state.instance_data_index = 0;
-		r_batch_broken = false; // Force a new batch to be created
-		r_current_batch = _new_batch(r_batch_broken);
-		r_current_batch->instance_buffer = state.instance_buffers._get(0);
-	}
+	_advance_batch(r_batch_broken, r_current_batch);
 }
 
 void RendererCanvasRenderRD::_allocate_instance_buffer() {

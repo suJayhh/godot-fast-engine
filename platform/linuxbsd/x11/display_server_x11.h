@@ -190,6 +190,11 @@ class DisplayServerX11 : public DisplayServer {
 		bool layered_window = false;
 		bool mpass = false;
 
+		// Result of the last `_window_minimize_check()`, used by `_is_window_minimized_cached()`.
+		mutable bool minimized_cache = false;
+		mutable bool minimized_cache_dirty = true;
+		mutable uint64_t minimized_cache_time = 0;
+
 		Window embed_parent = 0;
 
 		Rect2i parent_safe_rect;
@@ -343,6 +348,7 @@ class DisplayServerX11 : public DisplayServer {
 	bool _window_maximize_check(DisplayServerEnums::WindowID p_window, const char *p_atom_name) const;
 	bool _window_fullscreen_check(DisplayServerEnums::WindowID p_window) const;
 	bool _window_minimize_check(DisplayServerEnums::WindowID p_window) const;
+	bool _is_window_minimized_cached(DisplayServerEnums::WindowID p_window) const;
 	void _validate_fullscreen_on_map(DisplayServerEnums::WindowID p_window);
 	void _update_size_hints(DisplayServerEnums::WindowID p_window);
 	void _update_motif_wm_hints(DisplayServerEnums::WindowID p_window);

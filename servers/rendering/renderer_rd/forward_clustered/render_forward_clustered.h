@@ -32,6 +32,7 @@
 
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
+#include "servers/rendering/render_list_sorter.h"
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
@@ -374,6 +375,9 @@ private:
 				Vector3 *compressed_aabb_size_vec3 = reinterpret_cast<Vector3 *>(compressed_aabb_size);
 				*compressed_aabb_position_vec3 = p_aabb.position;
 				*compressed_aabb_size_vec3 = p_aabb.size;
+				// Unused, but writing the whole memory is faster when it belongs to the GPU.
+				compressed_aabb_position[3] = 0;
+				compressed_aabb_size[3] = 0;
 #endif
 			}
 
@@ -556,19 +560,15 @@ private:
 
 	class GeometryInstanceForwardClustered : public RenderGeometryInstanceBase {
 	public:
-		// lightmap
-		RID lightmap_instance;
-		Rect2 lightmap_uv_scale;
-		uint32_t lightmap_slice_index;
-		GeometryInstanceLightmapSH *lightmap_sh = nullptr;
+		// The data read for each instance when filling the render lists goes first and together, as it's spread over several
+		// cache lines. The memory of the instances is also requested in advance by using `prefetch()`.
+
+		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
 
 		//used during rendering
 
 		uint32_t gi_offset_cache = 0;
 		bool store_transform_cache = true;
-		RID transforms_uniform_set;
-		uint32_t instance_count = 0;
-		uint32_t trail_steps = 1;
 		bool can_sdfgi = false;
 		bool using_projectors = false;
 		bool using_softshadows = false;
@@ -580,9 +580,29 @@ private:
 			MOVED,
 			TELEPORTED,
 		} transform_status = TransformStatus::MOVED;
-		Transform3D prev_transform;
+		uint32_t instance_count = 0;
+
+		// lightmap
+		RID lightmap_instance;
+		GeometryInstanceLightmapSH *lightmap_sh = nullptr;
 		RID voxel_gi_instances[MAX_VOXEL_GI_INSTANCESS_PER_INSTANCE];
-		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
+		uint32_t lightmap_slice_index;
+
+		Rect2 lightmap_uv_scale;
+		Transform3D prev_transform;
+
+		RID transforms_uniform_set;
+		uint32_t trail_steps = 1;
+
+		_FORCE_INLINE_ void prefetch() const {
+			const uint8_t *address = reinterpret_cast<const uint8_t *>(this);
+			const uint8_t *end = reinterpret_cast<const uint8_t *>(&transforms_uniform_set);
+			for (; address < end; address += 64) {
+				prefetch_read(address);
+			}
+			prefetch_read(end - 1);
+		}
+
 		SelfList<GeometryInstanceForwardClustered> dirty_list_element;
 
 		GeometryInstanceForwardClustered() :
@@ -689,46 +709,18 @@ private:
 			element_info.clear();
 		}
 
-		//should eventually be replaced by radix
-
-		struct SortByKey {
-			_FORCE_INLINE_ bool operator()(const GeometryInstanceSurfaceDataCache *A, const GeometryInstanceSurfaceDataCache *B) const {
-				return (A->sort.sort_key2 == B->sort.sort_key2) ? (A->sort.sort_key1 < B->sort.sort_key1) : (A->sort.sort_key2 < B->sort.sort_key2);
-			}
-		};
+		RenderListSorter<GeometryInstanceSurfaceDataCache> sorter;
 
 		void sort_by_key() {
-			SortArray<GeometryInstanceSurfaceDataCache *, SortByKey> sorter;
-			sorter.sort(elements.ptr(), elements.size());
+			sorter.sort_by_key(elements.ptr(), elements.size());
 		}
 
 		void sort_by_key_range(uint32_t p_from, uint32_t p_size) {
-			SortArray<GeometryInstanceSurfaceDataCache *, SortByKey> sorter;
-			sorter.sort(elements.ptr() + p_from, p_size);
+			sorter.sort_by_key(elements.ptr() + p_from, p_size);
 		}
-
-		struct SortByDepth {
-			_FORCE_INLINE_ bool operator()(const GeometryInstanceSurfaceDataCache *A, const GeometryInstanceSurfaceDataCache *B) const {
-				return (A->owner->depth < B->owner->depth);
-			}
-		};
-
-		void sort_by_depth() { //used for shadows
-
-			SortArray<GeometryInstanceSurfaceDataCache *, SortByDepth> sorter;
-			sorter.sort(elements.ptr(), elements.size());
-		}
-
-		struct SortByReverseDepthAndPriority {
-			_FORCE_INLINE_ bool operator()(const GeometryInstanceSurfaceDataCache *A, const GeometryInstanceSurfaceDataCache *B) const {
-				return (A->sort.priority == B->sort.priority) ? (A->owner->depth > B->owner->depth) : (A->sort.priority < B->sort.priority);
-			}
-		};
 
 		void sort_by_reverse_depth_and_priority() { //used for alpha
-
-			SortArray<GeometryInstanceSurfaceDataCache *, SortByReverseDepthAndPriority> sorter;
-			sorter.sort(elements.ptr(), elements.size());
+			sorter.sort_by_reverse_depth_and_priority(elements.ptr(), elements.size());
 		}
 
 		_FORCE_INLINE_ void add_element(GeometryInstanceSurfaceDataCache *p_element) {

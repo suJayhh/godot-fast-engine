@@ -376,6 +376,20 @@ public:
 	}
 
 	static _FORCE_INLINE_ void store_transform_transposed_3x4(const Transform3D &p_mtx, float *p_array) {
+#ifdef MATH_SSE2
+		const float *values = &p_mtx.basis.rows[0].x;
+		const __m128 block_0 = _mm_loadu_ps(values);
+		const __m128 block_1 = _mm_loadu_ps(values + 4);
+		const __m128 block_2 = _mm_loadu_ps(values + 8);
+		// Each one of the values which go last, next to the one before it.
+		const __m128 last_0 = _mm_shuffle_ps(block_0, block_2, _MM_SHUFFLE(1, 1, 2, 2));
+		const __m128 last_1 = _mm_shuffle_ps(block_1, block_2, _MM_SHUFFLE(2, 2, 1, 1));
+		const __m128 last_2 = _mm_shuffle_ps(block_2, block_2, _MM_SHUFFLE(3, 3, 0, 0));
+		const __m128 first_1 = _mm_shuffle_ps(block_0, block_1, _MM_SHUFFLE(0, 0, 3, 3));
+		_mm_storeu_ps(p_array, _mm_shuffle_ps(block_0, last_0, _MM_SHUFFLE(2, 0, 1, 0)));
+		_mm_storeu_ps(p_array + 4, _mm_shuffle_ps(first_1, last_1, _MM_SHUFFLE(2, 0, 2, 0)));
+		_mm_storeu_ps(p_array + 8, _mm_shuffle_ps(block_1, last_2, _MM_SHUFFLE(2, 0, 3, 2)));
+#else
 		p_array[0] = p_mtx.basis.rows[0][0];
 		p_array[1] = p_mtx.basis.rows[0][1];
 		p_array[2] = p_mtx.basis.rows[0][2];
@@ -388,6 +402,7 @@ public:
 		p_array[9] = p_mtx.basis.rows[2][1];
 		p_array[10] = p_mtx.basis.rows[2][2];
 		p_array[11] = p_mtx.origin.z;
+#endif
 	}
 
 	static _FORCE_INLINE_ void store_camera(const Projection &p_mtx, float *p_array) {

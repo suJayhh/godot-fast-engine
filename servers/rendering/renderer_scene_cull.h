@@ -45,6 +45,7 @@
 #include "servers/rendering/rendering_method.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/rendering_server_types.h"
+#include "servers/rendering/simd_plane_groups.h"
 #include "servers/rendering/storage/utilities.h"
 
 class RenderingLightCuller;
@@ -161,6 +162,10 @@ public:
 		const Plane *planes_ptr;
 		const PlaneSign *plane_signs_ptr;
 		uint32_t plane_count;
+#ifdef MATH_SSE2
+		static constexpr uint32_t MAX_GROUPED_PLANES = 16;
+		SIMDPlaneGroups<MAX_GROUPED_PLANES> plane_groups; // Only set when there aren't more than `MAX_GROUPED_PLANES`.
+#endif
 
 		_ALWAYS_INLINE_ Frustum() {}
 		_ALWAYS_INLINE_ Frustum(const Frustum &p_frustum) {
@@ -170,6 +175,9 @@ public:
 			planes_ptr = planes.ptr();
 			plane_signs_ptr = plane_signs.ptr();
 			plane_count = p_frustum.plane_count;
+#ifdef MATH_SSE2
+			plane_groups = p_frustum.plane_groups;
+#endif
 		}
 		_ALWAYS_INLINE_ void operator=(const Frustum &p_frustum) {
 			planes = p_frustum.planes;
@@ -178,6 +186,9 @@ public:
 			planes_ptr = planes.ptr();
 			plane_signs_ptr = plane_signs.ptr();
 			plane_count = p_frustum.plane_count;
+#ifdef MATH_SSE2
+			plane_groups = p_frustum.plane_groups;
+#endif
 		}
 		_ALWAYS_INLINE_ Frustum(const Vector<Plane> &p_planes) {
 			planes = p_planes;
@@ -189,6 +200,11 @@ public:
 			}
 
 			plane_signs_ptr = plane_signs.ptr();
+#ifdef MATH_SSE2
+			if (plane_count <= MAX_GROUPED_PLANES) {
+				plane_groups.set_planes(planes_ptr, plane_count);
+			}
+#endif
 		}
 	};
 
@@ -211,6 +227,12 @@ public:
 		_ALWAYS_INLINE_ bool in_frustum(const Frustum &p_frustum) const {
 			// This is not a full SAT check and the possibility of false positives exist,
 			// but the tradeoff vs performance is still very good.
+
+#ifdef MATH_SSE2
+			if (likely(p_frustum.plane_count <= Frustum::MAX_GROUPED_PLANES)) {
+				return !p_frustum.plane_groups.is_outside(bounds);
+			}
+#endif
 
 			for (uint32_t i = 0; i < p_frustum.plane_count; i++) {
 				Vector3 min(
@@ -816,11 +838,12 @@ public:
 	};
 
 	mutable uint64_t pair_pass = 1;
+	mutable LocalVector<Instance *> pair_instances_found; // Only to keep the memory.
 
 	struct PairInstances {
 		Instance *instance = nullptr;
 		PagedAllocator<InstancePair> *pair_allocator = nullptr;
-		SelfList<InstancePair>::List pairs_found;
+		LocalVector<Instance *> *instances_found = nullptr; // Must be empty.
 		DynamicBVH *bvh = nullptr;
 		DynamicBVH *bvh2 = nullptr; //some may need to cull in two
 		uint32_t pair_mask;
@@ -832,10 +855,7 @@ public:
 			if (instance != p_instance && instance->transformed_aabb.intersects(p_instance->transformed_aabb) && (pair_mask & (1 << p_instance->base_type))) {
 				//test is more coarse in indexer
 				p_instance->pair_check = pair_pass;
-				InstancePair *pair = pair_allocator->alloc();
-				pair->a = instance;
-				pair->b = p_instance;
-				pairs_found.add(&pair->list_a);
+				instances_found->push_back(p_instance);
 			}
 			return false;
 		}
@@ -847,30 +867,37 @@ public:
 			if (bvh2) {
 				bvh2->aabb_query(instance->transformed_aabb, *this);
 			}
-			while (instance->pairs.first()) {
-				InstancePair *pair = instance->pairs.first()->self();
+
+			// Most of the pairs are usually the same as before, so these are left as they are.
+			SelfList<InstancePair> *E = instance->pairs.first();
+			while (E) {
+				InstancePair *pair = E->self();
+				E = E->next();
 				Instance *other_instance = instance == pair->a ? pair->b : pair->a;
 				if (other_instance->pair_check != pair_pass) {
 					//unpaired
 					_instance_unpair(instance, other_instance);
+					pair_allocator->free(pair);
 				} else {
 					//kept
 					other_instance->pair_check = 0; // if kept, then put pair check to zero, so we can distinguish with the newly added ones
 				}
-
-				pair_allocator->free(pair);
 			}
-			while (pairs_found.first()) {
-				InstancePair *pair = pairs_found.first()->self();
-				pairs_found.remove(pairs_found.first());
 
-				if (pair->b->pair_check == pair_pass) {
+			for (uint32_t i = instances_found->size(); i-- > 0;) {
+				Instance *other_instance = (*instances_found)[i];
+				if (other_instance->pair_check == pair_pass) {
 					//paired
-					_instance_pair(instance, pair->b);
+					_instance_pair(instance, other_instance);
+
+					InstancePair *pair = pair_allocator->alloc();
+					pair->a = instance;
+					pair->b = other_instance;
+					pair->a->pairs.add(&pair->list_a);
+					pair->b->pairs.add(&pair->list_b);
 				}
-				pair->a->pairs.add(&pair->list_a);
-				pair->b->pairs.add(&pair->list_b);
 			}
+			instances_found->clear();
 		}
 	};
 

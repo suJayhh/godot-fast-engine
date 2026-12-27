@@ -120,7 +120,7 @@ public:
 
 private:
 	HashMap<RID, HashSet<RID>> dependency_map; // IDs to IDs that depend on it.
-	HashMap<RID, HashSet<RID>> reverse_dependency_map; // Same as above, but in reverse.
+	HashMap<RID, LocalVector<RID>> reverse_dependency_map; // Same as above, but in reverse. Each ID is only added once.
 
 	void _add_dependency(RID p_id, RID p_depends_on);
 	void _remove_dependency(RID p_id, RID p_depends_on);
@@ -196,6 +196,8 @@ private:
 	void update_perf_report();
 	// Flag for batching descriptor sets.
 	bool descriptor_set_batching = true;
+	// Cached value of the trait `API_TRAIT_HONORS_PIPELINE_BARRIERS`.
+	bool driver_honors_pipeline_barriers = true;
 	// When true, the final draw call that copies our offscreen result into the Swapchain is put into its
 	// own cmd buffer, so that the whole rendering can start early instead of having to wait for the
 	// swapchain semaphore to be signaled (which causes bubbles).
@@ -812,6 +814,9 @@ private:
 	};
 
 	HashMap<VertexFormatID, VertexDescriptionCache> vertex_formats;
+	// Only used by the render thread.
+	const VertexDescriptionCache *last_bound_vertex_description = nullptr;
+	VertexFormatID last_bound_vertex_format = INVALID_ID;
 
 	struct VertexArray {
 		RID buffer;
@@ -1458,6 +1463,9 @@ private:
 			RID vertex_array;
 			RID index_array;
 			uint32_t draw_count = 0;
+			// Push constants that are currently set, to be able to skip redundant ones. There are none if the size is 0.
+			uint32_t push_constant_size = 0;
+			uint8_t push_constant[MAX_PUSH_CONSTANT_SIZE];
 		} state;
 
 #ifdef DEBUG_ENABLED

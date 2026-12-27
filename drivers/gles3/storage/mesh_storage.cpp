@@ -35,6 +35,7 @@
 #include "drivers/gles3/storage/config.h"
 #include "drivers/gles3/storage/texture_storage.h"
 #include "drivers/gles3/storage/utilities.h"
+#include "servers/rendering/multimesh_aabb.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -1752,44 +1753,7 @@ void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p
 	if (multimesh->custom_aabb != AABB()) {
 		return;
 	}
-	AABB aabb;
-	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
-	for (int i = 0; i < p_instances; i++) {
-		const float *data = p_data + multimesh->stride_cache * i;
-		Transform3D t;
-
-		if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
-			t.basis.rows[0][0] = data[0];
-			t.basis.rows[0][1] = data[1];
-			t.basis.rows[0][2] = data[2];
-			t.origin.x = data[3];
-			t.basis.rows[1][0] = data[4];
-			t.basis.rows[1][1] = data[5];
-			t.basis.rows[1][2] = data[6];
-			t.origin.y = data[7];
-			t.basis.rows[2][0] = data[8];
-			t.basis.rows[2][1] = data[9];
-			t.basis.rows[2][2] = data[10];
-			t.origin.z = data[11];
-
-		} else {
-			t.basis.rows[0][0] = data[0];
-			t.basis.rows[0][1] = data[1];
-			t.origin.x = data[3];
-
-			t.basis.rows[1][0] = data[4];
-			t.basis.rows[1][1] = data[5];
-			t.origin.y = data[7];
-		}
-
-		if (i == 0) {
-			aabb = t.xform(mesh_aabb);
-		} else {
-			aabb.merge_with(t.xform(mesh_aabb));
-		}
-	}
-
-	multimesh->aabb = aabb;
+	multimesh->aabb = multimesh_calculate_aabb(p_data, p_instances, multimesh->stride_cache, multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D, mesh_get_aabb(multimesh->mesh));
 }
 
 void MeshStorage::_multimesh_instance_set_transform(RID p_multimesh, int p_index, const Transform3D &p_transform) {

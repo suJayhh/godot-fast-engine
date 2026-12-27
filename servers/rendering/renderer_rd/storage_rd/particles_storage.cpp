@@ -1188,11 +1188,21 @@ void ParticlesStorage::_particles_process(Particles *p_particles, double p_delta
 			}
 			p_particles->trail_params[i] = p_particles->frame_history[src_idx];
 		}
-	} else {
-		p_particles->trail_params[0] = p_particles->frame_history[0];
-	}
 
-	RD::get_singleton()->buffer_update(p_particles->frame_params_buffer, 0, sizeof(ParticlesFrameParams) * p_particles->trail_params.size(), p_particles->trail_params.ptr());
+		RD::get_singleton()->buffer_update(p_particles->frame_params_buffer, 0, sizeof(ParticlesFrameParams) * p_particles->trail_params.size(), p_particles->trail_params.ptr());
+	} else {
+		// The attractors and the colliders are most of the size, but there are usually only a few of them (or none).
+		// The shader doesn't read the ones that aren't used, so these aren't uploaded.
+		const ParticlesFrameParams &params = p_particles->frame_history[0];
+		uint32_t used_size;
+		if (params.collider_count > 0) {
+			used_size = offsetof(ParticlesFrameParams, colliders) + sizeof(ParticlesFrameParams::Collider) * params.collider_count;
+		} else {
+			used_size = offsetof(ParticlesFrameParams, attractors) + sizeof(ParticlesFrameParams::Attractor) * params.attractor_count;
+		}
+
+		RD::get_singleton()->buffer_update(p_particles->frame_params_buffer, 0, used_size, &params);
+	}
 
 	ParticleProcessMaterialData *m = static_cast<ParticleProcessMaterialData *>(material_storage->material_get_data(p_particles->process_material, MaterialStorage::SHADER_TYPE_PARTICLES));
 	if (!m) {

@@ -31,6 +31,7 @@
 #include "renderer_scene_occlusion_cull.h"
 
 #include "core/config/engine.h"
+#include "core/math/simd_config.h"
 #include "servers/rendering/rendering_server.h"
 
 RendererSceneOcclusionCull *RendererSceneOcclusionCull::singleton = nullptr;
@@ -107,6 +108,8 @@ void RendererSceneOcclusionCull::HZBuffer::resize(const Size2i &p_size) {
 	for (int i = 0; i < data_size; i++) {
 		data[i] = FLT_MAX;
 	}
+	nearest_depth = 0.0f;
+	uniform_depth = -1.0f;
 
 	debug_data.resize(sizes[0].x * sizes[0].y);
 	if (debug_texture.is_valid()) {
@@ -123,44 +126,88 @@ void RendererSceneOcclusionCull::HZBuffer::update_mips() {
 		return;
 	}
 
+	uniform_depth = -1.0f;
+	const int depth_count = sizes[0].x * sizes[0].y;
+	const float *depths = mips[0];
+	float min_depth = depths[0];
+	int depth_index = 0;
+#ifdef MATH_SSE2
+	__m128 min_depths = _mm_set1_ps(min_depth);
+	for (; depth_index + 4 <= depth_count; depth_index += 4) {
+		min_depths = _mm_min_ps(min_depths, _mm_loadu_ps(depths + depth_index));
+	}
+	min_depths = _mm_min_ps(min_depths, _mm_movehl_ps(min_depths, min_depths));
+	min_depth = _mm_cvtss_f32(_mm_min_ss(min_depths, _mm_shuffle_ps(min_depths, min_depths, _MM_SHUFFLE(1, 1, 1, 1))));
+#endif
+	for (; depth_index < depth_count; depth_index++) {
+		min_depth = MIN(min_depth, depths[depth_index]);
+	}
+	nearest_depth = min_depth;
+
+	// The maximum depth of the pixels in each column, among the rows that are merged into one.
+	float *columns = (float *)alloca(sizeof(float) * sizes[0].width);
+
 	for (uint32_t mip = 1; mip < mips.size(); mip++) {
-		for (int y = 0; y < sizes[mip].y; y++) {
-			for (int x = 0; x < sizes[mip].x; x++) {
-				int prev_x = x * 2;
-				int prev_y = y * 2;
+		const float *prev_mip = mips[mip - 1];
+		const int prev_w = sizes[mip - 1].width;
+		const int prev_h = sizes[mip - 1].height;
+		const bool odd_w = (prev_w % 2) != 0;
+		const bool odd_h = (prev_h % 2) != 0;
+		const int w = sizes[mip].width;
+		float *row = mips[mip];
 
-				int prev_w = sizes[mip - 1].width;
-				int prev_h = sizes[mip - 1].height;
+		for (int y = 0; y < sizes[mip].height; y++, row += w) {
+			const float *prev_row_0 = prev_mip + (y * 2) * prev_w;
+			const float *prev_row_1 = prev_mip + MIN(prev_h - 1, y * 2 + 1) * prev_w;
+			const float *prev_row_2 = odd_h ? prev_mip + MIN(prev_h - 1, y * 2 + 2) * prev_w : prev_row_1;
 
-				bool odd_w = (prev_w % 2) != 0;
-				bool odd_h = (prev_h % 2) != 0;
+			int x = 0;
+#ifdef MATH_SSE2
+			for (; x + 4 <= prev_w; x += 4) {
+				_mm_storeu_ps(columns + x, _mm_max_ps(_mm_max_ps(_mm_loadu_ps(prev_row_0 + x), _mm_loadu_ps(prev_row_1 + x)), _mm_loadu_ps(prev_row_2 + x)));
+			}
+#endif
+			for (; x < prev_w; x++) {
+				columns[x] = MAX(MAX(prev_row_0[x], prev_row_1[x]), prev_row_2[x]);
+			}
 
-#define CHECK_OFFSET(xx, yy) max_depth = MAX(max_depth, mips[mip - 1][MIN(prev_h - 1, prev_y + (yy)) * prev_w + MIN(prev_w - 1, prev_x + (xx))])
+			if (prev_w == 1) {
+				row[0] = columns[0];
+				continue;
+			}
 
-				float max_depth = mips[mip - 1][prev_y * sizes[mip - 1].x + prev_x];
-				CHECK_OFFSET(0, 1);
-				CHECK_OFFSET(1, 0);
-				CHECK_OFFSET(1, 1);
-
-				if (odd_w) {
-					CHECK_OFFSET(2, 0);
-					CHECK_OFFSET(2, 1);
-				}
-
-				if (odd_h) {
-					CHECK_OFFSET(0, 2);
-					CHECK_OFFSET(1, 2);
-				}
-
-				if (odd_w && odd_h) {
-					CHECK_OFFSET(2, 2);
-				}
-
-				mips[mip][y * sizes[mip].x + x] = max_depth;
-#undef CHECK_OFFSET
+			// The widths are halved, so none of these can be out of bounds.
+			const int last_offset = odd_w ? 2 : 1;
+			x = 0;
+#ifdef MATH_SSE2
+			for (; x + 4 < w; x += 4) {
+				const float *from = columns + x * 2;
+				const __m128 low = _mm_max_ps(_mm_max_ps(_mm_loadu_ps(from), _mm_loadu_ps(from + 1)), _mm_loadu_ps(from + last_offset));
+				const __m128 high = _mm_max_ps(_mm_max_ps(_mm_loadu_ps(from + 4), _mm_loadu_ps(from + 5)), _mm_loadu_ps(from + 4 + last_offset));
+				_mm_storeu_ps(row + x, _mm_shuffle_ps(low, high, _MM_SHUFFLE(2, 0, 2, 0)));
+			}
+#endif
+			for (; x < w; x++) {
+				const float *from = columns + x * 2;
+				row[x] = MAX(MAX(from[0], from[1]), from[last_offset]);
 			}
 		}
 	}
+}
+
+void RendererSceneOcclusionCull::HZBuffer::set_uniform_depth(float p_depth) {
+	// Keep this up to date as a local to be used for occlusion timers.
+	occlusion_frame = Engine::get_singleton()->get_frames_drawn();
+
+	if (sizes.is_empty() || uniform_depth == p_depth) {
+		return;
+	}
+
+	for (float &depth : data) {
+		depth = p_depth;
+	}
+	nearest_depth = p_depth;
+	uniform_depth = p_depth;
 }
 
 RID RendererSceneOcclusionCull::HZBuffer::get_debug_texture() {

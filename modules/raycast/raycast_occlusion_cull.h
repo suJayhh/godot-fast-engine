@@ -60,6 +60,7 @@ public:
 			Size2i buffer_size;
 		};
 
+		static _FORCE_INLINE_ float _get_ray_length(real_t p_z_far) { return p_z_far * 1.05f; }
 		void _camera_rays_threaded(uint32_t p_thread, const CameraRayThreadData *p_data);
 		void _generate_camera_rays(const CameraRayThreadData *p_data, int p_from, int p_to);
 
@@ -74,6 +75,7 @@ public:
 		virtual void resize(const Size2i &p_size) override;
 		void sort_rays(const Vector3 &p_camera_dir, bool p_orthogonal);
 		void update_camera_rays(const Transform3D &p_cam_transform, const Vector3 &p_near_bottom_left, const Vector2 &p_near_extents, real_t p_z_far, bool p_cam_orthogonal);
+		void clear_occlusion(real_t p_z_far);
 
 		~RaycastHZBuffer();
 	};
@@ -147,6 +149,7 @@ private:
 		void update();
 
 		void _raycast(uint32_t p_thread, const RaycastThreadData *p_raycast_data) const;
+		bool can_raycast() const;
 		void raycast(CameraRayTile *r_rays, const uint32_t *p_valid_masks, uint32_t p_tile_count) const;
 	};
 

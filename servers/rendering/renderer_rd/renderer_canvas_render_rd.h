@@ -144,6 +144,16 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 			h = hash_murmur3_one_32(ubershader, h);
 			return hash_fmix32(h);
 		}
+
+		_FORCE_INLINE_ bool operator==(const PipelineKey &p_other) const {
+			return variant == p_other.variant &&
+					framebuffer_format_id == p_other.framebuffer_format_id &&
+					vertex_format_id == p_other.vertex_format_id &&
+					render_primitive == p_other.render_primitive &&
+					shader_specialization.packed_0 == p_other.shader_specialization.packed_0 &&
+					lcd_blend == p_other.lcd_blend &&
+					ubershader == p_other.ubershader;
+		}
 	};
 
 	struct CanvasShaderData : public RendererRD::MaterialStorage::ShaderData {
@@ -578,6 +588,8 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 	};
 
 	HashMap<TextureState, TextureInfo, HashMapHasherDefault, HashMapComparatorDefault<TextureState>, PagedAllocator<HashMapElement<TextureState, TextureInfo>>> texture_info_map;
+	TextureState last_texture_state;
+	TextureInfo *last_texture_info = nullptr;
 
 	struct State {
 		//state buffer
@@ -623,6 +635,12 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 
 		Vector<RD::Uniform> batch_texture_uniforms;
 		RID current_batch_uniform_set;
+
+		// The previous batch often uses the same texture and pipeline, so the last lookups are kept while rendering a list of batches.
+		const TextureInfo *current_batch_tex_info = nullptr;
+		CanvasShaderData *current_pipeline_shader_data = nullptr;
+		PipelineKey current_pipeline_key;
+		RID current_pipeline;
 
 		LightUniform *light_uniforms = nullptr;
 
@@ -677,11 +695,14 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 	void _record_item_commands(const Item *p_item, RenderTarget p_render_target, const Transform2D &p_base_transform, Item *&r_current_clip, Light *p_lights, bool &r_batch_broken, bool &r_sdf_used, Batch *&r_current_batch);
 	void _render_batch(RD::DrawListID p_draw_list, CanvasShaderData *p_shader_data, RenderingDevice::FramebufferFormatID p_framebuffer_format, Light *p_lights, Batch const *p_batch, RenderingServerTypes::RenderInfo *r_render_info = nullptr);
 	void _prepare_batch_texture_info(RID p_texture, TextureState &p_state, TextureInfo *p_info);
+	_FORCE_INLINE_ TextureInfo *_get_texture_info(RID p_texture, TextureState &p_state);
 
 	// non-UMA
 	InstanceData *new_instance_data(Batch &p_current_batch, const InstanceData &template_instance, bool p_use_push_data = false);
 	[[nodiscard]] Batch *_new_batch(bool &r_batch_broken);
 	void _add_to_batch(bool &r_batch_broken, Batch *&r_current_batch);
+	static _FORCE_INLINE_ void _write_rect_instance(InstanceData &r_instance_data, const InstanceData &p_template_instance, const Color &p_modulation, const Rect2 &p_dst_rect, const Rect2 &p_src_rect, uint32_t p_flags);
+	_FORCE_INLINE_ void _advance_batch(bool &r_batch_broken, Batch *&r_current_batch);
 	void _allocate_instance_buffer();
 
 	_FORCE_INLINE_ void _update_transform_2d_to_mat2x4(const Transform2D &p_transform, float *p_mat2x4);

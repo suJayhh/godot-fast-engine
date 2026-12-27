@@ -1376,6 +1376,10 @@ void ParticleProcessMaterial::_update_shader() {
 }
 
 void ParticleProcessMaterial::flush_changes() {
+	if (!dirty_materials.first()) {
+		return; // Called every frame, avoid locking if there's nothing to do.
+	}
+
 	MutexLock lock(dirty_materials_mutex);
 
 	while (dirty_materials.first()) {

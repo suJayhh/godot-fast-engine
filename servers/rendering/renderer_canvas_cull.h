@@ -43,26 +43,6 @@ class RendererCanvasCull {
 
 public:
 	struct Item : public RendererCanvasRender::Item {
-		RID parent; // canvas it belongs to
-		RID self;
-		List<Item *>::Element *E;
-		int z_index;
-		bool z_relative;
-		bool sort_y;
-		Color modulate;
-		Color self_modulate;
-		bool use_parent_material;
-		int index;
-		bool children_order_dirty;
-		int ysort_children_count;
-		Color ysort_modulate;
-		Transform2D ysort_xform; // Relative to y-sorted subtree's root item (identity for such root). Its `origin.y` is used for sorting.
-		int ysort_index;
-		int ysort_parent_abs_z_index; // Absolute Z index of parent. Only populated and used when y-sorting.
-		uint32_t visibility_layer = 0xffffffff;
-
-		Vector<Item *> child_items;
-
 		struct VisibilityNotifierData {
 			Rect2 area;
 			Callable enter_callable;
@@ -75,13 +55,41 @@ public:
 			}
 		};
 
+		// Used for each one of the items on each frame.
+		Vector<Item *> child_items;
+		int z_index;
+		uint32_t visibility_layer = 0xffffffff;
+		Color modulate;
+		Color self_modulate;
 		VisibilityNotifierData *visibility_notifier = nullptr;
+		bool z_relative;
+		bool sort_y;
+		bool use_parent_material;
+		bool children_order_dirty;
+		bool may_have_children_behind = false; // Not updated when they are no longer behind.
+
+		RID parent; // canvas it belongs to
+		RID self;
+		List<Item *>::Element *E;
+		int index;
+		int ysort_children_count;
+		Color ysort_modulate;
+		Transform2D ysort_xform; // Relative to y-sorted subtree's root item (identity for such root). Its `origin.y` is used for sorting.
+		int ysort_index;
+		int ysort_parent_abs_z_index; // Absolute Z index of parent. Only populated and used when y-sorting.
 
 		DependencyTracker dependency_tracker;
 		InstanceUniforms instance_uniforms;
 		SelfList<Item> update_item;
 
 		bool update_dependencies = false;
+
+		// Requests in advance the memory of the data used on each frame.
+		_FORCE_INLINE_ void prefetch() const {
+			RendererCanvasRender::Item::prefetch();
+			prefetch_read(&child_items);
+			prefetch_read(&visibility_notifier);
+		}
 
 		Item() :
 				update_item(this) {
@@ -215,8 +223,12 @@ private:
 
 	static constexpr int z_range = RSE::CANVAS_ITEM_Z_MAX - RSE::CANVAS_ITEM_Z_MIN + 1;
 
+	// All the elements are null outside of `_render_canvas_item_tree()`.
 	RendererCanvasRender::Item **z_list;
 	RendererCanvasRender::Item **z_last_list;
+	// Range of the elements which are being used.
+	int z_list_min = z_range;
+	int z_list_max = -1;
 
 	Transform2D _current_camera_transform;
 

@@ -151,6 +151,10 @@ void CanvasItemMaterial::_update_shader() {
 }
 
 void CanvasItemMaterial::flush_changes() {
+	if (!dirty_materials.first()) {
+		return; // Called every frame, avoid locking if there's nothing to do.
+	}
+
 	MutexLock lock(material_mutex);
 
 	while (dirty_materials.first()) {

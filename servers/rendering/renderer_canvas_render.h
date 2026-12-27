@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/prefetch.h"
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/rendering_server_types.h"
 
@@ -315,8 +316,26 @@ public:
 
 		// For interpolation we store the current local xform,
 		// and the previous xform from the previous tick.
+		struct CanvasGroup {
+			RSE::CanvasGroupMode mode;
+			bool fit_empty;
+			float fit_margin;
+			bool blur_mipmaps;
+			float clear_margin;
+		};
+
+		struct CopyBackBuffer {
+			Rect2 rect;
+			Rect2 screen_rect;
+			bool full;
+		};
+
+		// There can be a lot of items, and they don't fit in the fastest levels of cache when going over all of them.
+		// So the data used for each one of them on each frame goes first, and sorted by when it's needed.
+
+		// Used by culling.
 		Transform2D xform_curr;
-		Transform2D xform_prev;
+		mutable Rect2 rect;
 
 		bool clip : 1;
 		bool visible : 1;
@@ -326,55 +345,52 @@ public:
 		bool interpolated : 1;
 		bool use_identity_transform : 1;
 
-		struct CanvasGroup {
-			RSE::CanvasGroupMode mode;
-			bool fit_empty;
-			float fit_margin;
-			bool blur_mipmaps;
-			float clear_margin;
-		};
-
-		CanvasGroup *canvas_group = nullptr;
-		bool use_canvas_group = false;
-		int light_mask;
-		int z_final;
-
 		mutable bool custom_rect;
 		mutable bool rect_dirty;
-		mutable Rect2 rect;
-		RID material;
-		RID skeleton;
-
-		int32_t instance_allocated_shader_uniforms_offset = -1;
-
-		Item *next = nullptr;
-
-		struct CopyBackBuffer {
-			Rect2 rect;
-			Rect2 screen_rect;
-			bool full;
-		};
-		CopyBackBuffer *copy_back_buffer = nullptr;
-
-		Color final_modulate;
-		Transform2D final_transform;
-		Rect2 final_clip_rect;
-		Item *final_clip_owner = nullptr;
-		Item *material_owner = nullptr;
-		Item *canvas_group_owner = nullptr;
-		ViewportRender *vp_render = nullptr;
+		bool use_canvas_group = false;
 		bool distance_field;
 		bool light_masked;
 		bool repeat_source;
+
+		CanvasGroup *canvas_group = nullptr;
+
+		// Set by culling, and used for rendering.
+		Color final_modulate;
+		Transform2D final_transform;
+		Rect2 global_rect_cache;
+		Item *final_clip_owner = nullptr;
+		Item *material_owner = nullptr;
+		RID material;
+		Item *next = nullptr;
+		Command *commands = nullptr;
+		RID skeleton;
+		CopyBackBuffer *copy_back_buffer = nullptr;
+		ViewportRender *vp_render = nullptr;
+		Item *canvas_group_owner = nullptr;
+		Item *repeat_source_item = nullptr;
 		Point2 repeat_size;
 		int repeat_times = 1;
-		Item *repeat_source_item = nullptr;
+		int light_mask;
+		int z_final;
+		int32_t instance_allocated_shader_uniforms_offset = -1;
+		RSE::CanvasItemTextureFilter texture_filter;
+		RSE::CanvasItemTextureRepeat texture_repeat;
 
-		Rect2 global_rect_cache;
+		Transform2D xform_prev;
+		Rect2 final_clip_rect;
+
+		// Requests the memory of the data above in advance.
+		_FORCE_INLINE_ void prefetch() const {
+			const uint8_t *address = reinterpret_cast<const uint8_t *>(this);
+			const uint8_t *end = reinterpret_cast<const uint8_t *>(&xform_prev);
+			for (; address < end; address += 64) {
+				prefetch_read(address);
+			}
+			prefetch_read(end - 1);
+		}
 
 		const Rect2 &get_rect() const;
 
-		Command *commands = nullptr;
 		Command *last_command = nullptr;
 		Vector<CommandBlock> blocks;
 		uint32_t current_block;
@@ -460,9 +476,6 @@ public:
 			material_owner = nullptr;
 			light_masked = false;
 		}
-
-		RSE::CanvasItemTextureFilter texture_filter;
-		RSE::CanvasItemTextureRepeat texture_repeat;
 
 		Item() {
 			commands = nullptr;

@@ -76,8 +76,8 @@ void RendererCanvasCull::_render_canvas_item_tree(RID p_to_render_target, Canvas
 	// transform is normally concatenated with the item global transform.
 	_current_camera_transform = p_transform;
 
-	memset(z_list, 0, z_range * sizeof(RendererCanvasRender::Item *));
-	memset(z_last_list, 0, z_range * sizeof(RendererCanvasRender::Item *));
+	z_list_min = z_range;
+	z_list_max = -1;
 
 	for (int i = 0; i < p_child_item_count; i++) {
 		_cull_canvas_item(p_child_items[i].item, p_transform, p_clip_rect, Color(1, 1, 1, 1), 0, z_list, z_last_list, nullptr, nullptr, false, p_canvas_cull_mask, Point2(), 1, nullptr);
@@ -86,7 +86,7 @@ void RendererCanvasCull::_render_canvas_item_tree(RID p_to_render_target, Canvas
 	RendererCanvasRender::Item *list = nullptr;
 	RendererCanvasRender::Item *list_end = nullptr;
 
-	for (int i = 0; i < z_range; i++) {
+	for (int i = z_list_min; i <= z_list_max; i++) {
 		if (!z_list[i]) {
 			continue;
 		}
@@ -97,6 +97,8 @@ void RendererCanvasCull::_render_canvas_item_tree(RID p_to_render_target, Canvas
 			list_end->next = z_list[i];
 			list_end = z_last_list[i];
 		}
+		z_list[i] = nullptr;
+		z_last_list[i] = nullptr;
 	}
 
 	RENDER_TIMESTAMP("Render CanvasItems");
@@ -280,6 +282,8 @@ void RendererCanvasCull::_attach_canvas_item_for_draw(RendererCanvasCull::Item *
 			} else {
 				r_z_list[zidx] = ci;
 				r_z_last_list[zidx] = ci;
+				z_list_min = MIN(z_list_min, zidx);
+				z_list_max = MAX(z_list_max, zidx);
 			}
 
 			ci->z_final = p_z;
@@ -476,15 +480,21 @@ void RendererCanvasCull::_cull_canvas_item(Item *p_canvas_item, const Transform2
 			canvas_group_from = r_z_last_list[zidx];
 		}
 
-		for (int i = 0; i < child_item_count; i++) {
+		constexpr int PREFETCH_DISTANCE = 3;
+
+		const bool check_children_behind = ci->may_have_children_behind || use_canvas_group;
+		for (int i = 0; check_children_behind && i < child_item_count; i++) {
 			if (!child_items[i]->behind && !use_canvas_group) {
 				continue;
 			}
 			_cull_canvas_item(child_items[i], final_xform, p_clip_rect, modulate, p_z, r_z_list, r_z_last_list, (Item *)ci->final_clip_owner, p_material_owner, false, p_canvas_cull_mask, repeat_size, repeat_times, repeat_source_item);
 		}
 		_attach_canvas_item_for_draw(ci, p_canvas_clip, r_z_list, r_z_last_list, final_xform, p_clip_rect, global_rect, modulate, p_z, p_material_owner, use_canvas_group, canvas_group_from);
-		for (int i = 0; i < child_item_count; i++) {
-			if (child_items[i]->behind || use_canvas_group) {
+		for (int i = 0; !use_canvas_group && i < child_item_count; i++) {
+			if (likely(i + PREFETCH_DISTANCE < child_item_count)) {
+				child_items[i + PREFETCH_DISTANCE]->prefetch();
+			}
+			if (child_items[i]->behind) {
 				continue;
 			}
 			_cull_canvas_item(child_items[i], final_xform, p_clip_rect, modulate, p_z, r_z_list, r_z_last_list, (Item *)ci->final_clip_owner, p_material_owner, false, p_canvas_cull_mask, repeat_size, repeat_times, repeat_source_item);
@@ -604,6 +614,7 @@ void RendererCanvasCull::canvas_item_set_parent(RID p_item, RID p_parent) {
 			Item *item_owner = canvas_item_owner.get_or_null(p_parent);
 			item_owner->child_items.push_back(canvas_item);
 			item_owner->children_order_dirty = true;
+			item_owner->may_have_children_behind = item_owner->may_have_children_behind || canvas_item->behind;
 
 			if (item_owner->sort_y) {
 				_mark_ysort_dirty(item_owner);
@@ -705,6 +716,10 @@ void RendererCanvasCull::canvas_item_set_draw_behind_parent(RID p_item, bool p_e
 	ERR_FAIL_NULL(canvas_item);
 
 	canvas_item->behind = p_enable;
+
+	if (p_enable && canvas_item->parent.is_valid() && canvas_item_owner.owns(canvas_item->parent)) {
+		canvas_item_owner.get_or_null(canvas_item->parent)->may_have_children_behind = true;
+	}
 }
 
 void RendererCanvasCull::canvas_item_set_use_identity_transform(RID p_item, bool p_enable) {
@@ -2840,6 +2855,8 @@ RendererCanvasCull::RendererCanvasCull() {
 
 	z_list = (RendererCanvasRender::Item **)memalloc(z_range * sizeof(RendererCanvasRender::Item *));
 	z_last_list = (RendererCanvasRender::Item **)memalloc(z_range * sizeof(RendererCanvasRender::Item *));
+	memset(z_list, 0, z_range * sizeof(RendererCanvasRender::Item *));
+	memset(z_last_list, 0, z_range * sizeof(RendererCanvasRender::Item *));
 
 	disable_scale = false;
 

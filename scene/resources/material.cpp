@@ -2084,6 +2084,10 @@ void BaseMaterial3D::_check_material_rid() {
 }
 
 void BaseMaterial3D::flush_changes() {
+	if (!dirty_materials.first()) {
+		return; // Called every frame, avoid locking if there's nothing to do.
+	}
+
 	SelfList<BaseMaterial3D>::List copy;
 	{
 		MutexLock lock(material_mutex);

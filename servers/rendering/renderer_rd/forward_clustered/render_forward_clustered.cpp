@@ -322,8 +322,17 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	SceneShaderForwardClustered::ShaderData *shader = nullptr;
 	SceneShaderForwardClustered::ShaderData *prev_shader = nullptr;
 	SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key;
-	uint32_t pipeline_hash = 0;
-	uint32_t prev_pipeline_hash = 0;
+	SceneShaderForwardClustered::ShaderData::PipelineKey prev_pipeline_key;
+
+	// Consecutive elements often use the same surface.
+	struct {
+		void *surface = nullptr;
+		uint64_t input_mask = 0;
+		bool motion_vectors = false;
+		bool emulate_point_size = false;
+		RID vertex_array;
+		RD::VertexFormatID vertex_format = -1;
+	} prev_surface;
 
 	bool shadow_pass = (p_pass_mode == PASS_MODE_SHADOW) || (p_pass_mode == PASS_MODE_SHADOW_DP);
 
@@ -502,8 +511,17 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			uint64_t input_mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.color_pass_flags, pipeline_key.ubershader);
 			if (surf->owner->mesh_instance.is_valid()) {
 				mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, pipeline_motion_vectors, emulate_point_size, vertex_array_rd, vertex_format);
+			} else if (prev_surface.surface == mesh_surface && prev_surface.input_mask == input_mask && prev_surface.motion_vectors == pipeline_motion_vectors && prev_surface.emulate_point_size == emulate_point_size) {
+				vertex_array_rd = prev_surface.vertex_array;
+				vertex_format = prev_surface.vertex_format;
 			} else {
 				mesh_storage->mesh_surface_get_vertex_arrays_and_format(mesh_surface, input_mask, pipeline_motion_vectors, emulate_point_size, vertex_array_rd, vertex_format);
+				prev_surface.surface = mesh_surface;
+				prev_surface.input_mask = input_mask;
+				prev_surface.motion_vectors = pipeline_motion_vectors;
+				prev_surface.emulate_point_size = emulate_point_size;
+				prev_surface.vertex_array = vertex_array_rd;
+				prev_surface.vertex_format = vertex_format;
 			}
 
 			pipeline_key.vertex_format_id = vertex_format;
@@ -516,16 +534,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				pipeline_key.cull_mode = cull_mode;
 			}
 
-			pipeline_hash = pipeline_key.hash();
-
-			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
+			if (shader != prev_shader || pipeline_key != prev_pipeline_key) {
 				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
-				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader, pipeline_source);
+				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), pipeline_key.ubershader, pipeline_source);
 
 				if (pipeline_rd.is_valid()) {
 					pipeline_valid = true;
 					prev_shader = shader;
-					prev_pipeline_hash = pipeline_hash;
+					prev_pipeline_key = pipeline_key;
 					break;
 				} else {
 					pipeline_key.ubershader++;
@@ -823,19 +839,30 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
 	}
 
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	GeometryInstanceSurfaceDataCache *const *elements = rl->elements.ptr() + p_offset;
+	RenderElementInfo *element_infos = rl->element_info.ptr() + p_offset;
+	SceneState::InstanceData *instances_data = element_total > 0u ? scene_state.curr_gpu_ptr[p_render_list] + p_offset : nullptr;
+
 	uint32_t repeats = 0;
 	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
 	for (uint32_t i = 0; i < element_total; i++) {
-		GeometryInstanceSurfaceDataCache *surface = rl->elements[i + p_offset];
+		GeometryInstanceSurfaceDataCache *surface = elements[i];
 		GeometryInstanceForwardClustered *inst = surface->owner;
 
-		SceneState::InstanceData instance_data;
+		if (likely(i + 8 < element_total)) {
+			prefetch_read(elements[i + 8]);
+			elements[i + 4]->owner->prefetch();
+		}
 
+		// This is memory of the GPU, which is slow to read, and also to write when it isn't done in order.
+		SceneState::InstanceData &instance_data = instances_data[i];
+
+#ifdef REAL_T_IS_DOUBLE
 		if (likely(inst->store_transform_cache)) {
 			RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, instance_data.transform);
 			RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->prev_transform, instance_data.prev_transform);
 
-#ifdef REAL_T_IS_DOUBLE
 			// Split the origin into two components, the float approximation and the missing precision.
 			// In the shader we will combine these back together to restore the lost precision.
 			RendererRD::MaterialStorage::split_double(inst->transform.origin.x, &instance_data.transform[3], &instance_data.model_precision[0]);
@@ -844,37 +871,37 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.x, &instance_data.prev_transform[3], &instance_data.prev_model_precision[0]);
 			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.y, &instance_data.prev_transform[7], &instance_data.prev_model_precision[1]);
 			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.z, &instance_data.prev_transform[11], &instance_data.prev_model_precision[2]);
-#endif
 		} else {
 			RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.transform);
 			RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.prev_transform);
-#ifdef REAL_T_IS_DOUBLE
 			memset(instance_data.model_precision, 0, sizeof(instance_data.model_precision));
 			memset(instance_data.prev_model_precision, 0, sizeof(instance_data.prev_model_precision));
+		}
+#else
+		static const Transform3D identity;
+		const bool store_transform = likely(inst->store_transform_cache);
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(store_transform ? inst->transform : identity, instance_data.transform);
 #endif
+
+		if (mesh_storage->mesh_surface_get_format(surface->surface) & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+			instance_data.set_compressed_aabb(mesh_storage->mesh_surface_get_aabb(surface->surface));
+			instance_data.set_uv_scale(mesh_storage->mesh_surface_get_uv_scale(surface->surface));
+		} else {
+			instance_data.set_compressed_aabb(AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0)));
+			instance_data.set_uv_scale(Vector4(0.0, 0.0, 0.0, 0.0));
 		}
 
 		instance_data.flags = inst->flags_cache;
+		instance_data.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
 		instance_data.gi_offset = inst->gi_offset_cache;
 		instance_data.layer_mask = inst->layer_mask;
-		instance_data.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
+
+#ifndef REAL_T_IS_DOUBLE
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(store_transform ? inst->prev_transform : identity, instance_data.prev_transform);
+#endif
 		instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
 
-		AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
-		uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(surface->surface);
-		Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
-
-		if (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
-			surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(surface->surface);
-			uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(surface->surface);
-		}
-
-		instance_data.set_compressed_aabb(surface_aabb);
-		instance_data.set_uv_scale(uv_scale);
-
-		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
-
-		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid();
+		const bool cant_repeat = inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid();
 
 		if (prev_surface != nullptr && !cant_repeat && prev_surface->sort.sort_key1 == surface->sort.sort_key1 && prev_surface->sort.sort_key2 == surface->sort.sort_key2 && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
@@ -882,7 +909,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		} else {
 			if (repeats > 0) {
 				for (uint32_t j = 1; j <= repeats; j++) {
-					rl->element_info[p_offset + i - j].repeat = j;
+					element_infos[i - j].repeat = j;
 				}
 			}
 			repeats = 1;
@@ -891,7 +918,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 			}
 		}
 
-		RenderElementInfo &element_info = rl->element_info[p_offset + i];
+		RenderElementInfo &element_info = element_infos[i];
 
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF);
 
@@ -904,7 +931,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 	if (repeats > 0) {
 		for (uint32_t j = 1; j <= repeats; j++) {
-			rl->element_info[p_offset + element_total - j].repeat = j;
+			element_infos[element_total - j].repeat = j;
 		}
 	}
 
@@ -950,8 +977,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	//fill list
 
-	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
+	const int instance_count = (int)p_render_data->instances->size();
+	for (int i = 0; i < instance_count; i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+
+		if (likely(i + 8 < instance_count)) {
+			static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 8])->prefetch();
+			prefetch_read(static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 3])->surface_caches);
+		}
 
 		Vector3 center = inst->transform.origin;
 		if (p_render_data->scene_data->cam_orthogonal) {

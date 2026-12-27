@@ -35,6 +35,7 @@
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/prefetch.h"
 #include "servers/rendering/rendering_light_culler.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
@@ -1866,6 +1867,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 	pair.instance = p_instance;
 	pair.pair_allocator = &pair_allocator;
+	pair.instances_found = &pair_instances_found;
 	pair.pair_pass = pair_pass;
 	pair.pair_mask = 0;
 
@@ -2793,40 +2795,47 @@ void RendererSceneCull::_visibility_cull_threaded(uint32_t p_thread, VisibilityC
 }
 
 void RendererSceneCull::_visibility_cull(const VisibilityCullData &cull_data, uint64_t p_from, uint64_t p_to) {
+	constexpr uint32_t VISIBILITY_FLAGS = InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN | InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE | InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN;
+	constexpr uint64_t PREFETCH_DISTANCE = 12;
+
 	Scenario *scenario = cull_data.scenario;
-	for (unsigned int i = p_from; i < p_to; i++) {
+	for (uint64_t i = p_from; i < p_to; i++) {
+		if (i + PREFETCH_DISTANCE < p_to) {
+			// These are sorted by depth, so the order of the instances in memory is different.
+			prefetch_read(&scenario->instance_data[scenario->instance_visibility[i + PREFETCH_DISTANCE].array_index]);
+		}
+
 		InstanceVisibilityData &vd = scenario->instance_visibility[i];
 		InstanceData &idata = scenario->instance_data[vd.array_index];
+
+		uint32_t visibility_flags = 0;
+		bool check_range = true;
 
 		if (idata.parent_array_index >= 0) {
 			uint32_t parent_flags = scenario->instance_data[idata.parent_array_index].flags;
 
 			if ((parent_flags & InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN) || !(parent_flags & (InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE | InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN))) {
-				idata.flags |= InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN;
-				idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE;
-				idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN;
-				continue;
+				visibility_flags = InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN;
+				check_range = false;
 			}
 		}
 
-		int range_check = _visibility_range_check<true>(vd, cull_data.camera_position, cull_data.viewport_mask);
+		if (check_range) {
+			int range_check = _visibility_range_check<true>(vd, cull_data.camera_position, cull_data.viewport_mask);
 
-		if (range_check == -1) {
-			idata.flags |= InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN;
-			idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE;
-			idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN;
-		} else if (range_check == 1) {
-			idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN;
-			idata.flags |= InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE;
-			idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN;
-		} else {
-			idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN;
-			idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE;
-			if (range_check == 2) {
-				idata.flags |= InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN;
-			} else {
-				idata.flags &= ~InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN;
+			if (range_check == -1) {
+				visibility_flags = InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN;
+			} else if (range_check == 1) {
+				visibility_flags = InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE;
+			} else if (range_check == 2) {
+				visibility_flags = InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN;
 			}
+		}
+
+		// Most of these don't change, so avoid writing to memory that other threads are reading.
+		const uint32_t new_flags = (idata.flags & ~VISIBILITY_FLAGS) | visibility_flags;
+		if (idata.flags != new_flags) {
+			idata.flags = new_flags;
 		}
 	}
 }
@@ -3239,10 +3248,14 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 			for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
 				for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
+					// The order of these checks doesn't matter for the result, so the fastest one goes first.
+					if (!IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum)) {
+						continue;
+					}
 					if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
 						continue;
 					}
-					if (IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum) && VIS_CHECK) {
+					if (VIS_CHECK) {
 						uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 
 						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask)) {

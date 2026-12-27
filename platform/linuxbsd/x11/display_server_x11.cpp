@@ -3047,6 +3047,7 @@ void DisplayServerX11::_set_wm_minimized(DisplayServerEnums::WindowID p_window, 
 
 	XSendEvent(x11_display, DefaultRootWindow(x11_display), False, SubstructureRedirectMask | SubstructureNotifyMask, &xev);
 	wd.minimized = p_enabled;
+	wd.minimized_cache_dirty = true;
 }
 
 void DisplayServerX11::_set_wm_fullscreen(DisplayServerEnums::WindowID p_window, bool p_enabled, bool p_exclusive) {
@@ -3487,16 +3488,35 @@ bool DisplayServerX11::window_is_focused(DisplayServerEnums::WindowID p_window) 
 	return wd.focused;
 }
 
+bool DisplayServerX11::_is_window_minimized_cached(DisplayServerEnums::WindowID p_window) const {
+	// This is needed in every frame, but reading the property requires waiting for a reply of the X server.
+	// So it's only read when it changed. As a fallback, it's also read after some time.
+	constexpr uint64_t MAX_CACHE_MSEC = 500;
+
+	const WindowData &wd = windows[p_window];
+	const uint64_t ticks = OS::get_singleton()->get_ticks_msec();
+	if (wd.minimized_cache_dirty || ticks - wd.minimized_cache_time >= MAX_CACHE_MSEC) {
+		wd.minimized_cache_dirty = false;
+		wd.minimized_cache_time = ticks;
+		wd.minimized_cache = _window_minimize_check(p_window);
+	}
+	return wd.minimized_cache;
+}
+
 bool DisplayServerX11::window_can_draw(DisplayServerEnums::WindowID p_window) const {
-	//this seems to be all that is provided by X11
-	return window_get_mode(p_window) != DisplayServerEnums::WINDOW_MODE_MINIMIZED;
+	_THREAD_SAFE_METHOD_
+
+	ERR_FAIL_COND_V(!windows.has(p_window), true);
+
+	// This seems to be all that is provided by X11.
+	return !_is_window_minimized_cached(p_window);
 }
 
 bool DisplayServerX11::can_any_window_draw() const {
 	_THREAD_SAFE_METHOD_
 
 	for (const KeyValue<DisplayServerEnums::WindowID, WindowData> &E : windows) {
-		if (window_get_mode(E.key) != DisplayServerEnums::WINDOW_MODE_MINIMIZED) {
+		if (!_is_window_minimized_cached(E.key)) {
 			return true;
 		}
 	}
@@ -5320,6 +5340,11 @@ void DisplayServerX11::process_events() {
 			} break;
 
 			case PropertyNotify: {
+				// The state of the window (`_NET_WM_STATE`) is one of its properties.
+				if (!ime_window_event) {
+					windows[window_id].minimized_cache_dirty = true;
+				}
+
 				if (event.xproperty.atom == XInternAtom(x11_display, "_NET_WM_STATE", False)) {
 					_update_wm_state_hints(window_id);
 				}
