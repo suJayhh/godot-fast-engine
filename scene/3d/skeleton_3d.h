@@ -97,25 +97,30 @@ private:
 	double update_delta = 0.0;
 
 	struct Bone {
-		String name;
-
+		// Everything that's needed to update the poses each frame is together.
 		int parent = -1;
-		Vector<int> child_bones;
+		int nested_set_offset = 0; // Offset in nested set of bone hierarchy.
+		int nested_set_span = 0; // Subtree span in nested set of bone hierarchy.
+		bool enabled = true;
+		bool pose_cache_dirty = true;
+		bool modifier_applied = false;
+#ifndef DISABLE_DEPRECATED
+		bool global_pose_override_reset = false;
+		real_t global_pose_override_amount = 0.0;
+		Transform3D pose_global_no_override;
+#endif // _DISABLE_DEPRECATED
+		Transform3D global_pose;
+		Vector3 pose_position;
+		Quaternion pose_rotation;
+		Vector3 pose_scale = Vector3(1, 1, 1);
+		Transform3D pose_cache;
 
 		Transform3D rest;
 		Transform3D global_rest;
 
-		bool enabled = true;
-		bool pose_cache_dirty = true;
-		Transform3D pose_cache;
-		Vector3 pose_position;
-		Quaternion pose_rotation;
-		Vector3 pose_scale = Vector3(1, 1, 1);
-		Transform3D global_pose;
-		int nested_set_offset = 0; // Offset in nested set of bone hierarchy.
-		int nested_set_span = 0; // Subtree span in nested set of bone hierarchy.
+		String name;
+		Vector<int> child_bones;
 
-		bool modifier_applied = false;
 		Transform3D modifier_pose_cache;
 		void make_bone_modified() {
 			modifier_applied = true;
@@ -133,9 +138,6 @@ private:
 		HashMap<StringName, Variant> metadata;
 
 #ifndef DISABLE_DEPRECATED
-		Transform3D pose_global_no_override;
-		real_t global_pose_override_amount = 0.0;
-		bool global_pose_override_reset = false;
 		Transform3D global_pose_override;
 #endif // _DISABLE_DEPRECATED
 	};
@@ -155,7 +157,7 @@ private:
 			global_pose = p_bone.global_pose;
 		}
 
-		void restore(Bone &r_bone) {
+		void restore(Bone &r_bone) const {
 			r_bone.pose_cache = pose_cache;
 			r_bone.pose_position = pose_position;
 			r_bone.pose_rotation = pose_rotation;
@@ -163,6 +165,26 @@ private:
 			r_bone.global_pose = global_pose;
 		}
 	};
+
+	// The unmodified poses, to restore them after processing the modifiers.
+	// Copying all of them is slow, so it's only done right before the first change, as most of the time there are none.
+	struct PoseBackup {
+		bool saved = false;
+		LocalVector<BonePoseBackup> bones;
+		LocalVector<bool> bone_global_pose_dirty;
+		PoseBackup *previous = nullptr;
+	};
+	mutable PoseBackup *pose_backup = nullptr;
+
+	void _begin_pose_backup(PoseBackup &r_backup);
+	void _end_pose_backup();
+	void _save_pose_backup() const;
+	// Must be called before changing the pose of any bone in any way.
+	_FORCE_INLINE_ void _about_to_change_poses() const {
+		if (unlikely(pose_backup && !pose_backup->saved)) {
+			_save_pose_backup();
+		}
+	}
 
 	HashSet<SkinReference *> skin_bindings;
 	void _skin_changed();
@@ -276,6 +298,7 @@ public:
 	Vector3 get_bone_pose_scale(int p_bone) const;
 	void set_bone_pose(int p_bone, const Transform3D &p_pose);
 	void set_bone_pose_position(int p_bone, const Vector3 &p_position);
+	void set_bone_pose_components(int p_bone, const Vector3 *p_position, const Quaternion *p_rotation, const Vector3 *p_scale); // The null ones are not changed.
 	void set_bone_pose_rotation(int p_bone, const Quaternion &p_rotation);
 	void set_bone_pose_scale(int p_bone, const Vector3 &p_scale);
 

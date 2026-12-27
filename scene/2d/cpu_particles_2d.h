@@ -115,13 +115,18 @@ private:
 	Vector<float> particle_data;
 	Vector<int> particle_order;
 
-	struct SortLifetime {
-		const Particle *particles = nullptr;
+	struct LifetimeOrder {
+		double time;
+		int index;
+	};
 
-		bool operator()(int p_a, int p_b) const {
-			return particles[p_a].time > particles[p_b].time;
+	struct SortLifetime {
+		_FORCE_INLINE_ bool operator()(const LifetimeOrder &p_a, const LifetimeOrder &p_b) const {
+			return p_a.time > p_b.time;
 		}
 	};
+
+	LocalVector<LifetimeOrder> particle_lifetime_order;
 
 	//
 

@@ -1464,11 +1464,39 @@ void RendererCanvasCull::canvas_item_add_rect(RID p_item, const Rect2 &p_rect, c
 	}
 }
 
+// The parts of an ellipse that are always the same.
+struct EllipseTemplate {
+	static constexpr int SEGMENTS = 64;
+
+	float cos[SEGMENTS + 1];
+	float sin[SEGMENTS + 1];
+	Vector<int> indices;
+
+	EllipseTemplate() {
+		const real_t point_step = Math::TAU / SEGMENTS;
+		for (int i = 0; i < SEGMENTS + 1; i++) {
+			const float angle = i * point_step;
+			cos[i] = Math::cos(angle);
+			sin[i] = Math::sin(angle);
+		}
+
+		// The center is the last point.
+		indices.resize(SEGMENTS * 3);
+		int *indices_ptr = indices.ptrw();
+		for (int i = 0; i < SEGMENTS; i++) {
+			indices_ptr[i * 3 + 0] = SEGMENTS + 1;
+			indices_ptr[i * 3 + 1] = i;
+			indices_ptr[i * 3 + 2] = i + 1;
+		}
+	}
+};
+
 void RendererCanvasCull::canvas_item_add_ellipse(RID p_item, const Point2 &p_pos, float p_major, float p_minor, const Color &p_color, bool p_antialiased) {
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
-	static const int ellipse_segments = 64;
+	static const EllipseTemplate ellipse_template;
+	static const int ellipse_segments = EllipseTemplate::SEGMENTS;
 
 	float major = p_major;
 	float minor = p_minor;
@@ -1484,36 +1512,23 @@ void RendererCanvasCull::canvas_item_add_ellipse(RID p_item, const Point2 &p_pos
 
 		ellipse->primitive = RSE::PRIMITIVE_TRIANGLES;
 
-		Vector<int> indices;
 		Vector<Vector2> points;
 
-		points.resize(ellipse_segments + 2);
+		points.resize_uninitialized(ellipse_segments + 2);
 		Vector2 *points_ptr = points.ptrw();
 
 		// Store ellipse center in the last point.
 		points_ptr[ellipse_segments + 1] = p_pos;
 
-		const real_t ellipse_point_step = Math::TAU / ellipse_segments;
-
+		const Vector2 pos = p_pos;
 		for (int i = 0; i < ellipse_segments + 1; i++) {
-			float angle = i * ellipse_point_step;
-			points_ptr[i].x = Math::cos(angle) * major;
-			points_ptr[i].y = Math::sin(angle) * minor;
-			points_ptr[i] += p_pos;
-		}
-
-		indices.resize(ellipse_segments * 3);
-		int *indices_ptr = indices.ptrw();
-
-		for (int i = 0; i < ellipse_segments; i++) {
-			indices_ptr[i * 3 + 0] = ellipse_segments + 1;
-			indices_ptr[i * 3 + 1] = i;
-			indices_ptr[i * 3 + 2] = i + 1;
+			points_ptr[i].x = ellipse_template.cos[i] * major + pos.x;
+			points_ptr[i].y = ellipse_template.sin[i] * minor + pos.y;
 		}
 
 		Vector<Color> color;
 		color.push_back(p_color);
-		ellipse->polygon.create(indices, points, color);
+		ellipse->polygon.create(ellipse_template.indices, points, color);
 	}
 
 	if (p_antialiased) {
@@ -1537,15 +1552,12 @@ void RendererCanvasCull::canvas_item_add_ellipse(RID p_item, const Point2 &p_pos
 		points.resize(2 * ellipse_segments + 2);
 		colors.resize(2 * ellipse_segments + 2);
 
-		const real_t ellipse_point_step = Math::TAU / ellipse_segments;
-
 		Vector2 *points_ptr = points.ptrw();
 		Color *colors_ptr = colors.ptrw();
 
 		for (int i = 0; i < ellipse_segments + 1; i++) {
-			const float angle = i * ellipse_point_step;
-			const float c = Math::cos(angle);
-			const float s = Math::sin(angle);
+			const float c = ellipse_template.cos[i];
+			const float s = ellipse_template.sin[i];
 
 			points_ptr[i * 2].x = c * major;
 			points_ptr[i * 2].y = s * minor;

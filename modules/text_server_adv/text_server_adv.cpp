@@ -1544,19 +1544,24 @@ bool TextServerAdvanced::_ensure_glyph(FontAdvanced *p_font_data, const Vector2i
 bool TextServerAdvanced::_ensure_cache_for_size(FontAdvanced *p_font_data, const Vector2i &p_size, FontForSizeAdvanced *&r_cache_for_size, bool p_silent, uint32_t p_oversampling) const {
 	ERR_FAIL_COND_V(p_size.x <= 0, false);
 
-	HashMap<Vector2i, FontForSizeAdvanced *>::Iterator E = p_font_data->cache.find(p_size);
-	if (E) {
+	FontForSizeAdvanced *cached = p_font_data->last_cache_used;
+	if (!cached || cached->size != p_size) {
+		FontForSizeAdvanced **found = p_font_data->cache.getptr(p_size);
+		cached = found ? *found : nullptr;
+	}
+	if (cached) {
+		p_font_data->last_cache_used = cached;
 #ifdef MODULE_FREETYPE_ENABLED
-		if (E->value->fsize != nullptr) {
-			FT_Activate_Size(E->value->fsize);
+		if (cached->fsize != nullptr) {
+			FT_Activate_Size(cached->fsize);
 		}
 #endif
-		r_cache_for_size = E->value;
+		r_cache_for_size = cached;
 		// Size used directly, remove from oversampling list.
-		if (p_oversampling == 0 && E->value->viewport_oversampling != 0) {
-			OversamplingLevel *ol = oversampling_levels.getptr(E->value->viewport_oversampling);
+		if (p_oversampling == 0 && cached->viewport_oversampling != 0) {
+			OversamplingLevel *ol = oversampling_levels.getptr(cached->viewport_oversampling);
 			if (ol) {
-				ol->fonts.erase(E->value);
+				ol->fonts.erase(cached);
 			}
 		}
 		return true;
@@ -2193,6 +2198,7 @@ void TextServerAdvanced::_unreference_oversampling_level(double p_oversampling) 
 		if (ol->refcount == 0) {
 			for (FontForSizeAdvanced *fd : ol->fonts) {
 				fd->owner->cache.erase(fd->size);
+				fd->owner->last_cache_used = nullptr;
 				memdelete(fd);
 			}
 			ol->fonts.clear();
@@ -2224,6 +2230,7 @@ _FORCE_INLINE_ void TextServerAdvanced::_font_clear_cache(FontAdvanced *p_font_d
 		memdelete(E.value);
 	}
 	p_font_data->cache.clear();
+	p_font_data->last_cache_used = nullptr;
 	p_font_data->face_init = false;
 	p_font_data->supported_features.clear();
 	p_font_data->supported_varaitions.clear();
@@ -3136,6 +3143,7 @@ void TextServerAdvanced::_font_clear_size_cache(const RID &p_font_rid) {
 		memdelete(E.value);
 	}
 	fd->cache.clear();
+	fd->last_cache_used = nullptr;
 }
 
 void TextServerAdvanced::_font_remove_size_cache(const RID &p_font_rid, const Vector2i &p_size) {
@@ -3154,6 +3162,7 @@ void TextServerAdvanced::_font_remove_size_cache(const RID &p_font_rid, const Ve
 		}
 		memdelete(fd->cache[size]);
 		fd->cache.erase(size);
+		fd->last_cache_used = nullptr;
 	}
 }
 
@@ -4728,6 +4737,7 @@ void TextServerAdvanced::invalidate(TextServerAdvanced::ShapedTextDataAdvanced *
 	p_shaped->upos = 0.0;
 	p_shaped->uthk = 0.0;
 	p_shaped->glyphs.clear();
+	p_shaped->glyphs_ordered_checked_ptr = nullptr;
 	p_shaped->glyphs_logical.clear();
 	p_shaped->runs.clear();
 	p_shaped->runs_dirty = true;
@@ -5582,7 +5592,7 @@ bool TextServerAdvanced::_shape_substr(ShapedTextDataAdvanced *p_new_sd, const S
 	if (p_length > 0) {
 		p_new_sd->text = p_sd->text.substr(p_start - p_sd->start, p_length);
 		p_new_sd->utf16 = p_new_sd->text.utf16();
-		p_new_sd->script_iter = memnew(ScriptIterator(p_new_sd->text, 0, p_new_sd->text.length()));
+		// The script iterator is only needed if the line ends up being shaped on its own, and gets created then.
 
 		int span_size = p_sd->spans.size();
 
@@ -5607,6 +5617,7 @@ bool TextServerAdvanced::_shape_substr(ShapedTextDataAdvanced *p_new_sd, const S
 
 		int sd_size = p_sd->glyphs.size();
 		const Glyph *sd_glyphs = p_sd->glyphs.ptr();
+		const bool sd_ordered = p_sd->are_glyphs_ordered();
 		const char32_t *ch = p_sd->text.ptr();
 		for (int ov = 0; ov < bidi_ranges.size(); ov++) {
 			UErrorCode err = U_ZERO_ERROR;
@@ -5688,7 +5699,23 @@ bool TextServerAdvanced::_shape_substr(ShapedTextDataAdvanced *p_new_sd, const S
 				double cached_font_top_spacing = 0;
 				double cached_font_bottom_spacing = 0;
 				p_new_sd->glyphs.reserve(p_new_sd->glyphs.size() + MIN(sd_size, bidi_run_end - bidi_run_start));
-				for (int j = 0; j < sd_size; j++) {
+				int first_glyph = 0;
+				if (sd_ordered) {
+					// Find the first glyph that starts inside of the run.
+					int last_glyph = sd_size;
+					while (first_glyph < last_glyph) {
+						const int middle = (first_glyph + last_glyph) / 2;
+						if (sd_glyphs[middle].start < bidi_run_start) {
+							first_glyph = middle + 1;
+						} else {
+							last_glyph = middle;
+						}
+					}
+				}
+				for (int j = first_glyph; j < sd_size; j++) {
+					if (sd_ordered && sd_glyphs[j].start > bidi_run_end) {
+						break; // The same goes for all of the glyphs after this one.
+					}
 					int col_key_off = (sd_glyphs[j].start == sd_glyphs[j].end) ? 1 : 0;
 					if ((sd_glyphs[j].start >= bidi_run_start) && (sd_glyphs[j].end <= bidi_run_end - col_key_off)) {
 						// Copy glyphs.
@@ -6727,6 +6754,7 @@ bool TextServerAdvanced::_shaped_text_update_breaks(const RID &p_shaped) {
 
 	if (sd->break_inserts > 0) {
 		sd->glyphs = std::move(glyphs_new);
+		sd->glyphs_ordered_checked_ptr = nullptr;
 	}
 
 	sd->line_breaks_valid = true;

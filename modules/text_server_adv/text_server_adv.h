@@ -317,6 +317,7 @@ class TextServerAdvanced : public TextServerExtension {
 		double baseline_offset = 0.0;
 
 		HashMap<Vector2i, FontForSizeAdvanced *> cache;
+		FontForSizeAdvanced *last_cache_used = nullptr; // Text tends to use the same size over and over. Reset it when erasing from the cache.
 
 #if HB_VERSION_ATLEAST(13, 0, 0)
 		Vector<String> palette_names;
@@ -547,6 +548,27 @@ class TextServerAdvanced : public TextServerExtension {
 
 		LocalVector<Glyph> glyphs;
 		LocalVector<Glyph> glyphs_logical;
+
+		// Whether the start positions of the glyphs never decrease, which allows finding the ones that belong to a line without going through all of them.
+		// It's updated when it's needed, if this isn't the array that was checked.
+		mutable bool glyphs_ordered = false;
+		mutable const Glyph *glyphs_ordered_checked_ptr = nullptr;
+		mutable uint32_t glyphs_ordered_checked_size = 0;
+
+		bool are_glyphs_ordered() const {
+			if (glyphs_ordered_checked_ptr != glyphs.ptr() || glyphs_ordered_checked_size != glyphs.size()) {
+				glyphs_ordered = true;
+				for (uint32_t i = 1; i < glyphs.size(); i++) {
+					if (glyphs[i].start < glyphs[i - 1].start) {
+						glyphs_ordered = false;
+						break;
+					}
+				}
+				glyphs_ordered_checked_ptr = glyphs.ptr();
+				glyphs_ordered_checked_size = glyphs.size();
+			}
+			return glyphs_ordered;
+		}
 
 		/* Intermediate data */
 		Char16String utf16;

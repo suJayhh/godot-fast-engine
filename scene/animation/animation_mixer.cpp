@@ -1057,6 +1057,41 @@ Variant AnimationMixer::post_process_key_value(const Ref<Animation> &p_anim, int
 	return _post_process_key_value(p_anim, p_track, p_value, p_object_id, p_object_sub_idx);
 }
 
+void AnimationMixer::_update_uses_default_post_process() {
+	// Only the classes that are known to not override the method natively.
+	const StringName &native_class = get_class_name();
+	uses_default_post_process = (native_class == SNAME("AnimationTree") || native_class == SNAME("AnimationPlayer") || native_class == SNAME("AnimationMixer")) && !GDVIRTUAL_IS_OVERRIDDEN(_post_process_key_value);
+}
+
+#ifndef _3D_DISABLED
+Vector3 AnimationMixer::_post_process_position(const Ref<Animation> &p_anim, int p_track, const Vector3 &p_value, ObjectID p_object_id, int p_object_sub_idx) {
+	if (likely(uses_default_post_process)) {
+		if (p_object_sub_idx >= 0) {
+			const Skeleton3D *skel = ObjectDB::get_instance<Skeleton3D>(p_object_id);
+			if (skel) {
+				return p_value * skel->get_motion_scale();
+			}
+		}
+		return p_value;
+	}
+	return post_process_key_value(p_anim, p_track, p_value, p_object_id, p_object_sub_idx);
+}
+
+Quaternion AnimationMixer::_post_process_rotation(const Ref<Animation> &p_anim, int p_track, const Quaternion &p_value, ObjectID p_object_id, int p_object_sub_idx) {
+	if (likely(uses_default_post_process)) {
+		return p_value;
+	}
+	return post_process_key_value(p_anim, p_track, p_value, p_object_id, p_object_sub_idx);
+}
+
+Vector3 AnimationMixer::_post_process_scale(const Ref<Animation> &p_anim, int p_track, const Vector3 &p_value, ObjectID p_object_id, int p_object_sub_idx) {
+	if (likely(uses_default_post_process)) {
+		return p_value;
+	}
+	return post_process_key_value(p_anim, p_track, p_value, p_object_id, p_object_sub_idx);
+}
+#endif // _3D_DISABLED
+
 void AnimationMixer::_blend_init() {
 	// Check all tracks, see if they need modification.
 	root_motion_position = Vector3(0, 0, 0);
@@ -1225,6 +1260,7 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 #ifdef TOOLS_ENABLED
 	bool can_call = is_inside_tree() && !Engine::get_singleton()->is_editor_hint();
 #endif // TOOLS_ENABLED
+	_update_uses_default_post_process();
 	for (const AnimationInstance &ai : animation_instances) {
 		const Ref<Animation> &a = ai.animation;
 		double time = ai.playback_info.time;
@@ -1332,12 +1368,12 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 									if (err != OK) {
 										continue;
 									}
-									loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
+									loc[0] = _post_process_position(a, i, loc[0], t->object_id, t->bone_idx);
 									a->try_position_track_interpolate(i, end, &loc[1]);
-									loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
+									loc[1] = _post_process_position(a, i, loc[1], t->object_id, t->bone_idx);
 
 									a->try_rotation_track_interpolate(rot_track, end, &rot);
-									rot = post_process_key_value(a, rot_track, rot, t->object_id, t->bone_idx);
+									rot = _post_process_rotation(a, rot_track, rot, t->object_id, t->bone_idx);
 
 									root_motion_cache.loc += rot.xform_inv(loc[1] - loc[0]) * blend;
 									prev_time = start;
@@ -1348,12 +1384,12 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 									if (err != OK) {
 										continue;
 									}
-									loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
+									loc[0] = _post_process_position(a, i, loc[0], t->object_id, t->bone_idx);
 									a->try_position_track_interpolate(i, start, &loc[1]);
-									loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
+									loc[1] = _post_process_position(a, i, loc[1], t->object_id, t->bone_idx);
 
 									a->try_rotation_track_interpolate(rot_track, start, &rot);
-									rot = post_process_key_value(a, rot_track, rot, t->object_id, t->bone_idx);
+									rot = _post_process_rotation(a, rot_track, rot, t->object_id, t->bone_idx);
 
 									root_motion_cache.loc += rot.xform_inv(loc[1] - loc[0]) * blend;
 									prev_time = end;
@@ -1363,12 +1399,12 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 							if (err != OK) {
 								continue;
 							}
-							loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
+							loc[0] = _post_process_position(a, i, loc[0], t->object_id, t->bone_idx);
 							a->try_position_track_interpolate(i, time, &loc[1]);
-							loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
+							loc[1] = _post_process_position(a, i, loc[1], t->object_id, t->bone_idx);
 
 							a->try_rotation_track_interpolate(rot_track, time, &rot);
-							rot = post_process_key_value(a, rot_track, rot, t->object_id, t->bone_idx);
+							rot = _post_process_rotation(a, rot_track, rot, t->object_id, t->bone_idx);
 
 							root_motion_cache.loc += rot.xform_inv(loc[1] - loc[0]) * blend;
 							prev_time = !backward ? start : end;
@@ -1380,9 +1416,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 									if (err != OK) {
 										continue;
 									}
-									loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
+									loc[0] = _post_process_position(a, i, loc[0], t->object_id, t->bone_idx);
 									a->try_position_track_interpolate(i, end, &loc[1]);
-									loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
+									loc[1] = _post_process_position(a, i, loc[1], t->object_id, t->bone_idx);
 									root_motion_cache.loc += (loc[1] - loc[0]) * blend;
 									prev_time = start;
 								}
@@ -1392,9 +1428,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 									if (err != OK) {
 										continue;
 									}
-									loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
+									loc[0] = _post_process_position(a, i, loc[0], t->object_id, t->bone_idx);
 									a->try_position_track_interpolate(i, start, &loc[1]);
-									loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
+									loc[1] = _post_process_position(a, i, loc[1], t->object_id, t->bone_idx);
 									root_motion_cache.loc += (loc[1] - loc[0]) * blend;
 									prev_time = end;
 								}
@@ -1403,9 +1439,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 							if (err != OK) {
 								continue;
 							}
-							loc[0] = post_process_key_value(a, i, loc[0], t->object_id, t->bone_idx);
+							loc[0] = _post_process_position(a, i, loc[0], t->object_id, t->bone_idx);
 							a->try_position_track_interpolate(i, time, &loc[1]);
-							loc[1] = post_process_key_value(a, i, loc[1], t->object_id, t->bone_idx);
+							loc[1] = _post_process_position(a, i, loc[1], t->object_id, t->bone_idx);
 							root_motion_cache.loc += (loc[1] - loc[0]) * blend;
 							prev_time = !backward ? start : end;
 						}
@@ -1416,7 +1452,7 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						if (err != OK) {
 							continue;
 						}
-						loc = post_process_key_value(a, i, loc, t->object_id, t->bone_idx);
+						loc = _post_process_position(a, i, loc, t->object_id, t->bone_idx);
 						t->loc += (loc - t->init_loc) * blend;
 					}
 #endif // _3D_DISABLED
@@ -1469,9 +1505,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 								if (err != OK) {
 									continue;
 								}
-								rot[0] = post_process_key_value(a, i, rot[0], t->object_id, t->bone_idx);
+								rot[0] = _post_process_rotation(a, i, rot[0], t->object_id, t->bone_idx);
 								a->try_rotation_track_interpolate(i, end, &rot[1]);
-								rot[1] = post_process_key_value(a, i, rot[1], t->object_id, t->bone_idx);
+								rot[1] = _post_process_rotation(a, i, rot[1], t->object_id, t->bone_idx);
 								root_motion_cache.rot = Animation::interpolate_via_rest(root_motion_cache.rot, rot[1], blend, rot[0]);
 								prev_time = start;
 							}
@@ -1481,9 +1517,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 								if (err != OK) {
 									continue;
 								}
-								rot[0] = post_process_key_value(a, i, rot[0], t->object_id, t->bone_idx);
+								rot[0] = _post_process_rotation(a, i, rot[0], t->object_id, t->bone_idx);
 								a->try_rotation_track_interpolate(i, start, &rot[1]);
-								rot[1] = post_process_key_value(a, i, rot[1], t->object_id, t->bone_idx);
+								rot[1] = _post_process_rotation(a, i, rot[1], t->object_id, t->bone_idx);
 								root_motion_cache.rot = Animation::interpolate_via_rest(root_motion_cache.rot, rot[1], blend, rot[0]);
 								prev_time = end;
 							}
@@ -1492,9 +1528,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						if (err != OK) {
 							continue;
 						}
-						rot[0] = post_process_key_value(a, i, rot[0], t->object_id, t->bone_idx);
+						rot[0] = _post_process_rotation(a, i, rot[0], t->object_id, t->bone_idx);
 						a->try_rotation_track_interpolate(i, time, &rot[1]);
-						rot[1] = post_process_key_value(a, i, rot[1], t->object_id, t->bone_idx);
+						rot[1] = _post_process_rotation(a, i, rot[1], t->object_id, t->bone_idx);
 						root_motion_cache.rot = Animation::interpolate_via_rest(root_motion_cache.rot, rot[1], blend, rot[0]);
 						prev_time = !backward ? start : end;
 					}
@@ -1504,7 +1540,7 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						if (err != OK) {
 							continue;
 						}
-						rot = post_process_key_value(a, i, rot, t->object_id, t->bone_idx);
+						rot = _post_process_rotation(a, i, rot, t->object_id, t->bone_idx);
 						t->rot = Animation::interpolate_via_rest(t->rot, rot, blend, t->init_rot);
 					}
 #endif // _3D_DISABLED
@@ -1557,9 +1593,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 								if (err != OK) {
 									continue;
 								}
-								scale[0] = post_process_key_value(a, i, scale[0], t->object_id, t->bone_idx);
+								scale[0] = _post_process_scale(a, i, scale[0], t->object_id, t->bone_idx);
 								a->try_scale_track_interpolate(i, end, &scale[1]);
-								scale[1] = post_process_key_value(a, i, scale[1], t->object_id, t->bone_idx);
+								scale[1] = _post_process_scale(a, i, scale[1], t->object_id, t->bone_idx);
 								root_motion_cache.scale += (scale[1] - scale[0]) * blend;
 								prev_time = start;
 							}
@@ -1569,9 +1605,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 								if (err != OK) {
 									continue;
 								}
-								scale[0] = post_process_key_value(a, i, scale[0], t->object_id, t->bone_idx);
+								scale[0] = _post_process_scale(a, i, scale[0], t->object_id, t->bone_idx);
 								a->try_scale_track_interpolate(i, start, &scale[1]);
-								scale[1] = post_process_key_value(a, i, scale[1], t->object_id, t->bone_idx);
+								scale[1] = _post_process_scale(a, i, scale[1], t->object_id, t->bone_idx);
 								root_motion_cache.scale += (scale[1] - scale[0]) * blend;
 								prev_time = end;
 							}
@@ -1580,9 +1616,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						if (err != OK) {
 							continue;
 						}
-						scale[0] = post_process_key_value(a, i, scale[0], t->object_id, t->bone_idx);
+						scale[0] = _post_process_scale(a, i, scale[0], t->object_id, t->bone_idx);
 						a->try_scale_track_interpolate(i, time, &scale[1]);
-						scale[1] = post_process_key_value(a, i, scale[1], t->object_id, t->bone_idx);
+						scale[1] = _post_process_scale(a, i, scale[1], t->object_id, t->bone_idx);
 						root_motion_cache.scale += (scale[1] - scale[0]) * blend;
 						prev_time = !backward ? start : end;
 					}
@@ -1592,7 +1628,7 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						if (err != OK) {
 							continue;
 						}
-						scale = post_process_key_value(a, i, scale, t->object_id, t->bone_idx);
+						scale = _post_process_scale(a, i, scale, t->object_id, t->bone_idx);
 						t->scale += (scale - t->init_scale) * blend;
 					}
 #endif // _3D_DISABLED
@@ -1925,19 +1961,7 @@ void AnimationMixer::_blend_apply() {
 						return;
 					}
 
-					// TODO: Once https://github.com/godotengine/godot/pull/113441 makes it in
-					// Use set_bone_pose_components when loc_used, rot_used, and scale_used are all true.
-
-					if (t->loc_used) {
-						t_skeleton->set_bone_pose_position(t->bone_idx, t->loc);
-					}
-					if (t->rot_used) {
-						t_skeleton->set_bone_pose_rotation(t->bone_idx, t->rot);
-					}
-					if (t->scale_used) {
-						t_skeleton->set_bone_pose_scale(t->bone_idx, t->scale);
-					}
-
+					t_skeleton->set_bone_pose_components(t->bone_idx, t->loc_used ? &t->loc : nullptr, t->rot_used ? &t->rot : nullptr, t->scale_used ? &t->scale : nullptr);
 				} else if (!t->skeleton_id.is_valid()) {
 					Node3D *t_node_3d = ObjectDB::get_instance<Node3D>(t->object_id);
 					if (!t_node_3d) {

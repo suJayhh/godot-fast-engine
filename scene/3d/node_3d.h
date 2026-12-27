@@ -182,6 +182,7 @@ private:
 	void _update_gizmos();
 	void _notify_dirty();
 	void _propagate_transform_changed(Node3D *p_origin);
+	const Transform3D &_get_updated_global_transform() const; // Must be inside the tree.
 
 	void _propagate_visibility_changed();
 

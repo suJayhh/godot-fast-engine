@@ -2414,6 +2414,15 @@ int Animation::_find(const LocalVector<K> &p_keys, double p_time, bool p_backwar
 
 	const K *keys = &p_keys[0];
 
+	// Keys are usually spaced evenly, in which case it's possible to know between which ones the time is without searching.
+	const int guess = len > 1 && p_time > 0.0 && p_time < length ? MIN(int(p_time / length * (len - 1)), len - 2) : 0;
+	const double guess_time = keys[guess].time;
+	const double guess_next_time = keys[MIN(guess + 1, len - 1)].time;
+	if (guess_time < p_time && p_time < guess_next_time && !Math::is_equal_approx(p_time, guess_time) && !Math::is_equal_approx(p_time, guess_next_time)) {
+		middle = guess;
+		low = high + 1;
+	}
+
 	while (low <= high) {
 		middle = (low + high) / 2;
 
@@ -2517,7 +2526,12 @@ Variant Animation::_cubic_interpolate_angle_in_time(const Variant &p_pre_a, cons
 
 template <typename T>
 T Animation::_interpolate(const LocalVector<TKey<T>> &p_keys, double p_time, InterpolationType p_interp, bool p_loop_wrap, bool *p_ok, bool p_backward) const {
-	int len = _find(p_keys, length) + 1; // try to find last key (there may be more past the end)
+	int len = p_keys.size();
+	if (len > 0 && p_keys[len - 1].time <= length && (len == 1 || (p_keys[len - 2].time < length && !Math::is_equal_approx(length, (double)p_keys[len - 2].time)))) {
+		// All of the keys are inside the animation, and the search below would always find the last one.
+	} else {
+		len = _find(p_keys, length) + 1; // try to find last key (there may be more past the end)
+	}
 
 	if (len <= 0) {
 		// (-1 or -2 returned originally) (plus one above)

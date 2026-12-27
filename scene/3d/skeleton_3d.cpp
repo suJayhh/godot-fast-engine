@@ -210,6 +210,38 @@ void Skeleton3D::_get_property_list(List<PropertyInfo> *p_list) const {
 	}
 }
 
+void Skeleton3D::_begin_pose_backup(PoseBackup &r_backup) {
+	_about_to_change_poses(); // In case of being called while processing the modifiers.
+	r_backup.previous = pose_backup;
+	pose_backup = &r_backup;
+}
+
+void Skeleton3D::_save_pose_backup() const {
+	pose_backup->saved = true;
+	// Store unmodified bone poses.
+	pose_backup->bones.resize(bones.size());
+	for (uint32_t i = 0; i < bones.size(); i++) {
+		pose_backup->bones[i].save(bones[i]);
+	}
+	// Store dirty flags for global bone poses.
+	pose_backup->bone_global_pose_dirty = bone_global_pose_dirty;
+}
+
+void Skeleton3D::_end_pose_backup() {
+	const PoseBackup *backup = pose_backup;
+	pose_backup = backup->previous;
+	if (!backup->saved) {
+		return; // Nothing changed.
+	}
+	// Restore unmodified bone poses.
+	const uint32_t bone_count = MIN(bones.size(), backup->bones.size());
+	for (uint32_t i = 0; i < bone_count; i++) {
+		backup->bones[i].restore(bones[i]);
+	}
+	// Restore dirty flags for global bone poses.
+	bone_global_pose_dirty = backup->bone_global_pose_dirty;
+}
+
 void Skeleton3D::_update_process_order() const {
 	if (!process_order_dirty) {
 		return;
@@ -320,20 +352,13 @@ void Skeleton3D::_notification(int p_what) {
 			Bone *bonesptr = bones.ptr();
 			int len = bones.size();
 
-			LocalVector<bool> bone_global_pose_dirty_backup;
-
 			// Process modifiers.
 
-			LocalVector<BonePoseBackup> bones_backup;
+			PoseBackup backup;
 			_find_modifiers();
-			if (!modifiers.is_empty()) {
-				bones_backup.resize(bones.size());
-				// Store unmodified bone poses.
-				for (uint32_t i = 0; i < bones.size(); i++) {
-					bones_backup[i].save(bonesptr[i]);
-				}
-				// Store dirty flags for global bone poses.
-				bone_global_pose_dirty_backup = bone_global_pose_dirty;
+			const bool has_modifiers = !modifiers.is_empty();
+			if (has_modifiers) {
+				_begin_pose_backup(backup);
 
 				if (update_flags & UPDATE_FLAG_MODIFIER) {
 					_process_modifiers();
@@ -342,6 +367,9 @@ void Skeleton3D::_notification(int p_what) {
 
 			// Abort if pose is not changed.
 			if (!(update_flags & UPDATE_FLAG_POSE)) {
+				if (has_modifiers) {
+					pose_backup = backup.previous; // The changes are kept in this case.
+				}
 				updating = false;
 				update_flags = UPDATE_FLAG_NONE;
 				return;
@@ -406,13 +434,8 @@ void Skeleton3D::_notification(int p_what) {
 				}
 			}
 
-			if (!modifiers.is_empty()) {
-				// Restore unmodified bone poses.
-				for (uint32_t i = 0; i < bones.size(); i++) {
-					bones_backup[i].restore(bones[i]);
-				}
-				// Restore dirty flags for global bone poses.
-				bone_global_pose_dirty = bone_global_pose_dirty_backup;
+			if (has_modifiers) {
+				_end_pose_backup();
 			}
 
 			updating = false;
@@ -495,6 +518,7 @@ int Skeleton3D::_update_bone_nested_set(int p_bone, int p_offset) const {
 }
 
 void Skeleton3D::_make_bone_global_poses_dirty() const {
+	_about_to_change_poses();
 	for (uint32_t i = 0; i < bone_global_pose_dirty.size(); i++) {
 		bone_global_pose_dirty[i] = true;
 	}
@@ -511,6 +535,8 @@ void Skeleton3D::_make_bone_global_pose_subtree_dirty(int p_bone) const {
 	if (bone_global_pose_dirty[span_offset]) {
 		return;
 	}
+
+	_about_to_change_poses();
 
 	// Make global poses of subtree dirty.
 	int span_end = span_offset + bone.nested_set_span;
@@ -530,6 +556,8 @@ void Skeleton3D::_update_bone_global_pose(int p_bone) const {
 	if (!bone_global_pose_dirty[nested_set_offset]) {
 		return;
 	}
+
+	_about_to_change_poses();
 
 	thread_local LocalVector<int> bone_list;
 	bone_list.clear();
@@ -848,10 +876,39 @@ void Skeleton3D::set_bone_pose(int p_bone, const Transform3D &p_pose) {
 	if (modifier_updating) {
 		bones[p_bone].make_bone_modified();
 	}
+	_about_to_change_poses();
 	bones[p_bone].pose_position = p_pose.origin;
 	bones[p_bone].pose_rotation = p_pose.basis.get_rotation_quaternion();
 	bones[p_bone].pose_scale = p_pose.basis.get_scale();
 	bones[p_bone].pose_cache_dirty = true;
+	if (is_inside_tree()) {
+		_make_dirty();
+		_make_bone_global_pose_subtree_dirty(p_bone);
+	}
+}
+
+void Skeleton3D::set_bone_pose_components(int p_bone, const Vector3 *p_position, const Quaternion *p_rotation, const Vector3 *p_scale) {
+	const int bone_size = bones.size();
+	ERR_FAIL_INDEX(p_bone, bone_size);
+	if (!p_position && !p_rotation && !p_scale) {
+		return;
+	}
+
+	Bone &bone = bones[p_bone];
+	if (modifier_updating) {
+		bone.make_bone_modified();
+	}
+	_about_to_change_poses();
+	if (p_position) {
+		bone.pose_position = *p_position;
+	}
+	if (p_rotation) {
+		bone.pose_rotation = *p_rotation;
+	}
+	if (p_scale) {
+		bone.pose_scale = *p_scale;
+	}
+	bone.pose_cache_dirty = true;
 	if (is_inside_tree()) {
 		_make_dirty();
 		_make_bone_global_pose_subtree_dirty(p_bone);
@@ -864,6 +921,7 @@ void Skeleton3D::set_bone_pose_position(int p_bone, const Vector3 &p_position) {
 	if (modifier_updating) {
 		bones[p_bone].make_bone_modified();
 	}
+	_about_to_change_poses();
 	bones[p_bone].pose_position = p_position;
 	bones[p_bone].pose_cache_dirty = true;
 	if (is_inside_tree()) {
@@ -877,6 +935,7 @@ void Skeleton3D::set_bone_pose_rotation(int p_bone, const Quaternion &p_rotation
 	if (modifier_updating) {
 		bones[p_bone].make_bone_modified();
 	}
+	_about_to_change_poses();
 	bones[p_bone].pose_rotation = p_rotation;
 	bones[p_bone].pose_cache_dirty = true;
 	if (is_inside_tree()) {
@@ -890,6 +949,7 @@ void Skeleton3D::set_bone_pose_scale(int p_bone, const Vector3 &p_scale) {
 	if (modifier_updating) {
 		bones[p_bone].make_bone_modified();
 	}
+	_about_to_change_poses();
 	bones[p_bone].pose_scale = p_scale;
 	bones[p_bone].pose_cache_dirty = true;
 	if (is_inside_tree()) {
@@ -933,7 +993,10 @@ void Skeleton3D::reset_bone_poses() {
 Transform3D Skeleton3D::get_bone_pose(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Transform3D());
-	bones[p_bone].update_pose_cache();
+	if (bones[p_bone].pose_cache_dirty) {
+		_about_to_change_poses();
+		bones[p_bone].update_pose_cache();
+	}
 	return bones[p_bone].pose_cache;
 }
 
@@ -1111,6 +1174,7 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 		if (!bone_global_pose_dirty[offset]) {
 			continue;
 		}
+		_about_to_change_poses();
 
 		int current_bone_idx = nested_set_offset_to_bone_index[offset];
 		Bone &b = bonesptr[current_bone_idx];
@@ -1118,35 +1182,19 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 
 		if (bone_enabled) {
 			b.update_pose_cache();
-			Transform3D pose = b.pose_cache;
-
-			if (b.parent >= 0) {
-				b.global_pose = bonesptr[b.parent].global_pose * pose;
-			} else {
-				b.global_pose = pose;
-			}
+		}
+		const Transform3D &pose = bone_enabled ? b.pose_cache : b.rest;
+		if (b.parent >= 0) {
+			b.global_pose = bonesptr[b.parent].global_pose * pose;
 		} else {
-			if (b.parent >= 0) {
-				b.global_pose = bonesptr[b.parent].global_pose * b.rest;
-			} else {
-				b.global_pose = b.rest;
-			}
+			b.global_pose = pose;
 		}
 
 #ifndef DISABLE_DEPRECATED
-		if (bone_enabled) {
-			Transform3D pose = b.pose_cache;
-			if (b.parent >= 0) {
-				b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * pose;
-			} else {
-				b.pose_global_no_override = pose;
-			}
+		if (b.parent >= 0) {
+			b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * pose;
 		} else {
-			if (b.parent >= 0) {
-				b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * b.rest;
-			} else {
-				b.pose_global_no_override = b.rest;
-			}
+			b.pose_global_no_override = pose;
 		}
 		if (b.global_pose_override_amount >= CMP_EPSILON) {
 			b.global_pose = b.global_pose.interpolate_with(b.global_pose_override, b.global_pose_override_amount);
@@ -1198,6 +1246,7 @@ void Skeleton3D::_process_modifiers() {
 				if (!bones[i].modifier_applied) {
 					continue; // Avoid unneeded calculation.
 				}
+				_about_to_change_poses();
 				bones[i].update_pose_cache(); // Update new pose which is 100% of modified result.
 				if (bones[i].pose_cache == bones[i].modifier_pose_cache) {
 					continue; // Avoid unneeded calculation.

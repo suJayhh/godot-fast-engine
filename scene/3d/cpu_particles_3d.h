@@ -116,21 +116,14 @@ private:
 	Vector<float> particle_data;
 	Vector<int> particle_order;
 
-	struct SortLifetime {
-		const Particle *particles = nullptr;
+	struct SortEntry {
+		double key;
+		int index;
 
-		bool operator()(int p_a, int p_b) const {
-			return particles[p_a].time > particles[p_b].time;
-		}
+		_FORCE_INLINE_ bool operator<(const SortEntry &p_other) const { return key < p_other.key; }
 	};
 
-	struct SortAxis {
-		const Particle *particles = nullptr;
-		Vector3 axis;
-		bool operator()(int p_a, int p_b) const {
-			return axis.dot(particles[p_a].transform.origin) < axis.dot(particles[p_b].transform.origin);
-		}
-	};
+	LocalVector<SortEntry> particle_sort_order;
 
 	//
 

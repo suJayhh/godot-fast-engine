@@ -34,6 +34,7 @@
 #include "core/math/transform_interpolator.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/prefetch.h"
 #include "scene/3d/visual_instance_3d.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
@@ -78,6 +79,9 @@ future: no idea
 Node3DGizmo::Node3DGizmo() {
 }
 
+// How many children in advance to look for when going through a possibly long list of them.
+#define PROPAGATION_PREFETCH_DISTANCE 4
+
 void Node3D::_notify_dirty() {
 #ifdef TOOLS_ENABLED
 	if ((!data.gizmos.is_empty() || data.notify_transform) && !data.ignore_notification && !xform_change.in_list()) {
@@ -114,8 +118,16 @@ void Node3D::_propagate_transform_changed(Node3D *p_origin) {
 		return;
 	}
 
-	for (uint32_t n = 0; n < data.node3d_children.size(); n++) {
+	const uint32_t child_count = data.node3d_children.size();
+	for (uint32_t n = 0; n < child_count; n++) {
 		Node3D *s = data.node3d_children[n];
+
+		if (n + PROPAGATION_PREFETCH_DISTANCE < child_count) {
+			const Node3D *upcoming = data.node3d_children[n + PROPAGATION_PREFETCH_DISTANCE];
+			prefetch_read(&upcoming->xform_change);
+			prefetch_read(&upcoming->data.dirty);
+			prefetch_read(&upcoming->data.node3d_children);
+		}
 
 		// Don't propagate to a toplevel.
 		if (!s->data.top_level) {
@@ -647,7 +659,10 @@ Transform3D Node3D::get_global_transform_interpolated() {
 
 Transform3D Node3D::get_global_transform() const {
 	ERR_FAIL_COND_V(!is_inside_tree(), Transform3D());
+	return _get_updated_global_transform();
+}
 
+const Transform3D &Node3D::_get_updated_global_transform() const {
 	/* Due to how threads work at scene level, while this global transform won't be able to be changed from outside a thread,
 	 * it is possible that multiple threads can access it while it's dirty from previous work. Due to this, we must ensure that
 	 * the dirty/update process is thread safe by utilizing atomic copies.
@@ -661,7 +676,7 @@ Transform3D Node3D::get_global_transform() const {
 
 		Transform3D new_global;
 		if (data.parent && !data.top_level) {
-			new_global = data.parent->get_global_transform() * data.local_transform;
+			new_global = data.parent->_get_updated_global_transform() * data.local_transform;
 		} else {
 			new_global = data.local_transform;
 		}

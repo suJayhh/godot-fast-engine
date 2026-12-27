@@ -365,6 +365,15 @@ protected:
 	Variant post_process_key_value(const Ref<Animation> &p_anim, int p_track, Variant p_value, ObjectID p_object_id, int p_object_sub_idx = -1);
 	GDVIRTUAL5RC(Variant, _post_process_key_value, Ref<Animation>, int, Variant, ObjectID, int);
 
+	// Skips converting to and from Variant when the method above isn't overridden.
+	bool uses_default_post_process = false;
+	void _update_uses_default_post_process();
+#ifndef _3D_DISABLED
+	Vector3 _post_process_position(const Ref<Animation> &p_anim, int p_track, const Vector3 &p_value, ObjectID p_object_id, int p_object_sub_idx);
+	Quaternion _post_process_rotation(const Ref<Animation> &p_anim, int p_track, const Quaternion &p_value, ObjectID p_object_id, int p_object_sub_idx);
+	Vector3 _post_process_scale(const Ref<Animation> &p_anim, int p_track, const Vector3 &p_value, ObjectID p_object_id, int p_object_sub_idx);
+#endif // _3D_DISABLED
+
 	void _blend_init();
 	virtual bool _blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map);
 	virtual void _blend_capture(double p_delta);
