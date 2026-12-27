@@ -35,6 +35,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/prefetch.h"
 #include "scene/2d/canvas_group.h"
 #include "scene/main/canvas_layer.h"
 #include "scene/main/scene_tree.h"
@@ -1168,14 +1169,15 @@ void CanvasItem::_notify_transform_deferred() {
 	}
 }
 
+// How many children in advance to look for when going through a possibly long list of them.
+#define PROPAGATION_PREFETCH_DISTANCE 4
+
 void CanvasItem::_notify_transform(CanvasItem *p_node) {
 	/* This check exists to avoid re-propagating the transform
 	 * notification down the tree on dirty nodes. It provides
 	 * optimization by avoiding redundancy (nodes are dirty, will get the
 	 * notification anyway).
 	 */
-
-	_update_oversampling(false);
 
 	if (/*p_node->xform_change.in_list() &&*/ p_node->_is_global_invalid()) {
 		return; //nothing to do
@@ -1196,8 +1198,16 @@ void CanvasItem::_notify_transform(CanvasItem *p_node) {
 		}
 	}
 
-	for (uint32_t n = 0; n < p_node->data.canvas_item_children.size(); n++) {
+	const uint32_t child_count = p_node->data.canvas_item_children.size();
+	for (uint32_t n = 0; n < child_count; n++) {
 		CanvasItem *ci = p_node->data.canvas_item_children[n];
+
+		if (n + PROPAGATION_PREFETCH_DISTANCE < child_count) {
+			const CanvasItem *upcoming = p_node->data.canvas_item_children[n + PROPAGATION_PREFETCH_DISTANCE];
+			prefetch_read(&upcoming->xform_change);
+			prefetch_read(&upcoming->global_invalid);
+		}
+
 		if (!ci->top_level) {
 			_notify_transform(ci);
 		}

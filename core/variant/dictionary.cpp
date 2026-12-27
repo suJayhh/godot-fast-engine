@@ -285,16 +285,15 @@ bool Dictionary::recursive_equal(const Dictionary &p_dictionary, int recursion_c
 }
 
 void Dictionary::_ref(const Dictionary &p_from) const {
+	if (p_from._p == _p) {
+		return; // Same dictionary, nothing to do.
+	}
+
 	//make a copy first (thread safe)
 	if (!p_from._p->refcount.ref()) {
 		return; // couldn't copy
 	}
 
-	//if this is the same, unreference the other one
-	if (p_from._p == _p) {
-		_p->refcount.unref();
-		return;
-	}
 	if (_p) {
 		_unref();
 	}
@@ -350,7 +349,7 @@ Dictionary Dictionary::merged(const Dictionary &p_dictionary, bool p_overwrite) 
 
 void Dictionary::_unref() const {
 	ERR_FAIL_NULL(_p);
-	if (_p->refcount.unref()) {
+	if (_p->refcount.unref_strong()) {
 		if (_p->read_only) {
 			memdelete(_p->read_only);
 		}

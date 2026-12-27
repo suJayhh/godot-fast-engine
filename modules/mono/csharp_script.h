@@ -284,6 +284,7 @@ public:
 	virtual int get_script_method_argument_count(const StringName &p_method, bool *r_is_valid = nullptr) const override;
 	MethodInfo get_method_info(const StringName &p_method) const override;
 	Variant callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) override;
+	virtual bool has_custom_callp() const override { return true; }
 
 	int get_member_line(const StringName &p_member) const override;
 

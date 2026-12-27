@@ -199,8 +199,17 @@ public:
 		return Iterator(nullptr, this);
 	}
 
+	bool is_empty() const {
+		return head.load() == nullptr;
+	}
+
 	// Calling this will cause zero to many deallocations.
 	bool maybe_cleanup() {
+		if (graveyard_head.load() == nullptr) {
+			// Nothing to clean up.
+			return active_iterator_count.load() == 0;
+		}
+
 		SafeListNode *cursor = nullptr;
 		SafeListNode *new_graveyard_head = nullptr;
 		do {

@@ -49,6 +49,24 @@
 // not sure if this is better yet so making optional
 #define BVH_EXPAND_LEAF_AABBS
 
+// `p_value` must not be zero.
+static _FORCE_INLINE_ int _bvh_count_trailing_zeros(uint32_t p_value) {
+#if defined(__GNUC__) || defined(__clang__)
+	return __builtin_ctz(p_value);
+#elif defined(_MSC_VER)
+	unsigned long index;
+	_BitScanForward(&index, p_value);
+	return index;
+#else
+	int index = 0;
+	while (!(p_value & 1)) {
+		p_value >>= 1;
+		index++;
+	}
+	return index;
+#endif
+}
+
 // never do these checks in release
 #ifdef DEV_ENABLED
 //#define BVH_VERBOSE

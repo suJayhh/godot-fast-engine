@@ -374,14 +374,15 @@ bool _cull_aabb_iterative(uint32_t p_node_id, CullParams &r_params, bool p_fully
 				swizzled_tester.min = -r_params.abb.neg_max;
 				swizzled_tester.neg_max = -r_params.abb.min;
 
-				for (int n = 0; n < leaf_num_items; n++) {
-					const BVHABB_CLASS &aabb = leaf.get_aabb(n);
+				for (int from = 0; from < leaf_num_items; from += 32) {
+					uint32_t hits = swizzled_tester.intersects_swizzled_batch(&leaf.get_aabb(from), MIN(leaf_num_items - from, 32));
 
-					if (swizzled_tester.intersects_swizzled(aabb)) {
-						uint32_t child_id = leaf.get_item_ref_id(n);
+					while (hits) {
+						const int n = from + _bvh_count_trailing_zeros(hits);
+						hits &= hits - 1;
 
 						// register hit
-						_cull_hit(child_id, r_params);
+						_cull_hit(leaf.get_item_ref_id(n), r_params);
 					}
 				}
 

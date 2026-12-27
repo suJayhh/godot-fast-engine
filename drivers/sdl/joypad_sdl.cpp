@@ -32,6 +32,7 @@
 
 #ifdef SDL_ENABLED
 
+#include "core/config/engine.h"
 #include "core/input/default_controller_mappings.h"
 #include "core/variant/dictionary.h"
 
@@ -82,6 +83,16 @@ Error JoypadSDL::initialize() {
 }
 
 void JoypadSDL::process_events() {
+	if (sdl_instance_id_to_joypad_id.is_empty()) {
+		// Without joypads the only thing to do is looking for new ones. It takes several
+		// system calls, and nobody notices whether that happens on every single frame.
+		const uint64_t ticks = Engine::get_singleton()->get_frame_ticks();
+		if (ticks != 0 && ticks - last_detection_ticks < DETECTION_INTERVAL_USEC) {
+			return;
+		}
+		last_detection_ticks = ticks;
+	}
+
 	// Update rumble first for it to be applied when we handle SDL events
 	for (int i = 0; i < Input::JOYPADS_MAX; i++) {
 		Joypad &joy = joypads[i];

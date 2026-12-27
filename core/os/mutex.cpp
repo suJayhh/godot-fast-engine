@@ -30,6 +30,28 @@
 
 #include "mutex.h"
 
+#if FAST_LOCKS_ENABLED
+
+void FastRecursiveMutex::_lock_contended() {
+	// What the lock protects tends to be tiny, so it's worth looking for a moment before going to sleep.
+	for (int i = 0; i < 50; i++) {
+		AddressWait::relax();
+		if (state.load(std::memory_order_relaxed) == STATE_UNLOCKED) {
+			uint32_t expected = STATE_UNLOCKED;
+			if (state.compare_exchange_strong(expected, STATE_LOCKED, std::memory_order_acquire, std::memory_order_relaxed)) {
+				return;
+			}
+		}
+	}
+
+	// From here on the state must say that there are waiters, also once this thread owns the mutex, since there can be others.
+	while (state.exchange(STATE_LOCKED_WITH_WAITERS, std::memory_order_acquire) != STATE_UNLOCKED) {
+		AddressWait::wait(&state, STATE_LOCKED_WITH_WAITERS);
+	}
+}
+
+#endif // FAST_LOCKS_ENABLED
+
 static Mutex _global_mutex;
 
 void _global_lock() {
@@ -42,9 +64,9 @@ void _global_unlock() {
 
 #ifdef THREADS_ENABLED
 
-template class MutexImpl<THREADING_NAMESPACE::recursive_mutex>;
+template class MutexImpl<StdRecursiveMutex>;
 template class MutexImpl<THREADING_NAMESPACE::mutex>;
-template class MutexLock<MutexImpl<THREADING_NAMESPACE::recursive_mutex>>;
+template class MutexLock<MutexImpl<StdRecursiveMutex>>;
 template class MutexLock<MutexImpl<THREADING_NAMESPACE::mutex>>;
 
 #endif

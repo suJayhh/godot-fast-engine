@@ -3035,6 +3035,10 @@ static const int reverse_caps_table[UTL_LEN][2] = {
 };
 
 inline int _find_upper(int ch) {
+	if (likely((unsigned int)ch < 0x80)) {
+		return (ch >= 'a' && ch <= 'z') ? ch - ('a' - 'A') : ch;
+	}
+
 	int low = 0;
 	int high = LTU_LEN - 1;
 	int middle;
@@ -3055,6 +3059,10 @@ inline int _find_upper(int ch) {
 }
 
 inline int _find_lower(int ch) {
+	if (likely((unsigned int)ch < 0x80)) {
+		return (ch >= 'A' && ch <= 'Z') ? ch + ('a' - 'A') : ch;
+	}
+
 	int low = 0;
 	int high = UTL_LEN - 1;
 	int middle;

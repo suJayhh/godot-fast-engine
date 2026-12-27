@@ -914,6 +914,7 @@ PlaceHolderScriptInstance::PlaceHolderScriptInstance(ScriptLanguage *p_language,
 		owner(p_owner),
 		language(p_language),
 		script(p_script) {
+	uses_refcount_callbacks = false;
 }
 
 PlaceHolderScriptInstance::~PlaceHolderScriptInstance() {

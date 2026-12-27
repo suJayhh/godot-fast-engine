@@ -196,7 +196,11 @@ protected:
 	virtual void _update_self_texture_filter(RSE::CanvasItemTextureFilter p_texture_filter);
 
 	_FORCE_INLINE_ void _notify_transform() {
+		_update_oversampling(false);
 		_notify_transform(this);
+		if (is_oversampling_with_scale_cache && !data.canvas_item_children.is_empty()) {
+			_update_oversampling(false); // Now that the previous global transform has been invalidated.
+		}
 		if (is_inside_tree() && !block_transform_notify && notify_local_transform) {
 			notification(NOTIFICATION_LOCAL_TRANSFORM_CHANGED);
 		}

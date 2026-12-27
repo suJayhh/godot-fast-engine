@@ -196,28 +196,6 @@ Transform2D Transform2D::looking_at(const Vector2 &p_target) const {
 	return return_trans;
 }
 
-void Transform2D::operator*=(const Transform2D &p_transform) {
-	columns[2] = xform(p_transform.columns[2]);
-
-	real_t x0, x1, y0, y1;
-
-	x0 = tdotx(p_transform.columns[0]);
-	x1 = tdoty(p_transform.columns[0]);
-	y0 = tdotx(p_transform.columns[1]);
-	y1 = tdoty(p_transform.columns[1]);
-
-	columns[0][0] = x0;
-	columns[0][1] = x1;
-	columns[1][0] = y0;
-	columns[1][1] = y1;
-}
-
-Transform2D Transform2D::operator*(const Transform2D &p_transform) const {
-	Transform2D t = *this;
-	t *= p_transform;
-	return t;
-}
-
 Transform2D Transform2D::scaled(const Size2 &p_scale) const {
 	// Equivalent to left multiplication
 	Transform2D copy = *this;

@@ -122,7 +122,12 @@ private:
 
 	// Decrements the reference count. Deallocates the backing buffer if needed.
 	// After this function, _ptr is guaranteed to be NULL.
-	void _unref();
+	_FORCE_INLINE_ void _unref() {
+		if (_ptr) {
+			_unref_non_null();
+		}
+	}
+	void _unref_non_null();
 	void _ref(const CowData *p_from);
 	void _ref(const CowData &p_from);
 
@@ -147,7 +152,16 @@ private:
 	[[nodiscard]] Error _copy_to_new_buffer_exact(USize p_capacity, USize p_size_from_start, USize p_gap, USize p_size_from_back);
 
 	/// Ensure we are the only owners of the backing buffer.
-	[[nodiscard]] Error _copy_on_write();
+	[[nodiscard]] _FORCE_INLINE_ Error _copy_on_write() {
+		if (likely(!_ptr || _get_refcount()->get() == 1)) {
+			// Nothing to do.
+			return OK;
+		}
+
+		// Fork to become the only reference.
+		return _fork();
+	}
+	[[nodiscard]] Error _fork();
 
 public:
 	void operator=(const CowData<T> &p_from) { _ref(p_from); }
@@ -227,12 +241,9 @@ public:
 };
 
 template <typename T>
-void CowData<T>::_unref() {
-	if (!_ptr) {
-		return;
-	}
-
-	if (_get_refcount()->decrement() > 0) {
+void CowData<T>::_unref_non_null() {
+	// References are always made out of existing ones, so if this is the only one there's no need for an atomic decrement.
+	if (_get_refcount()->get() != 1 && _get_refcount()->decrement() > 0) {
 		// Data is still in use elsewhere.
 		_ptr = nullptr;
 		return;
@@ -537,13 +548,7 @@ Error CowData<T>::_copy_to_new_buffer_exact(USize p_capacity, USize p_size_from_
 }
 
 template <typename T>
-Error CowData<T>::_copy_on_write() {
-	if (!_ptr || _get_refcount()->get() == 1) {
-		// Nothing to do.
-		return OK;
-	}
-
-	// Fork to become the only reference.
+Error CowData<T>::_fork() {
 	return _copy_to_new_buffer_exact(capacity(), size(), 0, 0);
 }
 

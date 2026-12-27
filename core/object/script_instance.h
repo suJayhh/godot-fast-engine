@@ -36,7 +36,19 @@ class Script;
 class ScriptLanguage;
 
 class ScriptInstance {
+protected:
+	// Languages which don't override `refcount_incremented()` / `refcount_decremented()` can clear this
+	// in their constructor, which lets `RefCounted` skip the callbacks altogether.
+	bool uses_refcount_callbacks = true;
+
+	// Languages which are able to remember where the members of a script are can use this to point to an identifier
+	// of the script's layout, which must change every time that its members (or the ones in any of its bases) do.
+	const uint64_t *layout_id = nullptr;
+
 public:
+	_FORCE_INLINE_ bool is_using_refcount_callbacks() const { return uses_refcount_callbacks; }
+	_FORCE_INLINE_ const uint64_t *get_layout_id_ptr() const { return layout_id; }
+
 	virtual bool set(const StringName &p_name, const Variant &p_value) = 0;
 	virtual bool get(const StringName &p_name, Variant &r_ret) const = 0;
 	virtual void get_property_list(List<PropertyInfo> *p_properties) const = 0;

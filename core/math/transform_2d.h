@@ -32,6 +32,7 @@
 
 #include "core/math/math_funcs.h"
 #include "core/math/rect2.h"
+#include "core/math/simd_config.h"
 #include "core/math/vector2.h"
 #include "core/templates/vector.h"
 
@@ -115,8 +116,8 @@ struct [[nodiscard]] Transform2D {
 	constexpr bool operator==(const Transform2D &p_transform) const;
 	constexpr bool operator!=(const Transform2D &p_transform) const;
 
-	void operator*=(const Transform2D &p_transform);
-	Transform2D operator*(const Transform2D &p_transform) const;
+	_FORCE_INLINE_ void operator*=(const Transform2D &p_transform);
+	_FORCE_INLINE_ Transform2D operator*(const Transform2D &p_transform) const;
 	constexpr void operator*=(real_t p_val);
 	constexpr Transform2D operator*(real_t p_val) const;
 	constexpr void operator/=(real_t p_val);
@@ -209,6 +210,39 @@ Vector2 Transform2D::basis_xform_inv(const Vector2 &p_vec) const {
 	return Vector2(
 			columns[0].dot(p_vec),
 			columns[1].dot(p_vec));
+}
+
+Transform2D Transform2D::operator*(const Transform2D &p_transform) const {
+	Transform2D ret;
+#ifdef MATH_SSE2
+	// The order of the operations is the same as in the generic version, so the result is exactly the same too.
+	const __m128 basis = _mm_loadu_ps(&columns[0].x);
+	const __m128 x_axis = _mm_movelh_ps(basis, basis);
+	const __m128 y_axis = _mm_movehl_ps(basis, basis);
+	const __m128 other_basis = _mm_loadu_ps(&p_transform.columns[0].x);
+	const __m128 other_origin = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)&p_transform.columns[2].x));
+
+	const __m128 ret_basis = _mm_add_ps(
+			_mm_mul_ps(x_axis, _mm_shuffle_ps(other_basis, other_basis, _MM_SHUFFLE(2, 2, 0, 0))),
+			_mm_mul_ps(y_axis, _mm_shuffle_ps(other_basis, other_basis, _MM_SHUFFLE(3, 3, 1, 1))));
+	const __m128 ret_origin = _mm_add_ps(
+			_mm_add_ps(
+					_mm_mul_ps(x_axis, _mm_shuffle_ps(other_origin, other_origin, _MM_SHUFFLE(2, 2, 0, 0))),
+					_mm_mul_ps(y_axis, _mm_shuffle_ps(other_origin, other_origin, _MM_SHUFFLE(3, 3, 1, 1)))),
+			_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)&columns[2].x)));
+
+	_mm_storeu_ps(&ret.columns[0].x, ret_basis);
+	_mm_storel_epi64((__m128i *)&ret.columns[2].x, _mm_castps_si128(ret_origin));
+#else
+	ret.columns[0] = Vector2(tdotx(p_transform.columns[0]), tdoty(p_transform.columns[0]));
+	ret.columns[1] = Vector2(tdotx(p_transform.columns[1]), tdoty(p_transform.columns[1]));
+	ret.columns[2] = xform(p_transform.columns[2]);
+#endif
+	return ret;
+}
+
+void Transform2D::operator*=(const Transform2D &p_transform) {
+	*this = *this * p_transform;
 }
 
 Vector2 Transform2D::xform(const Vector2 &p_vec) const {

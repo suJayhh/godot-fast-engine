@@ -55,6 +55,17 @@ public:
 		v.type = p_type;
 	}
 
+	// Only meant for types which can be stored without having to be constructed or cleared.
+	_FORCE_INLINE_ static void set_type(Variant *v, Variant::Type p_type) { v->type = p_type; }
+	_FORCE_INLINE_ static void clear_and_set_type(Variant *v, Variant::Type p_type) {
+		v->clear();
+		v->type = p_type;
+	}
+	// Whether an empty `Variant` turns into one with the default value of the given type by just setting it.
+	_FORCE_INLINE_ static bool is_zero_initialized_type(Variant::Type p_type) {
+		return !Variant::_needs_deinit(p_type) && p_type != Variant::QUATERNION && p_type != Variant::COLOR;
+	}
+
 	_FORCE_INLINE_ static void initialize(Variant *v, Variant::Type p_type) {
 		v->clear();
 		v->type = p_type;

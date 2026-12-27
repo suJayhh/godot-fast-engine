@@ -182,17 +182,6 @@ bool Transform3D::is_finite() const {
 	return basis.is_finite() && origin.is_finite();
 }
 
-void Transform3D::operator*=(const Transform3D &p_transform) {
-	origin = xform(p_transform.origin);
-	basis *= p_transform.basis;
-}
-
-Transform3D Transform3D::operator*(const Transform3D &p_transform) const {
-	Transform3D t = *this;
-	t *= p_transform;
-	return t;
-}
-
 Transform3D::operator String() const {
 	return "[X: " + basis.get_column(0).operator String() +
 			", Y: " + basis.get_column(1).operator String() +

@@ -201,7 +201,7 @@ private:
 			}
 
 			if (p_from->reference()) {
-				if (p_base->refcount.unref()) {
+				if (p_base->refcount.unref_strong()) {
 					memdelete(p_base);
 				}
 				return p_from;
@@ -210,7 +210,7 @@ private:
 			}
 		}
 		static _FORCE_INLINE_ void destroy(PackedArrayRefBase *p_array) {
-			if (p_array->refcount.unref()) {
+			if (p_array->refcount.unref_strong()) {
 				memdelete(p_array);
 			}
 		}
@@ -311,8 +311,32 @@ private:
 		true, //PACKED_VECTOR4_ARRAY,
 	};
 
+	// Same as `needs_deinit`, but with a bit for each type.
+	static constexpr uint64_t NEEDS_DEINIT_MASK = []() constexpr {
+		static_assert(VARIANT_MAX <= 64);
+		uint64_t mask = 0;
+		for (int i = 0; i < VARIANT_MAX; i++) {
+			if (needs_deinit[i]) {
+				mask |= uint64_t(1) << i;
+			}
+		}
+		return mask;
+	}();
+
+	// Types which can be copied by just moving up to 8 bytes of data.
+	static constexpr uint64_t SMALL_POD_MASK = (uint64_t(1) << NIL) | (uint64_t(1) << BOOL) | (uint64_t(1) << INT) | (uint64_t(1) << FLOAT) | (uint64_t(1) << VECTOR2I) | (uint64_t(1) << RID) | (sizeof(real_t) == 4 ? (uint64_t(1) << VECTOR2) : 0);
+
+	_ALWAYS_INLINE_ static bool _needs_deinit(Type p_type) {
+		return (NEEDS_DEINIT_MASK >> p_type) & 1;
+	}
+	_ALWAYS_INLINE_ static bool _is_small_pod(Type p_type) {
+		return (SMALL_POD_MASK >> p_type) & 1;
+	}
+
+	void _assign_internal(const Variant &p_variant);
+
 	_FORCE_INLINE_ void clear() {
-		if (unlikely(needs_deinit[type])) { // Make it fast for types that don't need deinit.
+		if (unlikely(_needs_deinit(type))) { // Make it fast for types that don't need deinit.
 			_clear_internal();
 		}
 		type = NIL;
@@ -849,7 +873,14 @@ public:
 	String get_construct_string() const;
 	static void construct_from_string(const String &p_string, Variant &r_value, ObjectConstruct p_obj_construct = nullptr, void *p_construct_ud = nullptr);
 
-	void operator=(const Variant &p_variant); // only this is enough for all the other types
+	_FORCE_INLINE_ void operator=(const Variant &p_variant) { // only this is enough for all the other types
+		if (likely(_is_small_pod(p_variant.type) && !_needs_deinit(type))) {
+			type = p_variant.type;
+			_data._int = p_variant._data._int;
+			return;
+		}
+		_assign_internal(p_variant);
+	}
 	void operator=(Variant &&p_variant) {
 		if (unlikely(this == &p_variant)) {
 			return;
@@ -863,7 +894,14 @@ public:
 	static void register_types();
 	static void unregister_types();
 
-	Variant(const Variant &p_variant);
+	_FORCE_INLINE_ Variant(const Variant &p_variant) {
+		if (likely(_is_small_pod(p_variant.type))) {
+			type = p_variant.type;
+			_data._int = p_variant._data._int;
+			return;
+		}
+		reference(p_variant);
+	}
 	Variant(Variant &&p_variant) {
 		type = p_variant.type;
 		_data = p_variant._data;

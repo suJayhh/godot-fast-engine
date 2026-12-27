@@ -38,6 +38,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, Object);
 #include "core/io/ip_address.h"
 #include "core/math/color.h"
 #include "core/math/math_funcs.h"
+#include "core/math/simd_config.h"
 #include "core/object/object.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
@@ -158,6 +159,87 @@ Error String::parse_url(String &r_scheme, String &r_host, int &r_port, String &r
 	return OK;
 }
 
+// Most of the text there is only has ASCII characters, so these do as many of them as possible at once.
+// All of them return how many characters there were before the first one that they can't deal with, or before
+// there are too few of them left. The rest has to be dealt with one by one.
+
+// From characters that aren't null (nor above 127 if `p_ascii` is true) to UTF-32.
+template <bool p_ascii>
+static _FORCE_INLINE_ size_t _copy_latin1_to_utf32(const uint8_t *p_src, size_t p_length, char32_t *r_dst) {
+	size_t i = 0;
+#ifdef MATH_SSE2
+	const __m128i zero = _mm_setzero_si128();
+	for (; i + 16 <= p_length; i += 16) {
+		const __m128i chars = _mm_loadu_si128((const __m128i *)(p_src + i));
+		__m128i invalid = _mm_cmpeq_epi8(chars, zero);
+		if constexpr (p_ascii) {
+			invalid = _mm_or_si128(invalid, chars);
+		}
+		if (_mm_movemask_epi8(invalid)) {
+			break;
+		}
+		const __m128i low = _mm_unpacklo_epi8(chars, zero);
+		const __m128i high = _mm_unpackhi_epi8(chars, zero);
+		_mm_storeu_si128((__m128i *)(r_dst + i), _mm_unpacklo_epi16(low, zero));
+		_mm_storeu_si128((__m128i *)(r_dst + i + 4), _mm_unpackhi_epi16(low, zero));
+		_mm_storeu_si128((__m128i *)(r_dst + i + 8), _mm_unpacklo_epi16(high, zero));
+		_mm_storeu_si128((__m128i *)(r_dst + i + 12), _mm_unpackhi_epi16(high, zero));
+	}
+#endif
+	return i;
+}
+
+// Valid characters of UTF-32.
+static _FORCE_INLINE_ size_t _copy_valid_utf32(const char32_t *p_src, size_t p_length, char32_t *r_dst) {
+	size_t i = 0;
+#ifdef MATH_SSE2
+	for (; i + 4 <= p_length; i += 4) {
+		const __m128i chars = _mm_loadu_si128((const __m128i *)(p_src + i));
+		__m128i invalid = _mm_cmpeq_epi32(chars, _mm_setzero_si128());
+		// The unpaired surrogates.
+		invalid = _mm_or_si128(invalid, _mm_cmpeq_epi32(_mm_srli_epi32(chars, 11), _mm_set1_epi32(0xd800 >> 11)));
+		// The ones above 0x10ffff.
+		invalid = _mm_or_si128(invalid, _mm_cmpgt_epi32(_mm_srli_epi32(chars, 16), _mm_set1_epi32(0x10)));
+		if (_mm_movemask_epi8(invalid)) {
+			break;
+		}
+		_mm_storeu_si128((__m128i *)(r_dst + i), chars);
+	}
+#endif
+	return i;
+}
+
+// Characters that are the same in UTF-32 and UTF-8.
+static _FORCE_INLINE_ size_t _count_ascii(const char32_t *p_src, size_t p_length) {
+	size_t i = 0;
+#ifdef MATH_SSE2
+	for (; i + 8 <= p_length; i += 8) {
+		const __m128i chars = _mm_or_si128(_mm_loadu_si128((const __m128i *)(p_src + i)), _mm_loadu_si128((const __m128i *)(p_src + i + 4)));
+		if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_srli_epi32(chars, 7), _mm_setzero_si128())) != 0xffff) {
+			break;
+		}
+	}
+#endif
+	while (i < p_length && p_src[i] <= 0x7f) {
+		i++;
+	}
+	return i;
+}
+
+static _FORCE_INLINE_ void _copy_ascii_to_utf8(const char32_t *p_src, size_t p_length, uint8_t *r_dst) {
+	size_t i = 0;
+#ifdef MATH_SSE2
+	for (; i + 16 <= p_length; i += 16) {
+		const __m128i low = _mm_packs_epi32(_mm_loadu_si128((const __m128i *)(p_src + i)), _mm_loadu_si128((const __m128i *)(p_src + i + 4)));
+		const __m128i high = _mm_packs_epi32(_mm_loadu_si128((const __m128i *)(p_src + i + 8)), _mm_loadu_si128((const __m128i *)(p_src + i + 12)));
+		_mm_storeu_si128((__m128i *)(r_dst + i), _mm_packus_epi16(low, high));
+	}
+#endif
+	for (; i < p_length; i++) {
+		r_dst[i] = p_src[i];
+	}
+}
+
 void String::append_latin1(const Span<char> &p_cstr) {
 	if (p_cstr.is_empty()) {
 		return;
@@ -169,6 +251,10 @@ void String::append_latin1(const Span<char> &p_cstr) {
 	const char *src = p_cstr.ptr();
 	const char *end = src + p_cstr.size();
 	char32_t *dst = ptrw() + prev_length;
+
+	const size_t copied = _copy_latin1_to_utf32<false>((const uint8_t *)src, p_cstr.size(), dst);
+	src += copied;
+	dst += copied;
 
 	for (; src < end; ++src, ++dst) {
 		// If char is int8_t, a set sign bit will be reinterpreted as 256 - val implicitly.
@@ -195,6 +281,10 @@ Error String::append_utf32(const Span<char32_t> &p_cstr) {
 	const char32_t *src = p_cstr.ptr();
 	const char32_t *end = p_cstr.ptr() + p_cstr.size();
 	char32_t *dst = ptrw() + prev_length;
+
+	const size_t copied = _copy_valid_utf32(src, p_cstr.size(), dst);
+	src += copied;
+	dst += copied;
 
 	// Copy the string, and check for UTF-32 problems.
 	for (; src < end; ++src, ++dst) {
@@ -700,28 +790,60 @@ signed char String::filenocasecmp_to(const String &p_str) const {
 	return naturalnocasecmp_to_base(this_str, that_str);
 }
 
-String String::_separate_compound_words() const {
-	if (length() == 0) {
-		return *this;
-	}
+// Characters that are added one by one, on the stack unless there are too many of them.
+class CharBuilder {
+	static constexpr uint32_t LOCAL_SIZE = 256;
 
-	const char32_t *cstr = get_data();
-	int start_index = 0;
-	String new_string;
+	char32_t local[LOCAL_SIZE];
+	char32_t *data = local;
+	uint32_t count = 0;
 
-	bool is_prev_upper = is_unicode_upper_case(cstr[0]);
-	bool is_prev_lower = is_unicode_lower_case(cstr[0]);
-	bool is_prev_digit = is_digit(cstr[0]);
+public:
+	_FORCE_INLINE_ void push(char32_t p_char) { data[count++] = p_char; }
+	_FORCE_INLINE_ uint32_t size() const { return count; }
+	_FORCE_INLINE_ char32_t *ptr() { return data; }
+	_FORCE_INLINE_ String to_string() const { return String::utf32_unchecked(Span(data, count)); }
 
-	for (int i = 1; i < length(); i++) {
-		const bool is_curr_upper = is_unicode_upper_case(cstr[i]);
-		const bool is_curr_lower = is_unicode_lower_case(cstr[i]);
-		const bool is_curr_digit = is_digit(cstr[i]);
-
-		bool is_next_lower = false;
-		if (i + 1 < length()) {
-			is_next_lower = is_unicode_lower_case(cstr[i + 1]);
+	// There can't be more characters than this.
+	CharBuilder(uint32_t p_max_size) {
+		if (p_max_size > LOCAL_SIZE) {
+			data = (char32_t *)memalloc(p_max_size * sizeof(char32_t));
 		}
+	}
+	~CharBuilder() {
+		if (data != local) {
+			memfree(data);
+		}
+	}
+	CharBuilder(const CharBuilder &) = delete;
+	void operator=(const CharBuilder &) = delete;
+};
+
+static _FORCE_INLINE_ uint32_t _get_compound_words_max_size(const String &p_string) {
+	return p_string.length() * 2; // There's at most one space in front of each character.
+}
+
+// Adds spaces between the words, and makes everything lower case.
+static void _separate_compound_words(const String &p_string, CharBuilder &r_words) {
+	const int length = p_string.length();
+	if (length == 0) {
+		return;
+	}
+	const char32_t *cstr = p_string.ptr();
+
+	bool is_prev_upper = false;
+	bool is_prev_lower = false;
+	bool is_prev_digit = false;
+
+	char32_t current = cstr[0];
+	bool is_curr_upper = is_unicode_upper_case(current);
+	bool is_curr_lower = is_unicode_lower_case(current);
+
+	for (int i = 0; i < length; i++) {
+		const bool is_curr_digit = is_digit(current);
+
+		const char32_t next = cstr[i + 1]; // Null for the last one, which is neither upper nor lower case.
+		const bool is_next_lower = is_unicode_lower_case(next);
 
 		const bool cond_a = is_prev_lower && is_curr_upper; // aA
 		const bool cond_b = (is_prev_upper || is_prev_digit) && is_curr_upper && is_next_lower; // AAa, 2Aa
@@ -729,82 +851,99 @@ String String::_separate_compound_words() const {
 		const bool cond_d = (is_prev_upper || is_prev_lower) && is_curr_digit; // A2, a2
 
 		if (cond_a || cond_b || cond_c || cond_d) {
-			new_string += substr(start_index, i - start_index) + " ";
-			start_index = i;
+			r_words.push(' ');
+		}
+
+		if (is_whitespace(current) || is_underscore(current) || is_hyphen(current)) {
+			r_words.push(' ');
+		} else {
+			r_words.push(_find_lower(current));
 		}
 
 		is_prev_upper = is_curr_upper;
 		is_prev_lower = is_curr_lower;
 		is_prev_digit = is_curr_digit;
+
+		current = next;
+		is_curr_upper = is_unicode_upper_case(next);
+		is_curr_lower = is_next_lower;
+	}
+}
+
+// Makes the first character of each of the words upper case, and replaces the spaces between them.
+static String _capitalize_words(const String &p_string, bool p_first_is_lower, bool p_add_spaces) {
+	CharBuilder words(_get_compound_words_max_size(p_string));
+	_separate_compound_words(p_string, words);
+
+	// This never gets longer, so there's no need for another one.
+	char32_t *chars = words.ptr();
+	uint32_t from = 0;
+	uint32_t to = words.size();
+	while (from < to && chars[from] <= 32) {
+		from++;
+	}
+	while (to > from && chars[to - 1] <= 32) {
+		to--;
 	}
 
-	new_string += substr(start_index, size() - start_index);
+	uint32_t count = 0;
+	bool is_word_start = true;
+	for (uint32_t i = from; i < to; i++) {
+		if (chars[i] == ' ') {
+			is_word_start = true;
+			continue;
+		}
+		if (is_word_start) {
+			is_word_start = false;
+			if (i == from) {
+				chars[count++] = p_first_is_lower ? _find_lower(chars[i]) : _find_upper(chars[i]);
+				continue;
+			}
+			const char32_t first = _find_upper(chars[i]);
+			if (p_add_spaces) {
+				chars[count++] = ' ';
+			}
+			chars[count++] = first;
+			continue;
+		}
+		chars[count++] = chars[i];
+	}
 
-	for (int i = 0; i < new_string.size(); i++) {
-		const bool whitespace = is_whitespace(new_string[i]);
-		const bool underscore = is_underscore(new_string[i]);
-		const bool hyphen = is_hyphen(new_string[i]);
+	return String::utf32_unchecked(Span(chars, count));
+}
 
-		if (whitespace || underscore || hyphen) {
-			new_string[i] = ' ';
+static String _join_words(const String &p_string, char32_t p_separator) {
+	CharBuilder words(_get_compound_words_max_size(p_string));
+	_separate_compound_words(p_string, words);
+
+	char32_t *chars = words.ptr();
+	for (uint32_t i = 0; i < words.size(); i++) {
+		if (chars[i] == ' ') {
+			chars[i] = p_separator;
 		}
 	}
 
-	return new_string.to_lower();
+	return words.to_string();
 }
 
 String String::capitalize() const {
-	String words = _separate_compound_words().strip_edges();
-	String ret;
-	for (int i = 0; i < words.get_slice_count(" "); i++) {
-		String slice = words.get_slicec(' ', i);
-		if (slice.length() > 0) {
-			slice[0] = _find_upper(slice[0]);
-			if (i > 0) {
-				ret += " ";
-			}
-			ret += slice;
-		}
-	}
-	return ret;
+	return _capitalize_words(*this, false, true);
 }
 
 String String::to_camel_case() const {
-	String words = _separate_compound_words().strip_edges();
-	String ret;
-	for (int i = 0; i < words.get_slice_count(" "); i++) {
-		String slice = words.get_slicec(' ', i);
-		if (slice.length() > 0) {
-			if (i == 0) {
-				slice[0] = _find_lower(slice[0]);
-			} else {
-				slice[0] = _find_upper(slice[0]);
-			}
-			ret += slice;
-		}
-	}
-	return ret;
+	return _capitalize_words(*this, true, false);
 }
 
 String String::to_pascal_case() const {
-	String words = _separate_compound_words().strip_edges();
-	String ret;
-	for (int i = 0; i < words.get_slice_count(" "); i++) {
-		String slice = words.get_slicec(' ', i);
-		if (slice.length() > 0) {
-			slice[0] = _find_upper(slice[0]);
-			ret += slice;
-		}
-	}
-	return ret;
+	return _capitalize_words(*this, false, false);
 }
 
 String String::to_snake_case() const {
-	return _separate_compound_words().replace_char(' ', '_');
+	return _join_words(*this, '_');
 }
 
 String String::to_kebab_case() const {
-	return _separate_compound_words().replace_char(' ', '-');
+	return _join_words(*this, '-');
 }
 
 String String::get_with_code_lines() const {
@@ -1729,6 +1868,10 @@ Error String::append_ascii(const Span<char> &p_range) {
 	char32_t *dst = ptrw() + prev_length;
 	bool decode_failed = false;
 
+	const size_t copied = _copy_latin1_to_utf32<true>((const uint8_t *)src, p_range.size(), dst);
+	src += copied;
+	dst += copied;
+
 	for (; src < end; ++src, ++dst) {
 		// If char is int8_t, a set sign bit will be reinterpreted as 256 - val implicitly.
 		const uint8_t chr = *src;
@@ -1778,8 +1921,20 @@ Error String::append_utf8(const char *p_utf8, int p_len) {
 
 	const uint8_t *ptrtmp = (uint8_t *)p_utf8;
 	const uint8_t *ptr_limit = (uint8_t *)p_utf8 + p_len;
+	const uint8_t *next_ascii = ptrtmp;
 
 	while (ptrtmp < ptr_limit && *ptrtmp) {
+		if (ptrtmp >= next_ascii) {
+			const size_t copied = _copy_latin1_to_utf32<true>(ptrtmp, ptr_limit - ptrtmp, dst);
+			ptrtmp += copied;
+			dst += copied;
+			// There's no need to try this again with the same characters.
+			next_ascii = ptrtmp + 16;
+			if (ptrtmp >= ptr_limit || !*ptrtmp) {
+				break;
+			}
+		}
+
 		uint8_t c = *ptrtmp;
 		uint32_t unicode = _replacement_char;
 		uint32_t size = 1;
@@ -1930,8 +2085,13 @@ CharString String::utf8(Vector<uint8_t> *r_ch_length_map) const {
 	}
 
 	const char32_t *d = &operator[](0);
-	int fl = 0;
-	for (int i = 0; i < l; i++) {
+	const int ascii_length = _count_ascii(d, l);
+	if (map_ptr) {
+		memset(map_ptr, 1, ascii_length);
+	}
+
+	int fl = ascii_length;
+	for (int i = ascii_length; i < l; i++) {
 		uint32_t c = d[i];
 		int ch_w = 1;
 		if (c <= 0x7f) { // 7 bits.
@@ -1949,7 +2109,7 @@ CharString String::utf8(Vector<uint8_t> *r_ch_length_map) const {
 			ch_w = 6;
 			print_unicode_error(vformat("Invalid unicode codepoint (%x)", c));
 		} else {
-			ch_w = 1;
+			ch_w = 3; // Replaced with U+FFFD.
 			print_unicode_error(vformat("Invalid unicode codepoint (%x), cannot represent as UTF-8", c), true);
 		}
 		fl += ch_w;
@@ -1965,10 +2125,12 @@ CharString String::utf8(Vector<uint8_t> *r_ch_length_map) const {
 
 	utf8s.resize_uninitialized(fl + 1);
 	uint8_t *cdst = (uint8_t *)utf8s.get_data();
+	_copy_ascii_to_utf8(d, ascii_length, cdst);
+	cdst += ascii_length;
 
 #define APPEND_CHAR(m_c) *(cdst++) = m_c
 
-	for (int i = 0; i < l; i++) {
+	for (int i = ascii_length; i < l; i++) {
 		uint32_t c = d[i];
 
 		if (c <= 0x7f) { // 7 bits.
@@ -2108,6 +2270,9 @@ Error String::append_utf16(const char16_t *p_utf16, int p_len, bool p_default_li
 			}
 			skip = false;
 		} else {
+			if (skip) {
+				*(dst++) = c_prev; // unpaired, store as is
+			}
 			*(dst++) = c;
 			skip = false;
 		}
@@ -3502,13 +3667,15 @@ float String::similarity(const String &p_string) const {
 	const int tgt_size = p_string.length() - 1;
 
 	const int sum = src_size + tgt_size;
+	const char32_t *src = ptr();
+	const char32_t *tgt = p_string.ptr();
 	int inter = 0;
 	for (int i = 0; i < src_size; i++) {
-		const char32_t i0 = get(i);
-		const char32_t i1 = get(i + 1);
+		const char32_t i0 = src[i];
+		const char32_t i1 = src[i + 1];
 
 		for (int j = 0; j < tgt_size; j++) {
-			if (i0 == p_string.get(j) && i1 == p_string.get(j + 1)) {
+			if (i0 == tgt[j] && i1 == tgt[j + 1]) {
 				inter++;
 				break;
 			}
@@ -4147,89 +4314,103 @@ bool String::is_network_share_path() const {
 }
 
 String String::simplify_path() const {
-	String s = *this;
-	String drive;
+	const int len = length();
+	const char32_t *path = get_data();
 
 	// Check if we have a special path (like res://) or a protocol identifier.
-	int p = s.find("://");
+	int drive_length = 0;
+	int p = find("://");
 	bool found = false;
 	if (p > 0) {
 		bool only_chars = true;
 		for (int i = 0; i < p; i++) {
-			if (!is_ascii_alphanumeric_char(s[i])) {
+			if (!is_ascii_alphanumeric_char(path[i])) {
 				only_chars = false;
 				break;
 			}
 		}
 		if (only_chars) {
 			found = true;
-			drive = s.substr(0, p + 3);
-			s = s.substr(p + 3);
+			drive_length = p + 3;
 		}
 	}
 	if (!found) {
 		if (is_network_share_path()) {
 			// Network path, beginning with // or \\.
-			drive = s.substr(0, 2);
-			s = s.substr(2);
-		} else if (s.begins_with("/") || s.begins_with("\\")) {
+			drive_length = 2;
+		} else if (path[0] == '/' || path[0] == '\\') {
 			// Absolute path.
-			drive = s.substr(0, 1);
-			s = s.substr(1);
+			drive_length = 1;
 		} else {
 			// Windows-style drive path, like C:/ or C:\.
-			p = s.find(":/");
+			p = find(":/");
 			if (p == -1) {
-				p = s.find(":\\");
+				p = find(":\\");
 			}
-			if (p != -1 && p < s.find_char('/')) {
-				drive = s.substr(0, p + 2);
-				s = s.substr(p + 2);
+			if (p != -1 && p < find_char('/')) {
+				drive_length = p + 2;
 			}
 		}
 	}
 
-	s = s.replace_char('\\', '/');
-	while (true) { // in case of using 2 or more slash
-		String compare = s.replace("//", "/");
-		if (s == compare) {
-			break;
-		} else {
-			s = compare;
-		}
-	}
-	Vector<String> dirs = s.split("/", false);
 	bool absolute_path = is_absolute_path();
 
 	absolute_path = absolute_path && !begins_with("res://"); // FIXME: Some code (GLTF importer) rely on accessing files up from `res://`, this probably should be disabled in the future.
 
-	for (int i = 0; i < dirs.size(); i++) {
-		String d = dirs[i];
-		if (d == ".") {
-			dirs.remove_at(i);
-			i--;
-		} else if (d == "..") {
-			if (i != 0 && dirs[i - 1] != "..") {
-				dirs.remove_at(i);
-				dirs.remove_at(i - 1);
-				i -= 2;
-			} else if (absolute_path && i == 0) {
-				dirs.remove_at(i);
-				i--;
+	// Keep only the directories that remain in the end.
+	LocalVector<Span<char32_t>> dirs;
+	const auto is_parent = [](const Span<char32_t> &p_dir) {
+		return p_dir.size() == 2 && p_dir.ptr()[0] == '.' && p_dir.ptr()[1] == '.';
+	};
+
+	int new_length = drive_length;
+	int from = drive_length;
+	while (from < len) {
+		int to = from;
+		while (to < len && path[to] != '/' && path[to] != '\\') {
+			to++;
+		}
+		const Span<char32_t> dir(path + from, to - from);
+		from = to + 1;
+
+		if (dir.is_empty() || (dir.size() == 1 && dir.ptr()[0] == '.')) {
+			continue;
+		}
+		if (is_parent(dir)) {
+			if (!dirs.is_empty() && !is_parent(dirs[dirs.size() - 1])) {
+				new_length -= dirs[dirs.size() - 1].size();
+				dirs.resize(dirs.size() - 1);
+				continue;
+			} else if (absolute_path && dirs.is_empty()) {
+				continue;
 			}
 		}
+		new_length += dir.size();
+		dirs.push_back(dir);
+	}
+	if (dirs.size() > 1) {
+		new_length += dirs.size() - 1; // Separators.
 	}
 
-	s = "";
+	if (new_length == 0) {
+		return String();
+	}
 
-	for (int i = 0; i < dirs.size(); i++) {
+	String simplified;
+	simplified.resize_uninitialized(new_length + 1);
+	char32_t *dst = simplified.ptrw();
+	memcpy(dst, path, drive_length * sizeof(char32_t));
+	dst += drive_length;
+	for (uint32_t i = 0; i < dirs.size(); i++) {
 		if (i > 0) {
-			s += "/";
+			*dst++ = '/';
 		}
-		s += dirs[i];
+		memcpy(dst, dirs[i].ptr(), dirs[i].size() * sizeof(char32_t));
+		dst += dirs[i].size();
 	}
+	*dst = 0;
 
-	return drive + s;
+	return simplified;
 }
 
 static int _humanize_digits(int p_num) {
@@ -4391,68 +4572,70 @@ bool String::is_valid_string() const {
 
 String String::uri_encode() const {
 	const CharString temp = utf8();
-	String res;
+	const char *src = temp.get_data();
+	const int src_length = temp.length();
+	CharBuilder res(src_length * 3);
 
-	for (int i = 0; i < temp.length(); ++i) {
-		uint8_t ord = uint8_t(temp[i]);
+	for (int i = 0; i < src_length; ++i) {
+		uint8_t ord = uint8_t(src[i]);
 		if (ord == '.' || ord == '-' || ord == '~' || is_ascii_identifier_char(ord)) {
-			res += ord;
+			res.push(ord);
 		} else {
-			char p[4] = { '%', 0, 0, 0 };
-			p[1] = hex_char_table_upper[ord >> 4];
-			p[2] = hex_char_table_upper[ord & 0xF];
-			res += p;
+			res.push('%');
+			res.push(hex_char_table_upper[ord >> 4]);
+			res.push(hex_char_table_upper[ord & 0xF]);
 		}
 	}
-	return res;
+	return res.to_string();
+}
+
+static String _uri_decode(const String &p_string, bool p_decode_plus) {
+	const CharString src_string = p_string.utf8();
+	const char *src = src_string.get_data();
+	const int src_length = src_string.length();
+	if (src_length == 0) {
+		return String();
+	}
+
+	CharString res;
+	res.resize_uninitialized(src_length + 1);
+	char *dst_begin = res.ptrw();
+	char *dst = dst_begin;
+
+	const auto get_digit = [](char p_char) -> int {
+		return is_digit(p_char) ? p_char - '0' : (p_char >= 'A' && p_char <= 'F' ? p_char - 'A' + 10 : -1);
+	};
+
+	for (int i = 0; i < src_length; ++i) {
+		if (src[i] == '%' && i + 2 < src_length) {
+			char ord1 = src[i + 1];
+			if (is_digit(ord1) || is_ascii_upper_case(ord1)) {
+				char ord2 = src[i + 2];
+				if (is_digit(ord2) || is_ascii_upper_case(ord2)) {
+					// Only up to the first character that isn't a hexadecimal digit.
+					const int digit1 = get_digit(ord1);
+					const int digit2 = get_digit(ord2);
+					*dst++ = digit1 < 0 ? 0 : (digit2 < 0 ? digit1 : ((digit1 << 4) | digit2));
+					i += 2;
+				}
+			} else {
+				*dst++ = src[i];
+			}
+		} else if (p_decode_plus && src[i] == '+') {
+			*dst++ = ' ';
+		} else {
+			*dst++ = src[i];
+		}
+	}
+	return String::utf8(dst_begin, dst - dst_begin);
 }
 
 String String::uri_decode() const {
-	CharString src = utf8();
-	CharString res;
-	for (int i = 0; i < src.length(); ++i) {
-		if (src[i] == '%' && i + 2 < src.length()) {
-			char ord1 = src[i + 1];
-			if (is_digit(ord1) || is_ascii_upper_case(ord1)) {
-				char ord2 = src[i + 2];
-				if (is_digit(ord2) || is_ascii_upper_case(ord2)) {
-					char bytes[3] = { (char)ord1, (char)ord2, 0 };
-					res += (char)strtol(bytes, nullptr, 16);
-					i += 2;
-				}
-			} else {
-				res += src[i];
-			}
-		} else if (src[i] == '+') {
-			res += ' ';
-		} else {
-			res += src[i];
-		}
-	}
-	return String::utf8(res);
+	return _uri_decode(*this, true);
 }
 
 String String::uri_file_decode() const {
-	CharString src = utf8();
-	CharString res;
-	for (int i = 0; i < src.length(); ++i) {
-		if (src[i] == '%' && i + 2 < src.length()) {
-			char ord1 = src[i + 1];
-			if (is_digit(ord1) || is_ascii_upper_case(ord1)) {
-				char ord2 = src[i + 2];
-				if (is_digit(ord2) || is_ascii_upper_case(ord2)) {
-					char bytes[3] = { (char)ord1, (char)ord2, 0 };
-					res += (char)strtol(bytes, nullptr, 16);
-					i += 2;
-				}
-			} else {
-				res += src[i];
-			}
-		} else {
-			res += src[i];
-		}
-	}
-	return String::utf8(res);
+	return _uri_decode(*this, false);
 }
 
 String String::c_unescape() const {
@@ -4921,20 +5104,24 @@ bool String::is_valid_html_color() const {
 }
 
 // Changes made to the set of invalid filename characters must also be reflected in the String documentation for is_valid_filename.
-static const char *invalid_filename_characters[] = { ":", "/", "\\", "?", "*", "\"", "|", "%", "<", ">" };
+static constexpr bool _is_invalid_filename_char(char32_t p_char) {
+	return p_char == ':' || p_char == '/' || p_char == '\\' || p_char == '?' || p_char == '*' || p_char == '"' || p_char == '|' || p_char == '%' || p_char == '<' || p_char == '>';
+}
 
 bool String::is_valid_filename() const {
-	String stripped = strip_edges();
-	if (*this != stripped) {
+	const int len = length();
+	if (len == 0) {
 		return false;
 	}
 
-	if (stripped.is_empty()) {
+	const char32_t *chars = ptr();
+	// It can't have anything that `strip_edges()` would remove.
+	if (chars[0] <= 32 || chars[len - 1] <= 32) {
 		return false;
 	}
 
-	for (const char *ch : invalid_filename_characters) {
-		if (contains(ch)) {
+	for (int i = 0; i < len; i++) {
+		if (_is_invalid_filename_char(chars[i])) {
 			return false;
 		}
 	}
@@ -4943,8 +5130,18 @@ bool String::is_valid_filename() const {
 
 String String::validate_filename() const {
 	String name = strip_edges();
-	for (const char *ch : invalid_filename_characters) {
-		name = name.replace(ch, "_");
+	const int len = name.length();
+	const char32_t *chars = name.ptr();
+	for (int i = 0; i < len; i++) {
+		if (_is_invalid_filename_char(chars[i])) {
+			char32_t *name_ptrw = name.ptrw();
+			for (; i < len; i++) {
+				if (_is_invalid_filename_char(name_ptrw[i])) {
+					name_ptrw[i] = '_';
+				}
+			}
+			break;
+		}
 	}
 	return name;
 }
@@ -5086,43 +5283,41 @@ String String::get_invalid_node_name_characters(bool p_allow_internal) {
 	return r;
 }
 
+static _FORCE_INLINE_ bool _is_invalid_node_name_char(char32_t p_char) {
+	const char32_t *c = invalid_node_name_characters;
+	if (p_char > '@') {
+		return false; // None of them are after this.
+	}
+	while (*c) {
+		if (p_char == *c) {
+			return true;
+		}
+		c++;
+	}
+	return false;
+}
+
 String String::validate_node_name() const {
+	static_assert(UNIQUE_NODE_PREFIX[0] <= '@');
 	// This is a critical validation in node addition, so it must be optimized.
 	const char32_t *cn = ptr();
 	if (cn == nullptr) {
 		return String();
 	}
-	bool valid = true;
 	uint32_t idx = 0;
-	while (cn[idx]) {
-		const char32_t *c = invalid_node_name_characters;
-		while (*c) {
-			if (cn[idx] == *c) {
-				valid = false;
-				break;
-			}
-			c++;
-		}
-		if (!valid) {
-			break;
-		}
+	while (cn[idx] && !_is_invalid_node_name_char(cn[idx])) {
 		idx++;
 	}
 
-	if (valid) {
+	if (!cn[idx]) {
 		return *this;
 	}
 
 	String validated = *this;
 	char32_t *nn = validated.ptrw();
 	while (nn[idx]) {
-		const char32_t *c = invalid_node_name_characters;
-		while (*c) {
-			if (nn[idx] == *c) {
-				nn[idx] = '_';
-				break;
-			}
-			c++;
+		if (_is_invalid_node_name_char(nn[idx])) {
+			nn[idx] = '_';
 		}
 		idx++;
 	}

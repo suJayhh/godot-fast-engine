@@ -55,5 +55,5 @@ public:
 			bool include_edges);
 
 private:
-	static bool snip(const Vector<Vector2> &p_contour, int u, int v, int w, int n, const Vector<int> &V, bool relaxed);
+	static bool snip(const Vector2 *p_vertices, int u, int v, int w, int n, bool relaxed);
 };

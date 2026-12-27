@@ -206,6 +206,16 @@ public:
 		return count.decrement() == 0;
 	}
 
+	// Same as `unref()`, but avoids the (costly) atomic decrement when there's a single reference left.
+	// Only valid if new references are always made out of existing ones, as in that case nobody else can be
+	// referencing it at the same time. In other words, don't use it with weak references, caches and the like.
+	_ALWAYS_INLINE_ bool unref_strong() { // true if must be disposed of
+		if (count.get() == 1) {
+			return true;
+		}
+		return unref();
+	}
+
 	_ALWAYS_INLINE_ uint32_t unrefval() { // 0 if must be disposed of
 #ifdef DEV_ENABLED
 		_check_unref_safety();

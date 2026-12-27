@@ -158,6 +158,12 @@ class CommandQueueMT {
 	}
 
 	void _flush() {
+		if (likely(!pending.load())) {
+			// Nothing to do. It's only reset once everything has been executed,
+			// so this is not the case while another thread is flushing.
+			return;
+		}
+
 		// Safeguard against trying to re-lock the binary mutex.
 		if (flushing) {
 			return;

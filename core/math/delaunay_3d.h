@@ -35,8 +35,9 @@
 #include "core/math/vector3.h"
 #include "core/math/vector3i.h"
 #include "core/templates/a_hash_map.h"
-#include "core/templates/list.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/paged_allocator.h"
 #include "core/templates/vector.h"
 
 #include <thirdparty/misc/r128.h>
@@ -48,9 +49,45 @@ class Delaunay3D {
 		ACCEL_GRID_SIZE = 16,
 		QUANTIZATION_MAX = 1 << 16 // A power of two smaller than the 23 bit significand of a float.
 	};
-	struct GridPos {
-		Vector3i pos;
-		List<Simplex *>::Element *E = nullptr;
+
+	struct GridList;
+
+	// An element of the list of simplices touching a cell of the grid.
+	struct GridElement {
+		Simplex *simplex;
+		GridElement *prev;
+		GridElement *next;
+		GridList *list;
+	};
+
+	struct GridList {
+		GridElement *first = nullptr;
+		GridElement *last = nullptr;
+
+		_FORCE_INLINE_ void push_back(GridElement *p_element) {
+			p_element->list = this;
+			p_element->prev = last;
+			p_element->next = nullptr;
+			if (last) {
+				last->next = p_element;
+			} else {
+				first = p_element;
+			}
+			last = p_element;
+		}
+
+		_FORCE_INLINE_ void erase(GridElement *p_element) {
+			if (p_element->prev) {
+				p_element->prev->next = p_element->next;
+			} else {
+				first = p_element->next;
+			}
+			if (p_element->next) {
+				p_element->next->prev = p_element->prev;
+			} else {
+				last = p_element->prev;
+			}
+		}
 	};
 
 	struct Simplex {
@@ -59,8 +96,20 @@ class Delaunay3D {
 		R128 circum_center_y;
 		R128 circum_center_z;
 		R128 circum_r2;
-		LocalVector<GridPos> grid_positions;
-		List<Simplex *>::Element *SE = nullptr;
+
+		// The same as above, used to avoid the slow 128 bits math unless the point is too close to the sphere.
+		double center_x;
+		double center_y;
+		double center_z;
+		double r2;
+		double r2_margin;
+
+		// All the elements are allocated together.
+		GridElement *grid_elements = nullptr;
+		uint32_t grid_element_count = 0;
+
+		Simplex *prev = nullptr;
+		Simplex *next = nullptr;
 
 		_FORCE_INLINE_ Simplex() {}
 		_FORCE_INLINE_ Simplex(uint32_t p_a, uint32_t p_b, uint32_t p_c, uint32_t p_d) {
@@ -160,9 +209,37 @@ class Delaunay3D {
 		p_simplex->circum_center_y = center_y;
 		p_simplex->circum_center_z = center_z;
 		p_simplex->circum_r2 = radius1;
+
+		p_simplex->center_x = double(center_x);
+		p_simplex->center_y = double(center_y);
+		p_simplex->center_z = double(center_z);
+		p_simplex->r2 = double(radius1);
+
+		// Several orders of magnitude more than the possible error of doing the operations below with doubles.
+		// The limit is far away from the range of `R128`, so there can't be overflows either.
+		const double limit = 1 << 20;
+		if (Math::abs(p_simplex->center_x) < limit && Math::abs(p_simplex->center_y) < limit && Math::abs(p_simplex->center_z) < limit && p_simplex->r2 >= 0.0 && p_simplex->r2 < limit * limit) {
+			const double scale = 1.0 + Math::abs(p_simplex->center_x) + Math::abs(p_simplex->center_y) + Math::abs(p_simplex->center_z);
+			p_simplex->r2_margin = 0.000000001 + (scale * scale + p_simplex->r2) * 0.000000000001;
+		} else {
+			p_simplex->r2_margin = INFINITY; // Always use the 128 bits math.
+		}
 	}
 
 	_FORCE_INLINE_ static bool simplex_contains(const Vector3 *p_points, const Simplex &p_simplex, uint32_t p_vertex) {
+		{
+			const double rel_x = p_simplex.center_x - p_points[p_vertex].x;
+			const double rel_y = p_simplex.center_y - p_points[p_vertex].y;
+			const double rel_z = p_simplex.center_z - p_points[p_vertex].z;
+			const double difference = rel_x * rel_x + rel_y * rel_y + rel_z * rel_z - p_simplex.r2;
+			if (difference > p_simplex.r2_margin) {
+				return false;
+			}
+			if (difference < -p_simplex.r2_margin) {
+				return true;
+			}
+		}
+
 		R128 v_x = p_points[p_vertex].x;
 		R128 v_y = p_points[p_vertex].y;
 		R128 v_z = p_points[p_vertex].z;
@@ -239,50 +316,89 @@ public:
 			points[point_count + 3] = center + Vector3(-1, -1, -1) * delta_max;
 		}
 
-		List<Simplex *> acceleration_grid[ACCEL_GRID_SIZE][ACCEL_GRID_SIZE][ACCEL_GRID_SIZE];
+		GridList acceleration_grid[ACCEL_GRID_SIZE][ACCEL_GRID_SIZE][ACCEL_GRID_SIZE];
 
-		List<Simplex *> simplex_list;
-		{
-			//create root simplex
-			Simplex *root = memnew(Simplex(point_count + 0, point_count + 1, point_count + 2, point_count + 3));
-			root->SE = simplex_list.push_back(root);
+		const auto add_to_grid = [&acceleration_grid](Simplex *p_simplex, const Vector3i &p_from, const Vector3i &p_to) {
+			const Vector3i size = (p_to - p_from + Vector3i(1, 1, 1)).maxi(0);
+			p_simplex->grid_element_count = size.x * size.y * size.z;
+			if (p_simplex->grid_element_count == 0) {
+				return;
+			}
+			p_simplex->grid_elements = (GridElement *)memalloc(sizeof(GridElement) * p_simplex->grid_element_count);
 
-			for (uint32_t i = 0; i < ACCEL_GRID_SIZE; i++) {
-				for (uint32_t j = 0; j < ACCEL_GRID_SIZE; j++) {
-					for (uint32_t k = 0; k < ACCEL_GRID_SIZE; k++) {
-						GridPos gp;
-						gp.E = acceleration_grid[i][j][k].push_back(root);
-						gp.pos = Vector3i(i, j, k);
-						root->grid_positions.push_back(gp);
+			GridElement *element = p_simplex->grid_elements;
+			for (int32_t x = p_from.x; x <= p_to.x; x++) {
+				for (int32_t y = p_from.y; y <= p_to.y; y++) {
+					for (int32_t z = p_from.z; z <= p_to.z; z++) {
+						element->simplex = p_simplex;
+						acceleration_grid[x][y][z].push_back(element);
+						element++;
 					}
 				}
 			}
+		};
 
+		PagedAllocator<Simplex> simplex_allocator;
+		Simplex *first_simplex = nullptr;
+		Simplex *last_simplex = nullptr;
+		uint32_t simplex_count = 0;
+
+		const auto add_simplex = [&](uint32_t p_a, uint32_t p_b, uint32_t p_c, uint32_t p_d) {
+			Simplex *simplex = simplex_allocator.alloc(p_a, p_b, p_c, p_d);
+			simplex->prev = last_simplex;
+			if (last_simplex) {
+				last_simplex->next = simplex;
+			} else {
+				first_simplex = simplex;
+			}
+			last_simplex = simplex;
+			simplex_count++;
+			return simplex;
+		};
+
+		const auto free_simplex = [&](Simplex *p_simplex) {
+			if (p_simplex->grid_elements) {
+				memfree(p_simplex->grid_elements);
+			}
+			simplex_allocator.free(p_simplex);
+		};
+
+		{
+			//create root simplex
+			Simplex *root = add_simplex(point_count + 0, point_count + 1, point_count + 2, point_count + 3);
+			add_to_grid(root, Vector3i(0, 0, 0), Vector3i(ACCEL_GRID_SIZE - 1, ACCEL_GRID_SIZE - 1, ACCEL_GRID_SIZE - 1));
 			circum_sphere_compute(points, root);
+		}
+
+		// Only the last one of the points which are in the same place is used.
+		LocalVector<bool> unique_points;
+		unique_points.resize(point_count);
+		{
+			HashSet<Vector3> used_points;
+			used_points.reserve(point_count);
+			for (uint32_t i = point_count; i-- > 0;) {
+				unique_points[i] = !used_points.has(points[i]);
+				if (unique_points[i]) {
+					used_points.insert(points[i]);
+				}
+			}
 		}
 
 		AHashMap<Triangle, uint32_t, TriangleHasher> triangles_inserted;
 		LocalVector<Triangle> triangles;
 
 		for (uint32_t i = 0; i < point_count; i++) {
-			bool unique = true;
-			for (uint32_t j = i + 1; j < point_count; j++) {
-				if (points[i] == points[j]) {
-					unique = false;
-					break;
-				}
-			}
-			if (!unique) {
+			if (!unique_points[i]) {
 				continue;
 			}
 
 			Vector3i grid_pos = Vector3i(points[i] * proportions * ACCEL_GRID_SIZE);
 			grid_pos = grid_pos.clampi(0, ACCEL_GRID_SIZE - 1);
 
-			for (List<Simplex *>::Element *E = acceleration_grid[grid_pos.x][grid_pos.y][grid_pos.z].front(); E;) {
-				List<Simplex *>::Element *N = E->next(); //may be deleted
+			for (GridElement *E = acceleration_grid[grid_pos.x][grid_pos.y][grid_pos.z].first; E;) {
+				GridElement *N = E->next; //may be deleted
 
-				Simplex *simplex = E->get();
+				Simplex *simplex = E->simplex;
 
 				if (simplex_contains(points, *simplex, i)) {
 					static const uint32_t triangle_order[4][3] = {
@@ -306,13 +422,23 @@ public:
 						}
 					}
 
-					simplex_list.erase(simplex->SE);
-
-					for (const GridPos &gp : simplex->grid_positions) {
-						Vector3i p = gp.pos;
-						acceleration_grid[p.x][p.y][p.z].erase(gp.E);
+					if (simplex->prev) {
+						simplex->prev->next = simplex->next;
+					} else {
+						first_simplex = simplex->next;
 					}
-					memdelete(simplex);
+					if (simplex->next) {
+						simplex->next->prev = simplex->prev;
+					} else {
+						last_simplex = simplex->prev;
+					}
+					simplex_count--;
+
+					for (uint32_t k = 0; k < simplex->grid_element_count; k++) {
+						GridElement *element = &simplex->grid_elements[k];
+						element->list->erase(element);
+					}
+					free_simplex(simplex);
 				}
 				E = N;
 			}
@@ -321,9 +447,8 @@ public:
 				if (triangle.bad) {
 					continue;
 				}
-				Simplex *new_simplex = memnew(Simplex(triangle.triangle[0], triangle.triangle[1], triangle.triangle[2], i));
+				Simplex *new_simplex = add_simplex(triangle.triangle[0], triangle.triangle[1], triangle.triangle[2], i);
 				circum_sphere_compute(points, new_simplex);
-				new_simplex->SE = simplex_list.push_back(new_simplex);
 				{
 					Vector3 center;
 					center.x = double(new_simplex->circum_center_x);
@@ -337,16 +462,7 @@ public:
 					from = from.clampi(0, ACCEL_GRID_SIZE - 1);
 					to = to.clampi(0, ACCEL_GRID_SIZE - 1);
 
-					for (int32_t x = from.x; x <= to.x; x++) {
-						for (int32_t y = from.y; y <= to.y; y++) {
-							for (int32_t z = from.z; z <= to.z; z++) {
-								GridPos gp;
-								gp.pos = Vector3(x, y, z);
-								gp.E = acceleration_grid[x][y][z].push_back(new_simplex);
-								new_simplex->grid_positions.push_back(gp);
-							}
-						}
-					}
+					add_to_grid(new_simplex, from, to);
 				}
 			}
 
@@ -354,13 +470,14 @@ public:
 			triangles_inserted.clear();
 		}
 
-		//print_line("end with simplices: " + itos(simplex_list.size()));
 		Vector<OutputSimplex> ret_simplices;
-		ret_simplices.resize(simplex_list.size());
+		ret_simplices.resize(simplex_count);
 		OutputSimplex *ret_simplicesw = ret_simplices.ptrw();
 		uint32_t simplices_written = 0;
 
-		for (Simplex *simplex : simplex_list) {
+		for (Simplex *simplex = first_simplex, *next_simplex = nullptr; simplex; simplex = next_simplex) {
+			next_simplex = simplex->next;
+
 			bool invalid = false;
 			for (int j = 0; j < 4; j++) {
 				if (simplex->points[j] >= point_count) {
@@ -369,7 +486,7 @@ public:
 				}
 			}
 			if (invalid || simplex_is_coplanar(src_points, *simplex)) {
-				memdelete(simplex);
+				free_simplex(simplex);
 				continue;
 			}
 
@@ -378,7 +495,7 @@ public:
 			ret_simplicesw[simplices_written].points[2] = simplex->points[2];
 			ret_simplicesw[simplices_written].points[3] = simplex->points[3];
 			simplices_written++;
-			memdelete(simplex);
+			free_simplex(simplex);
 		}
 
 		ret_simplices.resize(simplices_written);

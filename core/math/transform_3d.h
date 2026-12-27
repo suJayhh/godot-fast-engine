@@ -33,6 +33,7 @@
 #include "core/math/aabb.h"
 #include "core/math/basis.h"
 #include "core/math/plane.h"
+#include "core/math/simd_config.h"
 #include "core/templates/vector.h"
 
 struct [[nodiscard]] Transform3D {
@@ -104,8 +105,8 @@ struct [[nodiscard]] Transform3D {
 	_FORCE_INLINE_ Plane xform_fast(const Plane &p_plane, const Basis &p_basis_inverse_transpose) const;
 	static _FORCE_INLINE_ Plane xform_inv_fast(const Plane &p_plane, const Transform3D &p_inverse, const Basis &p_basis_transpose);
 
-	void operator*=(const Transform3D &p_transform);
-	Transform3D operator*(const Transform3D &p_transform) const;
+	_FORCE_INLINE_ void operator*=(const Transform3D &p_transform);
+	_FORCE_INLINE_ Transform3D operator*(const Transform3D &p_transform) const;
 	constexpr void operator*=(real_t p_val);
 	constexpr Transform3D operator*(real_t p_val) const;
 	constexpr void operator/=(real_t p_val);
@@ -172,6 +173,40 @@ constexpr Transform3D Transform3D::operator/(real_t p_val) const {
 	Transform3D ret(*this);
 	ret /= p_val;
 	return ret;
+}
+
+_FORCE_INLINE_ Transform3D Transform3D::operator*(const Transform3D &p_transform) const {
+#ifdef MATH_SSE2
+	// The order of the operations is the same as in the generic version, so the result is exactly the same too.
+	// Each load and store but the last ones also covers the first component of the next vector.
+	const __m128 row_0 = _mm_loadu_ps(&p_transform.basis.rows[0].x);
+	const __m128 row_1 = _mm_loadu_ps(&p_transform.basis.rows[1].x);
+	const __m128 row_2 = _mm_loadu_ps(&p_transform.basis.rows[2].x);
+	const Vector3 &other_origin = p_transform.origin;
+
+	__m128 result[3];
+	Vector3 result_origin;
+	for (int i = 0; i < 3; i++) {
+		const Vector3 &row = basis.rows[i];
+		result[i] = _mm_add_ps(_mm_add_ps(_mm_mul_ps(row_0, _mm_set1_ps(row.x)), _mm_mul_ps(row_1, _mm_set1_ps(row.y))), _mm_mul_ps(row_2, _mm_set1_ps(row.z)));
+	}
+	result_origin.x = basis.rows[0].x * other_origin.x + basis.rows[0].y * other_origin.y + basis.rows[0].z * other_origin.z + origin.x;
+	result_origin.y = basis.rows[1].x * other_origin.x + basis.rows[1].y * other_origin.y + basis.rows[1].z * other_origin.z + origin.y;
+	result_origin.z = basis.rows[2].x * other_origin.x + basis.rows[2].y * other_origin.y + basis.rows[2].z * other_origin.z + origin.z;
+
+	Transform3D ret;
+	_mm_storeu_ps(&ret.basis.rows[0].x, result[0]);
+	_mm_storeu_ps(&ret.basis.rows[1].x, result[1]);
+	_mm_storeu_ps(&ret.basis.rows[2].x, result[2]);
+	ret.origin = result_origin;
+	return ret;
+#else
+	return Transform3D(basis * p_transform.basis, xform(p_transform.origin));
+#endif
+}
+
+_FORCE_INLINE_ void Transform3D::operator*=(const Transform3D &p_transform) {
+	*this = *this * p_transform;
 }
 
 _FORCE_INLINE_ Vector3 Transform3D::xform(const Vector3 &p_vector) const {

@@ -125,6 +125,7 @@ Error CallQueue::push_callablep(const Callable &p_callable, const Variant **p_ar
 	}
 
 	page_bytes[pages_used - 1] += room_needed;
+	maybe_has_messages.store(true, std::memory_order_release);
 
 	UNLOCK_MUTEX;
 
@@ -166,6 +167,7 @@ Error CallQueue::push_set(ObjectID p_id, const StringName &p_prop, const Variant
 	*v = p_value;
 
 	page_bytes[pages_used - 1] += room_needed;
+	maybe_has_messages.store(true, std::memory_order_release);
 	UNLOCK_MUTEX;
 
 	return OK;
@@ -199,6 +201,7 @@ Error CallQueue::push_notification(ObjectID p_id, int p_notification) {
 	msg->notification = p_notification;
 
 	page_bytes[pages_used - 1] += room_needed;
+	maybe_has_messages.store(true, std::memory_order_release);
 	UNLOCK_MUTEX;
 
 	return OK;
@@ -222,6 +225,10 @@ void CallQueue::_call_function(const Callable &p_callable, const Variant *p_args
 }
 
 Error CallQueue::flush() {
+	if (!maybe_has_messages.load(std::memory_order_acquire)) {
+		return OK;
+	}
+
 	LOCK_MUTEX;
 
 	if (pages.is_empty()) {
@@ -297,6 +304,7 @@ Error CallQueue::flush() {
 
 	page_bytes[0] = 0;
 	pages_used = 1;
+	maybe_has_messages.store(false, std::memory_order_relaxed);
 
 	flushing = false;
 	UNLOCK_MUTEX;

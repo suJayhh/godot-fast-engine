@@ -42,22 +42,11 @@
 #include "core/string/translation_server.h"
 #include "core/variant/typed_array.h"
 
+#if defined(_WIN64)
+#include <intrin.h>
+#endif
+
 #ifdef DEBUG_ENABLED
-
-struct _ObjectDebugLock {
-	ObjectID obj_id;
-
-	_ObjectDebugLock(Object *p_obj) {
-		obj_id = p_obj->get_instance_id();
-		p_obj->_lock_index.ref();
-	}
-	~_ObjectDebugLock() {
-		Object *obj_ptr = ObjectDB::get_instance(obj_id);
-		if (likely(obj_ptr)) {
-			obj_ptr->_lock_index.unref();
-		}
-	}
-};
 
 #define OBJ_DEBUG_LOCK _ObjectDebugLock _debug_lock(this);
 
@@ -1194,7 +1183,7 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 		ObjectSignalLock signal_lock(this);
 
 		SignalData *s = signal_map.getptr(p_name);
-		if (!s) {
+		if (!s || (s->slot_map.is_empty() && get_gdtype().get_signal_map(false).has(p_name))) {
 #ifdef DEBUG_ENABLED
 			bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_name);
 			//check in script
@@ -1246,13 +1235,21 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 	Error err = OK;
 
 	Vector<const Variant *> append_source_mem;
-	Variant source = this;
+	Variant source; // Only set if needed.
 
 	for (uint32_t i = 0; i < slot_count; ++i) {
 		const Callable &callable = slot_callables[i];
 		const uint32_t &flags = slot_flags[i];
 
-		if (!callable.is_valid()) {
+		// Calls look up the method anyway, so for standard callables only check here that the target still exists,
+		// and whether the method does if the call says that it doesn't.
+		Object *standard_target = nullptr;
+		if (callable.is_standard() && !(flags & (CONNECT_DEFERRED | CONNECT_APPEND_SOURCE_OBJECT))) {
+			standard_target = ObjectDB::get_instance(callable.get_object_id());
+			if (!standard_target) {
+				continue;
+			}
+		} else if (!callable.is_valid()) {
 			// Target might have been deleted during signal callback, this is expected and OK.
 			continue;
 		}
@@ -1271,6 +1268,7 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 				for (int j = 0; j < source_index; j++) {
 					args_mem[j] = p_args[j];
 				}
+				source = this;
 				args_mem[source_index] = &source;
 				for (int j = source_index; j < p_argcount; j++) {
 					args_mem[j + 1] = p_args[j];
@@ -1290,11 +1288,18 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 		} else {
 			Callable::CallError ce;
 			_emitting = true;
-			Variant ret;
-			callable.callp(args, argc, ret, ce);
+			if (standard_target) {
+				standard_target->callp(callable.get_method(), args, argc, ce);
+			} else {
+				Variant ret;
+				callable.callp(args, argc, ret, ce);
+			}
 			_emitting = false;
 
-			if (ce.error != Callable::CallError::CALL_OK) {
+			if (unlikely(ce.error != Callable::CallError::CALL_OK)) {
+				if (standard_target && ce.error == Callable::CallError::CALL_ERROR_INVALID_METHOD && !callable.is_valid()) {
+					continue;
+				}
 				Object *target = callable.get_object();
 #ifdef DEBUG_ENABLED
 				if (target && flags & CONNECT_PERSIST && Engine::get_singleton()->is_editor_hint()) {
@@ -1549,36 +1554,32 @@ Error Object::connect(const StringName &p_signal, const Callable &p_callable, ui
 
 		ERR_FAIL_COND_V_MSG(!signal_is_valid, ERR_INVALID_PARAMETER, vformat("In Object of type '%s': Attempt to connect nonexistent signal '%s' to callable '%s'.", String(get_class()), p_signal, p_callable));
 
-		signal_map[p_signal] = SignalData();
-		s = &signal_map[p_signal];
+		s = &signal_map.insert(p_signal, SignalData())->value;
 	}
 
 	//compare with the base callable, so binds can be ignored
-	if (s->slot_map.has(*p_callable.get_base_comparator())) {
+	const Callable &base_callable = *p_callable.get_base_comparator();
+	SignalData::Slot *existing_slot = s->slot_map.getptr(base_callable);
+	if (existing_slot) {
 		if (p_flags & CONNECT_REFERENCE_COUNTED) {
-			s->slot_map[*p_callable.get_base_comparator()].reference_count++;
+			existing_slot->reference_count++;
 			return OK;
 		} else {
 			ERR_FAIL_V_MSG(ERR_INVALID_PARAMETER, vformat("Signal '%s' is already connected to given callable '%s' in that object.", p_signal, p_callable));
 		}
 	}
 
-	SignalData::Slot slot;
-
-	Connection conn;
-	conn.callable = p_callable;
-	conn.signal = ::Signal(this, p_signal);
-	conn.flags = p_flags;
-	slot.conn = conn;
+	//use callable version as key, so binds can be ignored
+	SignalData::Slot &slot = s->slot_map.insert(base_callable, SignalData::Slot())->value;
+	slot.conn.callable = p_callable;
+	slot.conn.signal = ::Signal(this, p_signal);
+	slot.conn.flags = p_flags;
 	if (target_object) {
-		slot.cE = target_object->connections.push_back(conn);
+		slot.cE = target_object->connections.push_back(slot.conn);
 	}
 	if (p_flags & CONNECT_REFERENCE_COUNTED) {
 		slot.reference_count = 1;
 	}
-
-	//use callable version as key, so binds can be ignored
-	s->slot_map[*p_callable.get_base_comparator()] = slot;
 
 	return OK;
 }
@@ -1641,9 +1642,10 @@ bool Object::_disconnect(const StringName &p_signal, const Callable &p_callable,
 	}
 	ERR_FAIL_NULL_V_MSG(s, false, vformat("Disconnecting nonexistent signal '%s' in '%s'.", p_signal, to_string()));
 
-	ERR_FAIL_COND_V_MSG(!s->slot_map.has(*p_callable.get_base_comparator()), false, vformat("Attempt to disconnect a nonexistent connection from '%s'. Signal: '%s', callable: '%s'.", to_string(), p_signal, p_callable));
+	HashMap<Callable, SignalData::Slot>::Iterator E = s->slot_map.find(*p_callable.get_base_comparator());
+	ERR_FAIL_COND_V_MSG(!E, false, vformat("Attempt to disconnect a nonexistent connection from '%s'. Signal: '%s', callable: '%s'.", to_string(), p_signal, p_callable));
 
-	SignalData::Slot *slot = &s->slot_map[*p_callable.get_base_comparator()];
+	SignalData::Slot *slot = &E->value;
 
 	if (!p_force) {
 		slot->reference_count--; // by default is zero, if it was not referenced it will go below it
@@ -1656,12 +1658,8 @@ bool Object::_disconnect(const StringName &p_signal, const Callable &p_callable,
 		target_object->connections.erase(slot->cE);
 	}
 
-	s->slot_map.erase(*p_callable.get_base_comparator());
-
-	if (s->slot_map.is_empty() && get_gdtype().get_signal_map(false).has(p_signal)) {
-		//not user signal, delete
-		signal_map.erase(p_signal);
-	}
+	// The signal is kept even if there are no connections left, since it's likely that there will be more.
+	s->slot_map.remove(E);
 
 	return true;
 }
@@ -2100,7 +2098,7 @@ uint32_t Object::get_edited_version() const {
 }
 #endif
 
-const GDType &Object::get_gdtype() const {
+const GDType &Object::_get_gdtype_uncached() const {
 	if (unlikely(!_gdtype_ptr)) {
 		// While class is initializing / deinitializing, constructors and destructors
 		// need access to the proper type at the proper stage.
@@ -2381,15 +2379,22 @@ void postinitialize_handler(Object *p_object) {
 }
 
 void ObjectDB::debug_objects(DebugFunc p_func, void *p_user_data) {
-	spin_lock.lock();
-
-	for (uint32_t i = 0, count = slot_count; i < slot_max && count != 0; i++) {
-		if (object_slots[i].validator) {
-			p_func(object_slots[i].object, p_user_data);
-			count--;
+	const uint32_t count = chunk_count.load(std::memory_order_acquire);
+	for (uint32_t i = 0; i < count; i++) {
+		ObjectSlot *chunk = chunks[i].load(std::memory_order_acquire);
+		if (!chunk) {
+			continue; // Being added right now.
 		}
+
+		const Shard &shard = shards[chunk_shards[i]];
+		shard.spin_lock.lock();
+		for (uint32_t j = 0; j < CHUNK_SIZE; j++) {
+			if (chunk[j].validator.load(std::memory_order_relaxed) != FREE_SLOT_VALIDATOR) {
+				p_func(reinterpret_cast<Object *>(chunk[j].object_or_next_free.load(std::memory_order_relaxed)), p_user_data);
+			}
+		}
+		shard.spin_lock.unlock();
 	}
-	spin_lock.unlock();
 }
 
 #ifdef TOOLS_ENABLED
@@ -2438,91 +2443,129 @@ void Object::get_argument_options(const StringName &p_function, int p_idx, List<
 }
 #endif
 
-SpinLock ObjectDB::spin_lock;
-uint32_t ObjectDB::slot_count = 0;
-uint32_t ObjectDB::slot_max = 0;
-ObjectDB::ObjectSlot *ObjectDB::object_slots = nullptr;
-uint64_t ObjectDB::validator_counter = 0;
+ObjectDB::Shard ObjectDB::shards[SHARD_COUNT];
+std::atomic<ObjectDB::ObjectSlot *> ObjectDB::chunks[MAX_CHUNKS] = {};
+uint8_t ObjectDB::chunk_shards[MAX_CHUNKS] = {};
+std::atomic<uint32_t> ObjectDB::chunk_count = 0;
+std::atomic<uint64_t> ObjectDB::validator_counter = 0;
 
 int ObjectDB::get_object_count() {
-	return slot_count;
+	uint32_t count = 0;
+	for (const Shard &shard : shards) {
+		shard.spin_lock.lock();
+		count += shard.used_count;
+		shard.spin_lock.unlock();
+	}
+	return count;
+}
+
+static _ALWAYS_INLINE_ uint32_t _get_objectdb_shard_index(uint32_t p_shard_count) {
+	// Any value which is the same for a given thread and tends to be different among threads will do.
+#ifdef THREADS_ENABLED
+#if defined(_WIN64) && (defined(__x86_64__) || defined(_M_X64)) && !defined(__clang__)
+	// Thread-local variables can be emulated (thus slow), so use the address of the thread environment block instead.
+	const uint64_t thread_token = __readgsqword(0x30);
+#else
+	const uint64_t thread_token = Thread::get_caller_id();
+#endif
+	return uint32_t((thread_token * 0x9E3779B97F4A7C15ull) >> 32) % p_shard_count;
+#else
+	return 0;
+#endif
+}
+
+// Must be called with the shard locked.
+void ObjectDB::_add_chunk(Shard &p_shard, uint32_t p_shard_index) {
+	const uint32_t chunk_index = chunk_count.fetch_add(1, std::memory_order_acq_rel);
+	CRASH_COND_MSG(chunk_index >= MAX_CHUNKS, "Too many objects.");
+
+	ObjectSlot *chunk = (ObjectSlot *)memalloc(sizeof(ObjectSlot) * CHUNK_SIZE);
+	CRASH_COND(!chunk);
+
+	// The last slot of the last chunk is never used, as its index is the one marking the end of the free list.
+	const uint32_t base = chunk_index << CHUNK_BITS;
+	for (uint32_t i = 0; i < CHUNK_SIZE; i++) {
+		memnew_placement(&chunk[i], ObjectSlot);
+		chunk[i].validator.store(FREE_SLOT_VALIDATOR, std::memory_order_relaxed);
+		chunk[i].object_or_next_free.store(i == CHUNK_SIZE - 1 ? FREE_LIST_END : uintptr_t(base + i + 1), std::memory_order_relaxed);
+	}
+
+	p_shard.free_list = base;
+	chunk_shards[chunk_index] = p_shard_index;
+	chunks[chunk_index].store(chunk, std::memory_order_release);
 }
 
 ObjectID ObjectDB::add_instance(Object *p_object) {
-	spin_lock.lock();
-	if (unlikely(slot_count == slot_max)) {
-		CRASH_COND(slot_count == (1 << OBJECTDB_SLOT_MAX_COUNT_BITS));
+	const uint32_t shard_index = _get_objectdb_shard_index(SHARD_COUNT);
+	Shard &shard = shards[shard_index];
 
-		uint32_t new_slot_max = slot_max > 0 ? slot_max * 2 : 1;
-		object_slots = (ObjectSlot *)memrealloc(object_slots, sizeof(ObjectSlot) * new_slot_max);
-		for (uint32_t i = slot_max; i < new_slot_max; i++) {
-			object_slots[i].object = nullptr;
-			object_slots[i].is_ref_counted = false;
-			object_slots[i].next_free = i;
-			object_slots[i].validator = 0;
+	shard.spin_lock.lock();
+
+	if (unlikely(shard.free_list == FREE_LIST_END)) {
+		_add_chunk(shard, shard_index);
+	}
+
+	const uint32_t slot_index = shard.free_list;
+	ObjectSlot &slot = chunks[slot_index >> CHUNK_BITS].load(std::memory_order_relaxed)[slot_index & CHUNK_MASK];
+	shard.free_list = slot.object_or_next_free.load(std::memory_order_relaxed);
+
+	uint64_t validator;
+	do {
+		if (unlikely(shard.next_validator == shard.validator_batch_end)) {
+			shard.next_validator = validator_counter.fetch_add(VALIDATOR_BATCH, std::memory_order_relaxed);
+			shard.validator_batch_end = shard.next_validator + VALIDATOR_BATCH;
 		}
-		slot_max = new_slot_max;
-	}
+		validator = shard.next_validator++ & OBJECTDB_VALIDATOR_MASK;
+	} while (unlikely(validator == 0));
 
-	uint32_t slot = object_slots[slot_count].next_free;
-	if (object_slots[slot].object != nullptr) {
-		spin_lock.unlock();
-		ERR_FAIL_COND_V(object_slots[slot].object != nullptr, ObjectID());
-	}
-	object_slots[slot].object = p_object;
-	object_slots[slot].is_ref_counted = p_object->is_ref_counted();
-	validator_counter = (validator_counter + 1) & OBJECTDB_VALIDATOR_MASK;
-	if (unlikely(validator_counter == 0)) {
-		validator_counter = 1;
-	}
-	object_slots[slot].validator = validator_counter;
+	// The order of these matters to `get_instance()`.
+	slot.object_or_next_free.store(reinterpret_cast<uintptr_t>(p_object), std::memory_order_release);
+	slot.validator.store(validator, std::memory_order_release);
 
-	uint64_t id = validator_counter;
-	id <<= OBJECTDB_SLOT_MAX_COUNT_BITS;
-	id |= uint64_t(slot);
+	shard.used_count++;
 
+	shard.spin_lock.unlock();
+
+	uint64_t id = (validator << OBJECTDB_SLOT_MAX_COUNT_BITS) | uint64_t(slot_index);
 	if (p_object->is_ref_counted()) {
 		id |= OBJECTDB_REFERENCE_BIT;
 	}
-
-	slot_count++;
-
-	spin_lock.unlock();
 
 	return ObjectID(id);
 }
 
 void ObjectDB::remove_instance(Object *p_object) {
-	uint64_t t = p_object->get_instance_id();
-	uint32_t slot = t & OBJECTDB_SLOT_MAX_COUNT_MASK; //slot is always valid on valid object
+	const uint64_t id = p_object->get_instance_id();
+	const uint32_t slot_index = id & OBJECTDB_SLOT_MAX_COUNT_MASK; // Slot is always valid on valid object.
+	const uint32_t chunk_index = slot_index >> CHUNK_BITS;
 
-	spin_lock.lock();
+	ObjectSlot *chunk = chunks[chunk_index].load(std::memory_order_acquire);
+	ERR_FAIL_NULL(chunk);
+	ObjectSlot &slot = chunk[slot_index & CHUNK_MASK];
+	Shard &shard = shards[chunk_shards[chunk_index]];
+
+	shard.spin_lock.lock();
 
 #ifdef DEBUG_ENABLED
-
-	if (object_slots[slot].object != p_object) {
-		spin_lock.unlock();
-		ERR_FAIL_COND(object_slots[slot].object != p_object);
-	}
 	{
-		uint64_t validator = (t >> OBJECTDB_SLOT_MAX_COUNT_BITS) & OBJECTDB_VALIDATOR_MASK;
-		if (object_slots[slot].validator != validator) {
-			spin_lock.unlock();
-			ERR_FAIL_COND(object_slots[slot].validator != validator);
+		const uint64_t validator = (id >> OBJECTDB_SLOT_MAX_COUNT_BITS) & OBJECTDB_VALIDATOR_MASK;
+		const bool validator_matches = slot.validator.load(std::memory_order_relaxed) == validator;
+		const bool object_matches = slot.object_or_next_free.load(std::memory_order_relaxed) == reinterpret_cast<uintptr_t>(p_object);
+		if (unlikely(!validator_matches || !object_matches)) {
+			shard.spin_lock.unlock();
+			ERR_FAIL_COND(!object_matches);
+			ERR_FAIL_COND(!validator_matches);
 		}
 	}
-
 #endif
-	//decrease slot count
-	slot_count--;
-	//set the free slot properly
-	object_slots[slot_count].next_free = slot;
-	//invalidate, so checks against it fail
-	object_slots[slot].validator = 0;
-	object_slots[slot].is_ref_counted = false;
-	object_slots[slot].object = nullptr;
 
-	spin_lock.unlock();
+	// Invalidate, so checks against it fail. The order of these matters to `get_instance()`.
+	slot.validator.store(FREE_SLOT_VALIDATOR, std::memory_order_release);
+	slot.object_or_next_free.store(shard.free_list, std::memory_order_release);
+	shard.free_list = slot_index;
+	shard.used_count--;
+
+	shard.spin_lock.unlock();
 }
 
 void ObjectDB::setup() {
@@ -2530,10 +2573,10 @@ void ObjectDB::setup() {
 }
 
 void ObjectDB::cleanup() {
-	spin_lock.lock();
+	const int object_count = get_object_count();
 
-	if (slot_count > 0) {
-		WARN_PRINT(vformat("%d ObjectDB %s leaked at exit (run with `--verbose` for details).", slot_count, slot_count == 1 ? "instance was" : "instances were"));
+	if (object_count > 0) {
+		WARN_PRINT(vformat("%d ObjectDB %s leaked at exit (run with `--verbose` for details).", object_count, object_count == 1 ? "instance was" : "instances were"));
 		if (OS::get_singleton()->is_stdout_verbose()) {
 			// Ensure calling the native classes because if a leaked instance has a script
 			// that overrides any of those methods, it'd not be OK to call them at this point,
@@ -2542,9 +2585,12 @@ void ObjectDB::cleanup() {
 			MethodBind *resource_get_path = ClassDB::get_method("Resource", "get_path");
 			Callable::CallError call_error;
 
-			for (uint32_t i = 0, count = slot_count; i < slot_max && count != 0; i++) {
-				if (object_slots[i].validator) {
-					Object *obj = object_slots[i].object;
+			const uint32_t slot_max = chunk_count.load(std::memory_order_acquire) << CHUNK_BITS;
+			for (uint32_t i = 0, count = object_count; i < slot_max && count != 0; i++) {
+				const ObjectSlot &slot = chunks[i >> CHUNK_BITS].load(std::memory_order_relaxed)[i & CHUNK_MASK];
+				const uint64_t validator = slot.validator.load(std::memory_order_relaxed);
+				if (validator != FREE_SLOT_VALIDATOR) {
+					Object *obj = reinterpret_cast<Object *>(slot.object_or_next_free.load(std::memory_order_relaxed));
 
 					String extra_info;
 					if (obj->is_class("Node")) {
@@ -2557,7 +2603,7 @@ void ObjectDB::cleanup() {
 						extra_info = " - Reference count: " + itos((static_cast<RefCounted *>(obj))->get_reference_count());
 					}
 
-					uint64_t id = uint64_t(i) | (uint64_t(object_slots[i].validator) << OBJECTDB_SLOT_MAX_COUNT_BITS) | (object_slots[i].is_ref_counted ? OBJECTDB_REFERENCE_BIT : 0);
+					uint64_t id = uint64_t(i) | (validator << OBJECTDB_SLOT_MAX_COUNT_BITS) | (obj->is_ref_counted() ? OBJECTDB_REFERENCE_BIT : 0);
 					DEV_ASSERT(id == (uint64_t)obj->get_instance_id()); // We could just use the id from the object, but this check may help catching memory corruption catastrophes.
 					print_line("Leaked instance: " + String(obj->get_class()) + ":" + uitos(id) + extra_info);
 
@@ -2568,9 +2614,13 @@ void ObjectDB::cleanup() {
 		}
 	}
 
-	if (object_slots) {
-		memfree(object_slots);
+	const uint32_t count = chunk_count.load(std::memory_order_acquire);
+	for (uint32_t i = 0; i < count; i++) {
+		memfree(chunks[i].exchange(nullptr, std::memory_order_acq_rel));
 	}
-
-	spin_lock.unlock();
+	chunk_count.store(0, std::memory_order_release);
+	for (Shard &shard : shards) {
+		shard.free_list = FREE_LIST_END;
+		shard.used_count = 0;
+	}
 }

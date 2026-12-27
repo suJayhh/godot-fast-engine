@@ -39,6 +39,13 @@ class RefCounted : public Object {
 	SafeRefCount refcount_init;
 	SafeNumeric<uint32_t> dereference_count;
 
+	// Whether something (script instance, extension or language binding) must be told about
+	// the reference count going from 1 to 2 or the other way around.
+	bool _uses_refcount_callbacks() const;
+
+	bool _reference_with_callbacks();
+	bool _unreference_with_callbacks();
+
 protected:
 	static void _bind_methods();
 

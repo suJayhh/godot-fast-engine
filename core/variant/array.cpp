@@ -76,7 +76,7 @@ void Array::_unref() const {
 		return;
 	}
 
-	if (_p->refcount.unref()) {
+	if (_p->refcount.unref_strong()) {
 		if (_p->read_only) {
 			memdelete(_p->read_only);
 		}

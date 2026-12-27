@@ -450,6 +450,7 @@ private:
 	HashMap<StringName, Variant> metadata;
 	HashMap<StringName, Variant *> metadata_properties;
 	mutable const GDType *_gdtype_ptr = nullptr;
+	const GDType &_get_gdtype_uncached() const;
 	void _reset_gdtype() const;
 
 	static GDType &get_gdtype_static_mutable() {
@@ -523,6 +524,7 @@ protected:
 	friend class GDExtensionMethodBind;
 	_ALWAYS_INLINE_ const ObjectGDExtension *_get_extension() const { return _extension; }
 	_ALWAYS_INLINE_ GDExtensionClassInstancePtr _get_extension_instance() const { return _extension_instance; }
+	_ALWAYS_INLINE_ bool _has_extension_or_bindings() const { return _extension != nullptr || _instance_bindings != nullptr; }
 	virtual void _initialize_classv() { initialize_class(); }
 	virtual bool _setv(const StringName &p_name, const Variant &p_property) { return false; }
 	virtual bool _getv(const StringName &p_name, Variant &r_property) const { return false; }
@@ -666,7 +668,10 @@ public:
 	/* TYPE API */
 	static const GDType &get_gdtype_static() { return get_gdtype_static_mutable(); }
 
-	const GDType &get_gdtype() const;
+	_FORCE_INLINE_ const GDType &get_gdtype() const {
+		return likely(_gdtype_ptr) ? *_gdtype_ptr : _get_gdtype_uncached();
+	}
+	_FORCE_INLINE_ bool is_extension_instance() const { return _extension != nullptr; }
 
 	static const StringName &get_class_static() { return get_gdtype_static().get_name(); }
 
@@ -701,6 +706,8 @@ public:
 	void get_method_list(List<MethodInfo> *p_list) const;
 	Variant callv(const StringName &p_method, const Array &p_args);
 	virtual Variant callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error);
+	// Must return `true` in classes overriding `callp()`, as the callee can't be figured out from the outside then.
+	virtual bool has_custom_callp() const { return false; }
 	virtual Variant call_const(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error);
 
 	template <typename... VarArgs>
@@ -753,6 +760,7 @@ public:
 
 #ifdef TOOLS_ENABLED
 	void set_edited(bool p_edited);
+	_FORCE_INLINE_ void mark_property_edited() { _edited = true; } // Without bumping the version, as `set()` does.
 	bool is_edited() const;
 	// This function is used to check when something changed beyond a point, it's used mainly for generating previews.
 	uint32_t get_edited_version() const;
@@ -879,18 +887,42 @@ class ObjectDB {
 #define OBJECTDB_SLOT_MAX_COUNT_MASK ((uint64_t(1) << OBJECTDB_SLOT_MAX_COUNT_BITS) - 1)
 #define OBJECTDB_REFERENCE_BIT (uint64_t(1) << (OBJECTDB_SLOT_MAX_COUNT_BITS + OBJECTDB_VALIDATOR_BITS))
 
-	struct ObjectSlot { // 128 bits per slot.
-		uint64_t validator : OBJECTDB_VALIDATOR_BITS;
-		uint64_t next_free : OBJECTDB_SLOT_MAX_COUNT_BITS;
-		uint64_t is_ref_counted : 1;
-		Object *object = nullptr;
+	// Slots live in fixed-size chunks that are never moved nor released until cleanup,
+	// which is what allows `get_instance()` to work without taking any lock.
+	static constexpr uint32_t CHUNK_BITS = 12;
+	static constexpr uint32_t CHUNK_SIZE = 1 << CHUNK_BITS;
+	static constexpr uint32_t CHUNK_MASK = CHUNK_SIZE - 1;
+	static constexpr uint32_t MAX_CHUNKS = 1 << (OBJECTDB_SLOT_MAX_COUNT_BITS - CHUNK_BITS);
+
+	// Can't match the validator in any ID.
+	static constexpr uint64_t FREE_SLOT_VALIDATOR = uint64_t(1) << 63;
+	static constexpr uintptr_t FREE_LIST_END = OBJECTDB_SLOT_MAX_COUNT_MASK;
+
+	struct ObjectSlot { // 128 bits per slot (in 64-bit platforms).
+		std::atomic<uint64_t> validator;
+		std::atomic<uintptr_t> object_or_next_free; // The object if used, or the index of the next free slot otherwise.
 	};
 
-	static SpinLock spin_lock;
-	static uint32_t slot_count;
-	static uint32_t slot_max;
-	static ObjectSlot *object_slots;
-	static uint64_t validator_counter;
+	// Object registration is spread over a number of independent shards, picked by thread,
+	// so threads creating objects at the same time seldom have to wait for one another.
+	static constexpr uint32_t SHARD_COUNT = 16;
+	static constexpr uint32_t VALIDATOR_BATCH = 256;
+	struct Shard {
+		SpinLock spin_lock;
+		uint32_t free_list = FREE_LIST_END;
+		uint32_t used_count = 0;
+		// Validators are handed out in batches, so they are always increasing for a given thread.
+		uint64_t next_validator = 0;
+		uint64_t validator_batch_end = 0;
+	};
+
+	static Shard shards[SHARD_COUNT];
+	static std::atomic<ObjectSlot *> chunks[MAX_CHUNKS];
+	static uint8_t chunk_shards[MAX_CHUNKS]; // The shard each chunk belongs to.
+	static std::atomic<uint32_t> chunk_count;
+	static std::atomic<uint64_t> validator_counter;
+
+	static void _add_chunk(Shard &p_shard, uint32_t p_shard_index);
 
 	friend class Object;
 	friend void unregister_core_types();
@@ -906,25 +938,27 @@ public:
 	typedef void (*DebugFunc)(Object *p_obj, void *p_user_data);
 
 	_ALWAYS_INLINE_ static Object *get_instance(ObjectID p_instance_id) {
-		uint64_t id = p_instance_id;
-		uint32_t slot = id & OBJECTDB_SLOT_MAX_COUNT_MASK;
+		const uint64_t id = p_instance_id;
+		const uint32_t slot_index = id & OBJECTDB_SLOT_MAX_COUNT_MASK;
+		const uint64_t validator = (id >> OBJECTDB_SLOT_MAX_COUNT_BITS) & OBJECTDB_VALIDATOR_MASK;
 
-		ERR_FAIL_COND_V(slot >= slot_max, nullptr); // This should never happen unless RID is corrupted.
+		const ObjectSlot *chunk = chunks[slot_index >> CHUNK_BITS].load(std::memory_order_acquire);
+		ERR_FAIL_NULL_V(chunk, nullptr); // This should never happen unless RID is corrupted.
+		const ObjectSlot &slot = chunk[slot_index & CHUNK_MASK];
 
-		spin_lock.lock();
-
-		uint64_t validator = (id >> OBJECTDB_SLOT_MAX_COUNT_BITS) & OBJECTDB_VALIDATOR_MASK;
-
-		if (unlikely(object_slots[slot].validator != validator)) {
-			spin_lock.unlock();
+		if (unlikely(slot.validator.load(std::memory_order_acquire) != validator)) {
 			return nullptr;
 		}
 
-		Object *object = object_slots[slot].object;
+		const uintptr_t object = slot.object_or_next_free.load(std::memory_order_acquire);
 
-		spin_lock.unlock();
+		// A given validator is never used again, so if it's still there after reading the object,
+		// the slot can't have been released (and maybe reused) while at it.
+		if (unlikely(slot.validator.load(std::memory_order_acquire) != validator)) {
+			return nullptr;
+		}
 
-		return object;
+		return reinterpret_cast<Object *>(object);
 	}
 
 	template <typename T>
@@ -938,6 +972,24 @@ public:
 	static void debug_objects(DebugFunc p_func, void *p_user_data);
 	static int get_object_count();
 };
+
+#ifdef DEBUG_ENABLED
+// Used to prevent an object from being freed while one of its methods is running.
+struct _ObjectDebugLock {
+	ObjectID obj_id;
+
+	_ObjectDebugLock(Object *p_obj) {
+		obj_id = p_obj->get_instance_id();
+		p_obj->_lock_index.ref();
+	}
+	~_ObjectDebugLock() {
+		Object *obj_ptr = ObjectDB::get_instance(obj_id);
+		if (likely(obj_ptr)) {
+			obj_ptr->_lock_index.unref();
+		}
+	}
+};
+#endif
 
 // Using `RequiredResult<T>` as the return type indicates that null will only be returned in the case of an error.
 // This allows GDExtension language bindings to use the appropriate error handling mechanism for that language

@@ -34,7 +34,7 @@
 
 #include <thirdparty/misc/pcg.h>
 
-#include <cmath> // ldexp
+#include <cstring> // memcpy
 
 #if defined(__GNUC__)
 #define CLZ32(x) __builtin_clz(x)
@@ -55,6 +55,20 @@ class RandomPCG {
 	pcg32_random_t pcg;
 	uint64_t current_seed = 0; // The seed the current generator state started from.
 	uint64_t current_inc = 0;
+
+	// These are the same as using `ldexp`, as none of the results can be subnormal.
+	static _FORCE_INLINE_ double _exp2(int p_exponent) {
+		const uint64_t bits = uint64_t(1023 + p_exponent) << 52;
+		double value;
+		memcpy(&value, &bits, sizeof(value));
+		return value;
+	}
+	static _FORCE_INLINE_ float _exp2f(int p_exponent) {
+		const uint32_t bits = uint32_t(127 + p_exponent) << 23;
+		float value;
+		memcpy(&value, &bits, sizeof(value));
+		return value;
+	}
 
 public:
 	static const uint64_t DEFAULT_SEED = 12047754176567800795U;
@@ -92,7 +106,7 @@ public:
 	// For all numbers above 2^-96 (2^-64 for floats), the functions should be uniform.
 	// However, all numbers below that threshold are floored to 0.
 	// The thresholds are chosen to minimize rand() calls while keeping the numbers within a totally subjective quality standard.
-	// If clz or ldexp isn't available, fall back to bit truncation for performance, sacrificing uniformity.
+	// If clz isn't available, fall back to bit truncation for performance, sacrificing uniformity.
 	_FORCE_INLINE_ double randd() {
 #if defined(CLZ32)
 		uint32_t proto_exp_offset = rand();
@@ -100,7 +114,7 @@ public:
 			return 0;
 		}
 		uint64_t significand = (((uint64_t)rand()) << 32) | rand() | 0x8000000000000001U;
-		return std::ldexp((double)significand, -64 - CLZ32(proto_exp_offset));
+		return (double)significand * _exp2(-64 - CLZ32(proto_exp_offset));
 #else
 #pragma message("RandomPCG::randd - intrinsic clz is not available, falling back to bit truncation")
 		return (double)(((((uint64_t)rand()) << 32) | rand()) & 0x1FFFFFFFFFFFFFU) / (double)0x1FFFFFFFFFFFFFU;
@@ -112,7 +126,7 @@ public:
 		if (unlikely(proto_exp_offset == 0)) {
 			return 0;
 		}
-		return std::ldexp((float)(rand() | 0x80000001), -32 - CLZ32(proto_exp_offset));
+		return (float)(rand() | 0x80000001) * _exp2f(-32 - CLZ32(proto_exp_offset));
 #else
 #pragma message("RandomPCG::randf - intrinsic clz is not available, falling back to bit truncation")
 		return (float)(rand() & 0xFFFFFF) / (float)0xFFFFFF;

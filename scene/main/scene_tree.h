@@ -186,6 +186,7 @@ private:
 	HashSet<Node *> nodes_removed_on_group_call; // Skip erased nodes.
 
 	List<ObjectID> delete_queue;
+	std::atomic<bool> has_queued_deletions{ false };
 
 	uint64_t accessibility_upd_per_sec = 0;
 	bool accessibility_force_update = true;
@@ -217,6 +218,9 @@ private:
 
 	List<Ref<SceneTreeTimer>> timers;
 	List<Ref<Tween>> tweens;
+	// Let the main loop skip the lists without locking. Modified with the lock held.
+	std::atomic<bool> has_timers{ false };
+	std::atomic<bool> has_tweens{ false };
 
 	///network///
 

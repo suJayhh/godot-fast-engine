@@ -1130,6 +1130,11 @@ bool ClassDB::get_method_info(const StringName &p_class, const StringName &p_met
 }
 
 MethodBind *ClassDB::get_method(const StringName &p_class, const StringName &p_name) {
+	LookupCache::Query cache_query(p_class, p_name, LookupCache::KIND_METHOD);
+	if (const void *cached = cache_query.get()) {
+		return (MethodBind *)cached;
+	}
+
 	Locker::Lock lock(Locker::STATE_READ);
 
 	ClassInfo *type = classes.getptr(p_class);
@@ -1137,6 +1142,7 @@ MethodBind *ClassDB::get_method(const StringName &p_class, const StringName &p_n
 	while (type) {
 		MethodBind **method = type->method_map.getptr(p_name);
 		if (method && *method) {
+			cache_query.set(*method);
 			return *method;
 		}
 		type = type->inherits_ptr;
@@ -1566,86 +1572,134 @@ bool ClassDB::get_property_info(const StringName &p_class, const StringName &p_p
 	return false;
 }
 
-bool ClassDB::set_property(Object *p_object, const StringName &p_property, const Variant &p_value, bool *r_valid) {
-	ERR_FAIL_NULL_V(p_object, false);
+thread_local ClassDB::LookupCache::Entry ClassDB::LookupCache::entries[1 << ClassDB::LookupCache::SIZE_LOG2];
 
-	ClassInfo *type = classes.getptr(p_object->get_class_name());
-	ClassInfo *check = type;
+void ClassDB::LookupCache::invalidate() {
+	version.fetch_add(1, std::memory_order_acq_rel);
+}
+
+const ClassDB::PropertySetGet *ClassDB::_find_property_to_set(const StringName &p_class, const StringName &p_property) {
+	LookupCache::Query cache_query(p_class, p_property, LookupCache::KIND_PROPERTY_SET);
+	if (const void *cached = cache_query.get()) {
+		return (const PropertySetGet *)cached;
+	}
+
+	const ClassInfo *check = classes.getptr(p_class);
 	while (check) {
 		const PropertySetGet *psg = check->property_setget.getptr(p_property);
 		if (psg) {
-			if (!psg->setter) {
-				if (r_valid) {
-					*r_valid = false;
-				}
-				return true; //return true but do nothing
-			}
-
-			Callable::CallError ce;
-
-			if (psg->index >= 0) {
-				Variant index = psg->index;
-				const Variant *arg[2] = { &index, &p_value };
-				//p_object->call(psg->setter,arg,2,ce);
-				if (psg->_setptr) {
-					psg->_setptr->call(p_object, arg, 2, ce);
-				} else {
-					p_object->callp(psg->setter, arg, 2, ce);
-				}
-
-			} else {
-				const Variant *arg[1] = { &p_value };
-				if (psg->_setptr) {
-					psg->_setptr->call(p_object, arg, 1, ce);
-				} else {
-					p_object->callp(psg->setter, arg, 1, ce);
-				}
-			}
-
-			if (r_valid) {
-				*r_valid = ce.error == Callable::CallError::CALL_OK;
-			}
-
-			return true;
+			cache_query.set(psg);
+			return psg;
 		}
-
 		check = check->inherits_ptr;
 	}
+	return nullptr;
+}
 
-	return false;
+const ClassDB::PropertySetGet *ClassDB::_find_property_to_get(const StringName &p_class, const StringName &p_property) {
+	LookupCache::Query cache_query(p_class, p_property, LookupCache::KIND_PROPERTY_GET);
+	if (const void *cached = cache_query.get()) {
+		return (const PropertySetGet *)cached;
+	}
+
+	const ClassInfo *check = classes.getptr(p_class);
+	while (check) {
+		const PropertySetGet *psg = check->property_setget.getptr(p_property);
+		if (psg) {
+			cache_query.set(psg);
+			return psg;
+		}
+		if (check->gdtype->get_integer_constant_map(true).has(p_property) || check->method_map.has(p_property) || check->gdtype->get_signal_map(true).has(p_property)) {
+			return nullptr; // Something else in a derived class has the same name.
+		}
+		check = check->inherits_ptr;
+	}
+	return nullptr;
+}
+
+MethodBind *ClassDB::get_property_setter_bind(const StringName &p_class, const StringName &p_property) {
+	const PropertySetGet *psg = _find_property_to_set(p_class, p_property);
+	return psg && psg->index < 0 ? psg->_setptr : nullptr;
+}
+
+MethodBind *ClassDB::get_property_getter_bind(const StringName &p_class, const StringName &p_property) {
+	const PropertySetGet *psg = _find_property_to_get(p_class, p_property);
+	return psg && psg->index < 0 ? psg->_getptr : nullptr;
+}
+
+bool ClassDB::set_property(Object *p_object, const StringName &p_property, const Variant &p_value, bool *r_valid) {
+	ERR_FAIL_NULL_V(p_object, false);
+
+	const PropertySetGet *psg = _find_property_to_set(p_object->get_class_name(), p_property);
+	if (!psg) {
+		return false;
+	}
+
+	if (!psg->setter) {
+		if (r_valid) {
+			*r_valid = false;
+		}
+		return true; //return true but do nothing
+	}
+
+	Callable::CallError ce;
+
+	if (psg->index >= 0) {
+		Variant index = psg->index;
+		const Variant *arg[2] = { &index, &p_value };
+		//p_object->call(psg->setter,arg,2,ce);
+		if (psg->_setptr) {
+			psg->_setptr->call(p_object, arg, 2, ce);
+		} else {
+			p_object->callp(psg->setter, arg, 2, ce);
+		}
+
+	} else {
+		const Variant *arg[1] = { &p_value };
+		if (psg->_setptr) {
+			psg->_setptr->call(p_object, arg, 1, ce);
+		} else {
+			p_object->callp(psg->setter, arg, 1, ce);
+		}
+	}
+
+	if (r_valid) {
+		*r_valid = ce.error == Callable::CallError::CALL_OK;
+	}
+
+	return true;
 }
 
 bool ClassDB::get_property(Object *p_object, const StringName &p_property, Variant &r_value) {
 	ERR_FAIL_NULL_V(p_object, false);
 
-	ClassInfo *type = classes.getptr(p_object->get_class_name());
-	ClassInfo *check = type;
-	while (check) {
-		const PropertySetGet *psg = check->property_setget.getptr(p_property);
-		if (psg) {
-			if (!psg->getter) {
-				return true; //return true but do nothing
-			}
-
-			if (psg->index >= 0) {
-				Variant index = psg->index;
-				const Variant *arg[1] = { &index };
-				Callable::CallError ce;
-				const Variant value = p_object->callp(psg->getter, arg, 1, ce);
-				r_value = (ce.error == Callable::CallError::CALL_OK) ? value : Variant();
-
-			} else {
-				Callable::CallError ce;
-				if (psg->_getptr) {
-					r_value = psg->_getptr->call(p_object, nullptr, 0, ce);
-				} else {
-					const Variant value = p_object->callp(psg->getter, nullptr, 0, ce);
-					r_value = (ce.error == Callable::CallError::CALL_OK) ? value : Variant();
-				}
-			}
-			return true;
+	const PropertySetGet *psg = _find_property_to_get(p_object->get_class_name(), p_property);
+	if (likely(psg)) {
+		if (!psg->getter) {
+			return true; //return true but do nothing
 		}
 
+		if (psg->index >= 0) {
+			Variant index = psg->index;
+			const Variant *arg[1] = { &index };
+			Callable::CallError ce;
+			const Variant value = p_object->callp(psg->getter, arg, 1, ce);
+			r_value = (ce.error == Callable::CallError::CALL_OK) ? value : Variant();
+
+		} else {
+			Callable::CallError ce;
+			if (psg->_getptr) {
+				r_value = psg->_getptr->call(p_object, nullptr, 0, ce);
+			} else {
+				const Variant value = p_object->callp(psg->getter, nullptr, 0, ce);
+				r_value = (ce.error == Callable::CallError::CALL_OK) ? value : Variant();
+			}
+		}
+		return true;
+	}
+
+	const ClassInfo *check = classes.getptr(p_object->get_class_name());
+	while (check) {
 		const int64_t *c = check->gdtype->get_integer_constant_map(true).getptr(p_property); //constants count
 		if (c) {
 			r_value = *c;
@@ -1882,6 +1936,7 @@ MethodBind *ClassDB::_bind_vararg_method(MethodBind *p_bind, const StringName &p
 		ERR_FAIL_V_MSG(nullptr, vformat("Method already bound: '%s::%s'.", instance_type, p_name));
 	}
 	type->method_map[p_name] = bind;
+	LookupCache::invalidate();
 #ifdef DEBUG_ENABLED
 	// FIXME: <reduz> set_return_type is no longer in MethodBind, so I guess it should be moved to vararg method bind
 	//bind->set_return_type("Variant");
@@ -2289,11 +2344,13 @@ void ClassDB::register_extension_class(ObjectGDExtension *p_extension) {
 	c.gdtype = p_extension->gdtype;
 
 	classes[p_extension->class_name] = c;
+	LookupCache::invalidate();
 }
 
 void ClassDB::unregister_extension_class(const StringName &p_class, bool p_free_method_binds) {
 	ClassInfo *c = classes.getptr(p_class);
 	ERR_FAIL_NULL_MSG(c, vformat("Class '%s' does not exist.", String(p_class)));
+	LookupCache::invalidate();
 	if (p_free_method_binds) {
 		for (KeyValue<StringName, MethodBind *> &F : c->method_map) {
 			memdelete(F.value);
@@ -2344,6 +2401,7 @@ LocalVector<GDType **> ClassDB::gdtype_autorelease_pool;
 void ClassDB::cleanup() {
 	//OBJTYPE_LOCK; hah not here
 
+	LookupCache::invalidate();
 	for (KeyValue<StringName, ClassInfo> &E : classes) {
 		ClassInfo &ti = E.value;
 
@@ -2398,6 +2456,7 @@ ClassDB::Locker::Lock::Lock(Locker::State p_state) {
 		} else if (Locker::thread_state == STATE_READ) {
 			CRASH_NOW_MSG("Lock can't be upgraded from read to write.");
 		}
+		LookupCache::invalidate();
 	}
 }
 

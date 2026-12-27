@@ -286,7 +286,6 @@ class [[nodiscard]] String {
 	bool _base_is_subsequence_of(const String &p_string, bool case_insensitive) const;
 	int _count(const String &p_string, int p_from, int p_to, bool p_case_insensitive) const;
 	int _count(const char *p_string, int p_from, int p_to, bool p_case_insensitive) const;
-	String _separate_compound_words() const;
 
 public:
 	enum {

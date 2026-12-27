@@ -307,9 +307,10 @@ Vector3 AStar3D::get_closest_position_in_segment(const Vector3 &p_point) const {
 	return closest_point;
 }
 
-bool AStar3D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_partial_path) {
-	last_closest_point = nullptr;
-	pass++;
+template <typename T>
+bool AStar3D::_solve_with(T *p_owner, AStar3D &p_astar, Point *p_begin_point, Point *p_end_point, bool p_allow_partial_path) {
+	p_astar.last_closest_point = nullptr;
+	p_astar.pass++;
 
 	if (!p_begin_point->enabled) {
 		return false;
@@ -321,23 +322,31 @@ bool AStar3D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_part
 		return false;
 	}
 
+	const uint64_t pass = p_astar.pass;
+	const bool neighbor_filter_enabled = p_astar.neighbor_filter_enabled;
+
+	// Calling the methods is only needed if a script, an extension or a native class inheriting this one may override them.
+	const bool is_base_class = p_owner->get_class_name() == T::get_class_static();
+	const bool default_estimate_cost = is_base_class && !GDVIRTUAL_IS_OVERRIDDEN_PTR(p_owner, _estimate_cost);
+	const bool default_compute_cost = is_base_class && !GDVIRTUAL_IS_OVERRIDDEN_PTR(p_owner, _compute_cost);
+
 	bool found_route = false;
 
-	LocalVector<Point *> open_list;
-	SortArray<Point *, SortPoints> sorter;
+	LocalVector<OpenPoint> open_list;
+	SortArray<OpenPoint, SortPoints> sorter;
 
 	p_begin_point->g_score = 0;
-	p_begin_point->f_score = _estimate_cost(p_begin_point->id, p_end_point->id);
+	p_begin_point->f_score = p_owner->_estimate_cost(p_begin_point->id, p_end_point->id);
 	p_begin_point->abs_g_score = 0;
-	p_begin_point->abs_f_score = _estimate_cost(p_begin_point->id, p_end_point->id);
-	open_list.push_back(p_begin_point);
+	p_begin_point->abs_f_score = p_owner->_estimate_cost(p_begin_point->id, p_end_point->id);
+	open_list.push_back({ p_begin_point->f_score, p_begin_point->g_score, p_begin_point });
 
 	while (!open_list.is_empty()) {
-		Point *p = open_list[0]; // The currently processed point.
+		Point *p = open_list[0].point; // The currently processed point.
 
 		// Find point closer to end_point, or same distance to end_point but closer to begin_point.
-		if (last_closest_point == nullptr || last_closest_point->abs_f_score > p->abs_f_score || (last_closest_point->abs_f_score >= p->abs_f_score && last_closest_point->abs_g_score > p->abs_g_score)) {
-			last_closest_point = p;
+		if (p_astar.last_closest_point == nullptr || p_astar.last_closest_point->abs_f_score > p->abs_f_score || (p_astar.last_closest_point->abs_f_score >= p->abs_f_score && p_astar.last_closest_point->abs_g_score > p->abs_g_score)) {
+			p_astar.last_closest_point = p;
 		}
 
 		if (p == p_end_point) {
@@ -346,7 +355,7 @@ bool AStar3D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_part
 		}
 
 		sorter.pop_heap(0, open_list.size(), open_list.ptr()); // Remove the current point from the open list.
-		open_list.remove_at(open_list.size() - 1);
+		open_list.resize(open_list.size() - 1);
 		p->closed_pass = pass; // Mark the point as closed.
 
 		for (const KeyValue<int64_t, Point *> &kv : p->neighbors) {
@@ -358,18 +367,18 @@ bool AStar3D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_part
 
 			if (neighbor_filter_enabled) {
 				bool filtered;
-				if (GDVIRTUAL_CALL(_filter_neighbor, p->id, e->id, filtered) && filtered) {
+				if (GDVIRTUAL_CALL_PTR(p_owner, _filter_neighbor, p->id, e->id, filtered) && filtered) {
 					continue;
 				}
 			}
 
-			real_t tentative_g_score = p->g_score + _compute_cost(p->id, e->id) * e->weight_scale;
+			real_t tentative_g_score = p->g_score + (default_compute_cost ? p->pos.distance_to(e->pos) : p_owner->_compute_cost(p->id, e->id)) * e->weight_scale;
 
 			bool new_point = false;
 
 			if (e->open_pass != pass) { // The point wasn't inside the open list.
 				e->open_pass = pass;
-				open_list.push_back(e);
+				open_list.push_back(OpenPoint());
 				new_point = true;
 			} else if (tentative_g_score >= e->g_score) { // The new path is worse than the previous.
 				continue;
@@ -377,19 +386,25 @@ bool AStar3D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_part
 
 			e->prev_point = p;
 			e->g_score = tentative_g_score;
-			e->f_score = e->g_score + _estimate_cost(e->id, p_end_point->id);
+			e->f_score = e->g_score + (default_estimate_cost ? e->pos.distance_to(p_end_point->pos) : p_owner->_estimate_cost(e->id, p_end_point->id));
 			e->abs_g_score = tentative_g_score;
 			e->abs_f_score = e->f_score - e->g_score;
 
-			if (new_point) { // The position of the new points is already known.
-				sorter.push_heap(0, open_list.size() - 1, 0, e, open_list.ptr());
-			} else {
-				sorter.push_heap(0, open_list.find(e), 0, e, open_list.ptr());
+			int64_t open_index = open_list.size() - 1;
+			if (!new_point) { // The position of the new points is already known.
+				while (open_list[open_index].point != e) {
+					open_index--;
+				}
 			}
+			sorter.push_heap(0, open_index, 0, { e->f_score, e->g_score, e }, open_list.ptr());
 		}
 	}
 
 	return found_route;
+}
+
+bool AStar3D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_partial_path) {
+	return _solve_with(this, *this, p_begin_point, p_end_point, p_allow_partial_path);
 }
 
 real_t AStar3D::_estimate_cost(int64_t p_from_id, int64_t p_end_id) {
@@ -817,88 +832,7 @@ Vector<int64_t> AStar2D::get_id_path(int64_t p_from_id, int64_t p_to_id, bool p_
 }
 
 bool AStar2D::_solve(AStar3D::Point *p_begin_point, AStar3D::Point *p_end_point, bool p_allow_partial_path) {
-	astar.last_closest_point = nullptr;
-	astar.pass++;
-
-	if (!p_begin_point->enabled) {
-		return false;
-	}
-	if (p_begin_point == p_end_point) {
-		return true;
-	}
-	if (!p_end_point->enabled && !p_allow_partial_path) {
-		return false;
-	}
-
-	bool found_route = false;
-
-	LocalVector<AStar3D::Point *> open_list;
-	SortArray<AStar3D::Point *, AStar3D::SortPoints> sorter;
-
-	p_begin_point->g_score = 0;
-	p_begin_point->f_score = _estimate_cost(p_begin_point->id, p_end_point->id);
-	p_begin_point->abs_g_score = 0;
-	p_begin_point->abs_f_score = _estimate_cost(p_begin_point->id, p_end_point->id);
-	open_list.push_back(p_begin_point);
-
-	while (!open_list.is_empty()) {
-		AStar3D::Point *p = open_list[0]; // The currently processed point.
-
-		// Find point closer to end_point, or same distance to end_point but closer to begin_point.
-		if (astar.last_closest_point == nullptr || astar.last_closest_point->abs_f_score > p->abs_f_score || (astar.last_closest_point->abs_f_score >= p->abs_f_score && astar.last_closest_point->abs_g_score > p->abs_g_score)) {
-			astar.last_closest_point = p;
-		}
-
-		if (p == p_end_point) {
-			found_route = true;
-			break;
-		}
-
-		sorter.pop_heap(0, open_list.size(), open_list.ptr()); // Remove the current point from the open list.
-		open_list.remove_at(open_list.size() - 1);
-		p->closed_pass = astar.pass; // Mark the point as closed.
-
-		for (KeyValue<int64_t, AStar3D::Point *> &kv : p->neighbors) {
-			AStar3D::Point *e = kv.value; // The neighbor point.
-
-			if (!e->enabled || e->closed_pass == astar.pass) {
-				continue;
-			}
-
-			if (astar.neighbor_filter_enabled) {
-				bool filtered;
-				if (GDVIRTUAL_CALL(_filter_neighbor, p->id, e->id, filtered) && filtered) {
-					continue;
-				}
-			}
-
-			real_t tentative_g_score = p->g_score + _compute_cost(p->id, e->id) * e->weight_scale;
-
-			bool new_point = false;
-
-			if (e->open_pass != astar.pass) { // The point wasn't inside the open list.
-				e->open_pass = astar.pass;
-				open_list.push_back(e);
-				new_point = true;
-			} else if (tentative_g_score >= e->g_score) { // The new path is worse than the previous.
-				continue;
-			}
-
-			e->prev_point = p;
-			e->g_score = tentative_g_score;
-			e->f_score = e->g_score + _estimate_cost(e->id, p_end_point->id);
-			e->abs_g_score = tentative_g_score;
-			e->abs_f_score = e->f_score - e->g_score;
-
-			if (new_point) { // The position of the new points is already known.
-				sorter.push_heap(0, open_list.size() - 1, 0, e, open_list.ptr());
-			} else {
-				sorter.push_heap(0, open_list.find(e), 0, e, open_list.ptr());
-			}
-		}
-	}
-
-	return found_route;
+	return AStar3D::_solve_with(this, astar, p_begin_point, p_end_point, p_allow_partial_path);
 }
 
 void AStar2D::_bind_methods() {

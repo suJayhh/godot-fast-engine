@@ -2031,6 +2031,11 @@ Variant::operator Object *() const {
 
 Object *Variant::get_validated_object_with_check(bool &r_previously_freed) const {
 	if (type == OBJECT) {
+		if (_get_obj().id.is_ref_counted()) {
+			// It's kept alive by this very reference.
+			r_previously_freed = false;
+			return _get_obj().obj;
+		}
 		Object *instance = ObjectDB::get_instance(_get_obj().id);
 		r_previously_freed = !instance && _get_obj().id != ObjectID();
 		return instance;
@@ -2042,6 +2047,9 @@ Object *Variant::get_validated_object_with_check(bool &r_previously_freed) const
 
 Object *Variant::get_validated_object() const {
 	if (type == OBJECT) {
+		if (_get_obj().id.is_ref_counted()) {
+			return _get_obj().obj; // It's kept alive by this very reference.
+		}
 		return ObjectDB::get_instance(_get_obj().id);
 	} else {
 		return nullptr;
@@ -2650,7 +2658,7 @@ Variant::Variant(const Vector<StringName> &p_array) {
 	*this = v;
 }
 
-void Variant::operator=(const Variant &p_variant) {
+void Variant::_assign_internal(const Variant &p_variant) {
 	if (unlikely(this == &p_variant)) {
 		return;
 	}
@@ -2796,10 +2804,6 @@ void Variant::operator=(const Variant &p_variant) {
 Variant::Variant(const IPAddress &p_address) :
 		type(STRING) {
 	memnew_placement(_data._mem, String(p_address));
-}
-
-Variant::Variant(const Variant &p_variant) {
-	reference(p_variant);
 }
 
 uint32_t Variant::hash() const {

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/aabb.h"
+#include "core/math/simd_config.h"
 
 #include <cfloat> // FLT_MAX
 
@@ -217,6 +218,14 @@ struct BVH_ABB {
 
 	// Very hot in profiling, make sure optimized
 	bool intersects(const BVH_ABB &p_o) const {
+#ifdef MATH_SSE2
+		if constexpr (POINT::AXIS_COUNT == 2) {
+			// Flip the sign of the other one, and swap its ends.
+			const __m128 other = _mm_loadu_ps((const float *)&p_o);
+			const __m128 swizzled = _mm_xor_ps(_mm_shuffle_ps(other, other, _MM_SHUFFLE(1, 0, 3, 2)), _mm_set1_ps(-0.0f));
+			return _mm_movemask_ps(_mm_cmplt_ps(swizzled, _mm_loadu_ps((const float *)this))) == 0;
+		}
+#endif
 		if (_any_morethan(p_o.min, -neg_max)) {
 			return false;
 		}
@@ -238,6 +247,11 @@ struct BVH_ABB {
 	}
 
 	bool is_other_within(const BVH_ABB &p_o) const {
+#ifdef MATH_SSE2
+		if constexpr (POINT::AXIS_COUNT == 2) {
+			return _mm_movemask_ps(_mm_cmplt_ps(_mm_loadu_ps((const float *)&p_o), _mm_loadu_ps((const float *)this))) == 0;
+		}
+#endif
 		if (_any_lessthan(p_o.neg_max, neg_max)) {
 			return false;
 		}
@@ -245,6 +259,45 @@ struct BVH_ABB {
 			return false;
 		}
 		return true;
+	}
+
+	// Tests this object (which has to be pre-swizzled) against up to 32 others at once, and returns a mask with the ones which intersect it.
+	uint32_t intersects_swizzled_batch(const BVH_ABB *p_others, uint32_t p_count) const {
+		uint32_t mask = 0;
+#ifdef MATH_SSE2
+		if constexpr (POINT::AXIS_COUNT == 2) {
+			const __m128 tester = _mm_loadu_ps((const float *)this);
+			uint32_t i = 0;
+			for (; i + 4 <= p_count; i += 4) {
+				const float *others = (const float *)(p_others + i);
+				const __m128i miss_0 = _mm_castps_si128(_mm_cmplt_ps(tester, _mm_loadu_ps(others)));
+				const __m128i miss_1 = _mm_castps_si128(_mm_cmplt_ps(tester, _mm_loadu_ps(others + 4)));
+				const __m128i miss_2 = _mm_castps_si128(_mm_cmplt_ps(tester, _mm_loadu_ps(others + 8)));
+				const __m128i miss_3 = _mm_castps_si128(_mm_cmplt_ps(tester, _mm_loadu_ps(others + 12)));
+				// Leave a single byte per axis, so each of the 32 bits integers is zero if none of the axes missed.
+				const __m128i miss = _mm_packs_epi16(_mm_packs_epi32(miss_0, miss_1), _mm_packs_epi32(miss_2, miss_3));
+				mask |= uint32_t(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(miss, _mm_setzero_si128())))) << i;
+			}
+			for (; i < p_count; i++) {
+				mask |= uint32_t(_mm_movemask_ps(_mm_cmplt_ps(tester, _mm_loadu_ps((const float *)(p_others + i)))) == 0) << i;
+			}
+			return mask;
+		} else if constexpr (POINT::AXIS_COUNT == 3) {
+			// The components in the middle are tested twice, that way there's no need to read out of bounds.
+			const __m128 tester_low = _mm_loadu_ps((const float *)this);
+			const __m128 tester_high = _mm_loadu_ps((const float *)this + 2);
+			for (uint32_t i = 0; i < p_count; i++) {
+				const float *other = (const float *)(p_others + i);
+				const __m128 miss = _mm_or_ps(_mm_cmplt_ps(tester_low, _mm_loadu_ps(other)), _mm_cmplt_ps(tester_high, _mm_loadu_ps(other + 2)));
+				mask |= uint32_t(_mm_movemask_ps(miss) == 0) << i;
+			}
+			return mask;
+		}
+#endif
+		for (uint32_t i = 0; i < p_count; i++) {
+			mask |= uint32_t(intersects_swizzled(p_others[i])) << i;
+		}
+		return mask;
 	}
 
 	void grow(const POINT &p_change) {

@@ -93,7 +93,7 @@ int NodePath::get_total_name_count() const {
 }
 
 void NodePath::unref() {
-	if (data && data->refcount.unref()) {
+	if (data && data->refcount.unref_strong()) {
 		memdelete(data);
 	}
 	data = nullptr;

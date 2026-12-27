@@ -4973,7 +4973,7 @@ bool Main::iteration() {
 		Engine::get_singleton()->_in_physics = true;
 		Engine::get_singleton()->_physics_frames++;
 
-		uint64_t physics_begin = OS::get_singleton()->get_ticks_usec();
+		const uint64_t physics_begin = iters == 0 ? ticks : OS::get_singleton()->get_ticks_usec();
 
 		// Prepare the fixed timestep interpolated nodes BEFORE they are updated
 		// by the physics server, otherwise the current and previous transforms
@@ -5019,8 +5019,9 @@ bool Main::iteration() {
 		NavigationServer3D::get_singleton()->physics_process(physics_step * time_scale);
 #endif // NAVIGATION_3D_DISABLED
 
-		navigation_process_ticks = MAX(navigation_process_ticks, OS::get_singleton()->get_ticks_usec() - navigation_begin); // keep the largest one for reference
-		navigation_process_max = MAX(OS::get_singleton()->get_ticks_usec() - navigation_begin, navigation_process_max);
+		const uint64_t navigation_ticks = OS::get_singleton()->get_ticks_usec() - navigation_begin;
+		navigation_process_ticks = MAX(navigation_process_ticks, navigation_ticks); // keep the largest one for reference
+		navigation_process_max = MAX(navigation_ticks, navigation_process_max);
 
 		message_queue->flush();
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
@@ -5042,8 +5043,9 @@ bool Main::iteration() {
 		GodotProfileZoneGrouped(_profile_zone, "main loop iteration end");
 		OS::get_singleton()->get_main_loop()->iteration_end();
 
-		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
-		physics_process_max = MAX(OS::get_singleton()->get_ticks_usec() - physics_begin, physics_process_max);
+		const uint64_t physics_ticks = OS::get_singleton()->get_ticks_usec() - physics_begin;
+		physics_process_ticks = MAX(physics_process_ticks, physics_ticks); // keep the largest one for reference
+		physics_process_max = MAX(physics_ticks, physics_process_max);
 
 		Engine::get_singleton()->_in_physics = false;
 	}
@@ -5092,9 +5094,10 @@ bool Main::iteration() {
 		}
 	}
 
-	process_ticks = OS::get_singleton()->get_ticks_usec() - process_begin;
+	const uint64_t process_end = OS::get_singleton()->get_ticks_usec();
+	process_ticks = process_end - process_begin;
 	process_max = MAX(process_ticks, process_max);
-	uint64_t frame_time = OS::get_singleton()->get_ticks_usec() - ticks;
+	const uint64_t frame_time = process_end - ticks;
 
 	GodotProfileZoneGrouped(_profile_zone, "GDExtensionManager::frame");
 	GDExtensionManager::get_singleton()->frame();

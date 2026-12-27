@@ -41,66 +41,12 @@ Vector2 Vector2::from_angle(real_t p_angle) {
 	return Vector2(Math::cos(p_angle), Math::sin(p_angle));
 }
 
-real_t Vector2::length() const {
-	return Math::sqrt(x * x + y * y);
-}
-
-real_t Vector2::length_squared() const {
-	return x * x + y * y;
-}
-
-void Vector2::normalize() {
-	if (!is_finite()) {
-#ifdef MATH_CHECKS
-		WARN_PRINT("Vector2 cannot be normalized, the elements must be finite. Making (0, 0) as a fallback.");
-#endif // MATH_CHECKS
-		zero();
-		return;
-	}
-
-	real_t l = length_squared();
-	if (l == 0) {
-		zero();
-	} else {
-		l = Math::sqrt(l);
-		x /= l;
-		y /= l;
-	}
-}
-
-Vector2 Vector2::normalized() const {
-	Vector2 v = *this;
-	v.normalize();
-	return v;
-}
-
-bool Vector2::is_normalized() const {
-	// use length_squared() instead of length() to avoid sqrt(), makes it more stringent.
-	return Math::is_equal_approx(length_squared(), 1, (real_t)UNIT_EPSILON);
-}
-
-real_t Vector2::distance_to(const Vector2 &p_vector2) const {
-	return Math::sqrt((x - p_vector2.x) * (x - p_vector2.x) + (y - p_vector2.y) * (y - p_vector2.y));
-}
-
-real_t Vector2::distance_squared_to(const Vector2 &p_vector2) const {
-	return (x - p_vector2.x) * (x - p_vector2.x) + (y - p_vector2.y) * (y - p_vector2.y);
-}
-
 real_t Vector2::angle_to(const Vector2 &p_vector2) const {
 	return Math::atan2(cross(p_vector2), dot(p_vector2));
 }
 
 real_t Vector2::angle_to_point(const Vector2 &p_vector2) const {
 	return (p_vector2 - *this).angle();
-}
-
-real_t Vector2::dot(const Vector2 &p_other) const {
-	return x * p_other.x + y * p_other.y;
-}
-
-real_t Vector2::cross(const Vector2 &p_other) const {
-	return x * p_other.y - y * p_other.x;
 }
 
 Vector2 Vector2::sign() const {
@@ -210,10 +156,6 @@ bool Vector2::is_same(const Vector2 &p_v) const {
 
 bool Vector2::is_zero_approx() const {
 	return Math::is_zero_approx(x) && Math::is_zero_approx(y);
-}
-
-bool Vector2::is_finite() const {
-	return Math::is_finite(x) && Math::is_finite(y);
 }
 
 Vector2::operator String() const {

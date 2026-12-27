@@ -43,34 +43,41 @@ class AStar3D : public RefCounted {
 	friend class AStar2D;
 
 	struct Point {
-		int64_t id = 0;
+		// Used for pathfinding. Everything that's needed for each of the neighbors is together.
 		Vector3 pos;
 		real_t weight_scale = 0;
-		bool enabled = false;
-
-		AHashMap<int64_t, Point *> neighbors = 4u;
-		AHashMap<int64_t, Point *> unlinked_neighbours = 4u;
-
-		// Used for pathfinding.
-		Point *prev_point = nullptr;
 		real_t g_score = 0;
 		real_t f_score = 0;
 		uint64_t open_pass = 0;
 		uint64_t closed_pass = 0;
+		Point *prev_point = nullptr;
+		bool enabled = false;
 
 		// Used for getting closest_point_of_last_pathing_call.
 		real_t abs_g_score = 0;
 		real_t abs_f_score = 0;
+
+		int64_t id = 0;
+
+		AHashMap<int64_t, Point *> neighbors = 4u;
+		AHashMap<int64_t, Point *> unlinked_neighbours = 4u;
+	};
+
+	// The scores are always the same as the ones of the point, but having them here avoids accessing it to sort the list.
+	struct OpenPoint {
+		real_t f_score;
+		real_t g_score;
+		Point *point;
 	};
 
 	struct SortPoints {
-		_FORCE_INLINE_ bool operator()(const Point *A, const Point *B) const { // Returns true when the Point A is worse than Point B.
-			if (A->f_score > B->f_score) {
+		_FORCE_INLINE_ bool operator()(const OpenPoint &A, const OpenPoint &B) const { // Returns true when the Point A is worse than Point B.
+			if (A.f_score > B.f_score) {
 				return true;
-			} else if (A->f_score < B->f_score) {
+			} else if (A.f_score < B.f_score) {
 				return false;
 			} else {
-				return A->g_score < B->g_score; // If the f_costs are the same then prioritize the points that are further away from the start.
+				return A.g_score < B.g_score; // If the f_costs are the same then prioritize the points that are further away from the start.
 			}
 		}
 	};
@@ -114,6 +121,10 @@ class AStar3D : public RefCounted {
 	bool neighbor_filter_enabled = false;
 
 	bool _solve(Point *p_begin_point, Point *p_end_point, bool p_allow_partial_path);
+
+	// Shared with AStar2D. `T` is the class having the virtual methods.
+	template <typename T>
+	static bool _solve_with(T *p_owner, AStar3D &p_astar, Point *p_begin_point, Point *p_end_point, bool p_allow_partial_path);
 
 protected:
 	static void _bind_methods();
@@ -170,6 +181,8 @@ public:
 
 class AStar2D : public RefCounted {
 	GDCLASS(AStar2D, RefCounted);
+	friend class AStar3D;
+
 	AStar3D astar;
 
 	bool _solve(AStar3D::Point *p_begin_point, AStar3D::Point *p_end_point, bool p_allow_partial_path);

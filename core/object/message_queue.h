@@ -75,6 +75,8 @@ private:
 	uint32_t max_pages = 0;
 	uint32_t pages_used = 0;
 	bool flushing = false;
+	// Lets flush() return without locking when there is nothing to do. Set with the mutex locked.
+	std::atomic<bool> maybe_has_messages{ false };
 
 #ifdef DEV_ENABLED
 	bool is_current_thread_override = false;

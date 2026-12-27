@@ -30,6 +30,9 @@
 
 #include "triangulate.h"
 
+#include "core/math/simd_config.h"
+#include "core/templates/local_vector.h"
+
 real_t Triangulate::get_area(const Vector<Vector2> &contour) {
 	int n = contour.size();
 	const Vector2 *c = &contour[0];
@@ -76,19 +79,10 @@ bool Triangulate::is_inside_triangle(real_t Ax, real_t Ay,
 	}
 }
 
-bool Triangulate::snip(const Vector<Vector2> &p_contour, int u, int v, int w, int n, const Vector<int> &V, bool relaxed) {
-	int p;
-	real_t Ax, Ay, Bx, By, Cx, Cy, Px, Py;
-	const Vector2 *contour = &p_contour[0];
-
-	Ax = contour[V[u]].x;
-	Ay = contour[V[u]].y;
-
-	Bx = contour[V[v]].x;
-	By = contour[V[v]].y;
-
-	Cx = contour[V[w]].x;
-	Cy = contour[V[w]].y;
+bool Triangulate::snip(const Vector2 *p_vertices, int u, int v, int w, int n, bool relaxed) {
+	const Vector2 A = p_vertices[u];
+	const Vector2 B = p_vertices[v];
+	const Vector2 C = p_vertices[w];
 
 	// It can happen that the triangulation ends up with three aligned vertices to deal with.
 	// In this scenario, making the check below strict may reject the possibility of
@@ -97,17 +91,61 @@ bool Triangulate::snip(const Vector<Vector2> &p_contour, int u, int v, int w, in
 	// To avoid that we allow zero-area triangles if all else failed.
 	float threshold = relaxed ? -CMP_EPSILON : CMP_EPSILON;
 
-	if (threshold > (((Bx - Ax) * (Cy - Ay)) - ((By - Ay) * (Cx - Ax)))) {
+	if (threshold > (((B.x - A.x) * (C.y - A.y)) - ((B.y - A.y) * (C.x - A.x)))) {
 		return false;
 	}
 
-	for (p = 0; p < n; p++) {
+	int p = 0;
+
+#ifdef MATH_SSE2
+	// This does the same as `is_inside_triangle()`, for four points at once.
+	const __m128 a_x = _mm_set1_ps(A.x);
+	const __m128 a_y = _mm_set1_ps(A.y);
+	const __m128 b_x = _mm_set1_ps(B.x);
+	const __m128 b_y = _mm_set1_ps(B.y);
+	const __m128 c_x = _mm_set1_ps(C.x);
+	const __m128 c_y = _mm_set1_ps(C.y);
+	const __m128 edge_a_x = _mm_sub_ps(c_x, b_x);
+	const __m128 edge_a_y = _mm_sub_ps(c_y, b_y);
+	const __m128 edge_b_x = _mm_sub_ps(a_x, c_x);
+	const __m128 edge_b_y = _mm_sub_ps(a_y, c_y);
+	const __m128 edge_c_x = _mm_sub_ps(b_x, a_x);
+	const __m128 edge_c_y = _mm_sub_ps(b_y, a_y);
+	const __m128 zero = _mm_setzero_ps();
+
+	for (; p + 4 <= n; p += 4) {
+		const __m128 points_01 = _mm_loadu_ps(&p_vertices[p].x);
+		const __m128 points_23 = _mm_loadu_ps(&p_vertices[p + 2].x);
+		const __m128 p_x = _mm_shuffle_ps(points_01, points_23, _MM_SHUFFLE(2, 0, 2, 0));
+		const __m128 p_y = _mm_shuffle_ps(points_01, points_23, _MM_SHUFFLE(3, 1, 3, 1));
+
+		const __m128 a_cross_bp = _mm_sub_ps(_mm_mul_ps(edge_a_x, _mm_sub_ps(p_y, b_y)), _mm_mul_ps(edge_a_y, _mm_sub_ps(p_x, b_x)));
+		const __m128 c_cross_ap = _mm_sub_ps(_mm_mul_ps(edge_c_x, _mm_sub_ps(p_y, a_y)), _mm_mul_ps(edge_c_y, _mm_sub_ps(p_x, a_x)));
+		const __m128 b_cross_cp = _mm_sub_ps(_mm_mul_ps(edge_b_x, _mm_sub_ps(p_y, c_y)), _mm_mul_ps(edge_b_y, _mm_sub_ps(p_x, c_x)));
+
+		__m128 inside;
+		if (relaxed) {
+			inside = _mm_and_ps(_mm_and_ps(_mm_cmpgt_ps(a_cross_bp, zero), _mm_cmpgt_ps(b_cross_cp, zero)), _mm_cmpgt_ps(c_cross_ap, zero));
+		} else {
+			inside = _mm_and_ps(_mm_and_ps(_mm_cmpge_ps(a_cross_bp, zero), _mm_cmpge_ps(b_cross_cp, zero)), _mm_cmpge_ps(c_cross_ap, zero));
+		}
+
+		const int mask = _mm_movemask_ps(inside);
+		if (mask != 0) {
+			for (int i = 0; i < 4; i++) {
+				if ((mask & (1 << i)) && p + i != u && p + i != v && p + i != w) {
+					return false;
+				}
+			}
+		}
+	}
+#endif
+
+	for (; p < n; p++) {
 		if ((p == u) || (p == v) || (p == w)) {
 			continue;
 		}
-		Px = contour[V[p]].x;
-		Py = contour[V[p]].y;
-		if (is_inside_triangle(Ax, Ay, Bx, By, Cx, Cy, Px, Py, relaxed)) {
+		if (is_inside_triangle(A.x, A.y, B.x, B.y, C.x, C.y, p_vertices[p].x, p_vertices[p].y, relaxed)) {
 			return false;
 		}
 	}
@@ -123,19 +161,27 @@ bool Triangulate::triangulate(const Vector<Vector2> &contour, Vector<int> &resul
 		return false;
 	}
 
-	Vector<int> V;
+	// The indices of the vertices, and a copy of the vertices in that same order.
+	LocalVector<int> V;
 	V.resize(n);
+	LocalVector<Vector2> vertices;
+	vertices.resize(n);
 
 	/* we want a counter-clockwise polygon in V */
 
 	if (0.0f < get_area(contour)) {
 		for (int v = 0; v < n; v++) {
-			V.write[v] = v;
+			V[v] = v;
 		}
 	} else {
 		for (int v = 0; v < n; v++) {
-			V.write[v] = (n - 1) - v;
+			V[v] = (n - 1) - v;
 		}
+	}
+
+	const Vector2 *contour_ptr = contour.ptr();
+	for (int v = 0; v < n; v++) {
+		vertices[v] = contour_ptr[V[v]];
 	}
 
 	bool relaxed = false;
@@ -178,8 +224,8 @@ bool Triangulate::triangulate(const Vector<Vector2> &contour, Vector<int> &resul
 			w = 0; /* next     */
 		}
 
-		if (snip(contour, u, v, w, nv, V, relaxed)) {
-			int a, b, c, s, t;
+		if (snip(vertices.ptr(), u, v, w, nv, relaxed)) {
+			int a, b, c;
 
 			/* true names of the vertices */
 			a = V[u];
@@ -192,11 +238,11 @@ bool Triangulate::triangulate(const Vector<Vector2> &contour, Vector<int> &resul
 			result.push_back(c);
 
 			/* remove v from remaining polygon */
-			for (s = v, t = v + 1; t < nv; s++, t++) {
-				V.write[s] = V[t];
-			}
-
 			nv--;
+			if (v < nv) {
+				memmove(V.ptr() + v, V.ptr() + v + 1, (nv - v) * sizeof(int));
+				memmove((void *)(vertices.ptr() + v), vertices.ptr() + v + 1, (nv - v) * sizeof(Vector2));
+			}
 
 			/* reset error detection counter */
 			count = 2 * nv;

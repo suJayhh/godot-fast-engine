@@ -49,11 +49,22 @@ class [[nodiscard]] StringName {
 #endif
 
 		uint32_t hash = 0;
+
+		// Immortal names are kept until cleanup, so they aren't reference counted, which would otherwise be
+		// rather costly for the most used ones (especially when multiple threads are doing it).
+		// This can be enabled at any point, but never disabled afterwards, hence the count can only become
+		// higher than the actual number of references.
+		std::atomic<bool> immortal = false;
+
 		_Data *prev = nullptr;
 		_Data *next = nullptr;
 	};
 
 	_Data *_data = nullptr;
+
+	_FORCE_INLINE_ static bool _is_ref_counted(const _Data *p_data) {
+		return p_data && !p_data->immortal.load(std::memory_order_relaxed);
+	}
 
 	void unref();
 	friend void register_core_types();
@@ -152,20 +163,48 @@ public:
 		}
 	};
 
-	StringName &operator=(const StringName &p_name);
-	StringName &operator=(StringName &&p_name) {
+	// Keeps the name in memory until the engine exits, which makes copying it cheaper.
+	// Meant for names which belong to a bounded set, such as the identifiers used by scripts.
+	void make_immortal() {
+		if (_data) {
+			_data->immortal.store(true, std::memory_order_relaxed);
+		}
+	}
+
+	_FORCE_INLINE_ StringName &operator=(const StringName &p_name) {
 		if (_data == p_name._data) {
 			return *this;
 		}
 
-		unref();
+		_Data *new_data = p_name._data;
+		if (_is_ref_counted(new_data) && unlikely(!new_data->refcount.ref())) {
+			new_data = nullptr;
+		}
+		if (_is_ref_counted(_data)) {
+			unref();
+		}
+		_data = new_data;
+		return *this;
+	}
+	_FORCE_INLINE_ StringName &operator=(StringName &&p_name) {
+		if (_data == p_name._data) {
+			return *this;
+		}
+
+		if (_is_ref_counted(_data)) {
+			unref();
+		}
 		_data = p_name._data;
 		p_name._data = nullptr;
 		return *this;
 	}
 	StringName(const char *p_name, bool p_static = false);
-	StringName(const StringName &p_name);
-	StringName(StringName &&p_name) {
+	_FORCE_INLINE_ StringName(const StringName &p_name) {
+		if (!_is_ref_counted(p_name._data) || likely(p_name._data->refcount.ref())) {
+			_data = p_name._data;
+		}
+	}
+	_FORCE_INLINE_ StringName(StringName &&p_name) {
 		_data = p_name._data;
 		p_name._data = nullptr;
 	}
@@ -178,7 +217,7 @@ public:
 	_FORCE_INLINE_
 #endif
 	~StringName() {
-		if (likely(configured) && _data) { //only free if configured
+		if (likely(configured) && _is_ref_counted(_data)) { // Only free if configured.
 			unref();
 		}
 	}

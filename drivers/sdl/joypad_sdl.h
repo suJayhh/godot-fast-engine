@@ -70,5 +70,8 @@ private:
 	Joypad joypads[Input::JOYPADS_MAX];
 	HashMap<SDL_JoystickID, int> sdl_instance_id_to_joypad_id;
 
+	static constexpr uint64_t DETECTION_INTERVAL_USEC = 100'000;
+	uint64_t last_detection_ticks = 0;
+
 	void close_joypad(int p_pad_idx);
 };

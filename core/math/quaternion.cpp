@@ -31,6 +31,7 @@
 #include "quaternion.h"
 
 #include "core/math/basis.h"
+#include "core/math/simd_config.h"
 #include "core/string/ustring.h"
 
 real_t Quaternion::angle_to(const Quaternion &p_to) const {
@@ -103,6 +104,38 @@ Quaternion Quaternion::exp() const {
 	return Quaternion(src_v, theta);
 }
 
+#ifdef MATH_SSE2
+// Computes both `sin((1 - weight) * angle) / sin(angle)` and `sin(weight * angle) / sin(angle)`, given the cosine of an angle
+// between 0 and PI / 2, and a weight between 0 and 1.
+// The approximations are done with doubles, and have a relative error below 1e-9, which is a lot less than what fits in a float.
+static _FORCE_INLINE_ void slerp_scales(float p_cos, float p_weight, float &r_scale_from, float &r_scale_to) {
+	// The angle is `2 * asin(sqrt((1 - cos) / 2))`. The polynomial approximates `asin(sqrt(x)) / sqrt(x)` for x between 0 and 0.5.
+	const double x = (1.0 - p_cos) * 0.5;
+	const double x2 = x * x;
+	const double x4 = x2 * x2;
+	const double low = (0.999999999720826 + 0.1666667753382376 * x) + (0.07499305723799701 + 0.044813683851229275 * x) * x2;
+	const double high = (0.028268461704778036 + 0.037176953842210585 * x) + (-0.04439638625675571 + 0.16748602606985502 * x) * x2;
+	const double last = -0.20271158978182172 + 0.14636258389022339 * x;
+
+	// Both square roots at once: The one needed for the angle, and the sine of the angle.
+	const __m128d roots = _mm_sqrt_pd(_mm_setr_pd(x, (1.0 - p_cos) * (1.0 + p_cos)));
+	const double angle = 2.0 * _mm_cvtsd_f64(roots) * (low + (high + last * x4) * x4);
+
+	// The sines of both angles, which are between 0 and PI / 2, at once.
+	const __m128d t = _mm_mul_pd(_mm_set1_pd(angle), _mm_setr_pd(1.0 - p_weight, p_weight));
+	const __m128d t2 = _mm_mul_pd(t, t);
+	const __m128d t4 = _mm_mul_pd(t2, t2);
+	__m128d sines = _mm_add_pd(_mm_set1_pd(2.752528707542912e-06), _mm_mul_pd(_mm_set1_pd(-2.38894975883297e-08), t2));
+	sines = _mm_add_pd(_mm_add_pd(_mm_set1_pd(0.008333330977493203), _mm_mul_pd(_mm_set1_pd(-0.00019840861552094862), t2)), _mm_mul_pd(sines, t4));
+	sines = _mm_add_pd(_mm_add_pd(_mm_set1_pd(0.9999999999829694), _mm_mul_pd(_mm_set1_pd(-0.16666666616916914), t2)), _mm_mul_pd(sines, t4));
+	sines = _mm_mul_pd(sines, t);
+
+	const __m128 scales = _mm_cvtpd_ps(_mm_div_pd(sines, _mm_unpackhi_pd(roots, roots)));
+	r_scale_from = _mm_cvtss_f32(scales);
+	r_scale_to = _mm_cvtss_f32(_mm_shuffle_ps(scales, scales, _MM_SHUFFLE(1, 1, 1, 1)));
+}
+#endif
+
 Quaternion Quaternion::slerp(const Quaternion &p_to, real_t p_weight) const {
 #ifdef MATH_CHECKS
 	ERR_FAIL_COND_V_MSG(!is_normalized(), Quaternion(), "The start quaternion " + operator String() + " must be normalized.");
@@ -122,14 +155,25 @@ Quaternion Quaternion::slerp(const Quaternion &p_to, real_t p_weight) const {
 		to1 = p_to;
 	}
 
+	if (p_weight == 1.0f) {
+		return to1;
+	}
+
 	// calculate coefficients
 
 	if ((1.0f - cosom) > (real_t)CMP_EPSILON) {
 		// standard case (slerp)
-		omega = Math::acos(cosom);
-		sinom = Math::sin(omega);
-		scale0 = Math::sin((1.0 - p_weight) * omega) / sinom;
-		scale1 = Math::sin(p_weight * omega) / sinom;
+#ifdef MATH_SSE2
+		if (p_weight >= 0.0f && p_weight <= 1.0f && cosom <= 1.0f) {
+			slerp_scales(cosom, p_weight, scale0, scale1);
+		} else
+#endif
+		{
+			omega = Math::acos(cosom);
+			sinom = Math::sin(omega);
+			scale0 = Math::sin((1.0 - p_weight) * omega) / sinom;
+			scale1 = Math::sin(p_weight * omega) / sinom;
+		}
 	} else {
 		// "from" and "to" quaternions are very close
 		//  ... so we can do a linear interpolation

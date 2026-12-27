@@ -71,22 +71,37 @@ extern const int unicode_letter_size;
 	return false
 
 inline bool is_unicode_identifier_start(char32_t p_char) {
+	if (likely(p_char < 0x80)) {
+		return (p_char >= 'a' && p_char <= 'z') || (p_char >= 'A' && p_char <= 'Z') || p_char == '_';
+	}
 	BSEARCH_CHAR_RANGE(xid_start, xid_start_size);
 }
 
 inline bool is_unicode_identifier_continue(char32_t p_char) {
+	if (likely(p_char < 0x80)) {
+		return (p_char >= 'a' && p_char <= 'z') || (p_char >= 'A' && p_char <= 'Z') || (p_char >= '0' && p_char <= '9') || p_char == '_';
+	}
 	BSEARCH_CHAR_RANGE(xid_continue, xid_continue_size);
 }
 
 inline bool is_unicode_upper_case(char32_t p_char) {
+	if (likely(p_char < 0x80)) {
+		return p_char >= 'A' && p_char <= 'Z';
+	}
 	BSEARCH_CHAR_RANGE(uppercase_letter, uppercase_letter_size);
 }
 
 inline bool is_unicode_lower_case(char32_t p_char) {
+	if (likely(p_char < 0x80)) {
+		return p_char >= 'a' && p_char <= 'z';
+	}
 	BSEARCH_CHAR_RANGE(lowercase_letter, lowercase_letter_size);
 }
 
 inline bool is_unicode_letter(char32_t p_char) {
+	if (likely(p_char < 0x80)) {
+		return (p_char >= 'a' && p_char <= 'z') || (p_char >= 'A' && p_char <= 'Z');
+	}
 	BSEARCH_CHAR_RANGE(unicode_letter, unicode_letter_size);
 }
 

@@ -97,7 +97,9 @@ class RID_Alloc : public RID_AllocBase {
 	Chunk **chunks = nullptr;
 	uint32_t **free_list_chunks = nullptr;
 
-	uint32_t elements_in_chunk;
+	uint32_t elements_in_chunk; // Always a power of two, so there's no need for divisions to find an element.
+	uint32_t chunk_shift = 0;
+	uint32_t chunk_mask = 0;
 	uint32_t max_alloc = 0;
 	uint32_t alloc_count = 0;
 	uint32_t chunk_limit = 0;
@@ -149,10 +151,10 @@ class RID_Alloc : public RID_AllocBase {
 			}
 		}
 
-		uint32_t free_index = free_list_chunks[alloc_count / elements_in_chunk][alloc_count % elements_in_chunk];
+		uint32_t free_index = free_list_chunks[alloc_count >> chunk_shift][alloc_count & chunk_mask];
 
-		uint32_t free_chunk = free_index / elements_in_chunk;
-		uint32_t free_element = free_index % elements_in_chunk;
+		uint32_t free_chunk = free_index >> chunk_shift;
+		uint32_t free_element = free_index & chunk_mask;
 
 		uint32_t validator = 1 + (uint32_t)(_gen_id() % 0x7FFFFFFF);
 		uint64_t id = validator;
@@ -209,8 +211,8 @@ public:
 			return nullptr;
 		}
 
-		uint32_t idx_chunk = idx / elements_in_chunk;
-		uint32_t idx_element = idx % elements_in_chunk;
+		uint32_t idx_chunk = idx >> chunk_shift;
+		uint32_t idx_element = idx & chunk_mask;
 
 		uint32_t validator = uint32_t(id >> 32);
 
@@ -313,8 +315,8 @@ public:
 			return false;
 		}
 
-		uint32_t idx_chunk = idx / elements_in_chunk;
-		uint32_t idx_element = idx % elements_in_chunk;
+		uint32_t idx_chunk = idx >> chunk_shift;
+		uint32_t idx_element = idx & chunk_mask;
 
 		uint32_t validator = uint32_t(id >> 32);
 
@@ -341,8 +343,8 @@ public:
 			ERR_FAIL();
 		}
 
-		uint32_t idx_chunk = idx / elements_in_chunk;
-		uint32_t idx_element = idx % elements_in_chunk;
+		uint32_t idx_chunk = idx >> chunk_shift;
+		uint32_t idx_element = idx & chunk_mask;
 
 		uint32_t validator = uint32_t(id >> 32);
 		if (unlikely(chunks[idx_chunk][idx_element].validator & 0x80000000)) {
@@ -361,7 +363,7 @@ public:
 		chunks[idx_chunk][idx_element].validator = 0xFFFFFFFF; // go invalid
 
 		alloc_count--;
-		free_list_chunks[alloc_count / elements_in_chunk][alloc_count % elements_in_chunk] = idx;
+		free_list_chunks[alloc_count >> chunk_shift][alloc_count & chunk_mask] = idx;
 
 		if constexpr (THREAD_SAFE) {
 			mutex.unlock();
@@ -377,7 +379,7 @@ public:
 			mutex.lock();
 		}
 		for (size_t i = 0; i < max_alloc; i++) {
-			uint64_t validator = chunks[i / elements_in_chunk][i % elements_in_chunk].validator;
+			uint64_t validator = chunks[i >> chunk_shift][i & chunk_mask].validator;
 			if (validator != 0xFFFFFFFF) {
 				owned.push_back(_make_from_id((validator << 32) | i));
 			}
@@ -395,7 +397,7 @@ public:
 		}
 		uint32_t idx = 0;
 		for (size_t i = 0; i < max_alloc; i++) {
-			uint64_t validator = chunks[i / elements_in_chunk][i % elements_in_chunk].validator;
+			uint64_t validator = chunks[i >> chunk_shift][i & chunk_mask].validator;
 			if (validator != 0xFFFFFFFF) {
 				p_rid_buffer[idx] = _make_from_id((validator << 32) | i);
 				idx++;
@@ -413,6 +415,11 @@ public:
 
 	RID_Alloc(uint32_t p_target_chunk_byte_size = 65536, uint32_t p_maximum_number_of_elements = 262144) {
 		elements_in_chunk = sizeof(T) > p_target_chunk_byte_size ? 1 : (p_target_chunk_byte_size / sizeof(T));
+		while ((2u << chunk_shift) <= elements_in_chunk) {
+			chunk_shift++;
+		}
+		elements_in_chunk = 1u << chunk_shift;
+		chunk_mask = elements_in_chunk - 1;
 		if constexpr (THREAD_SAFE) {
 			chunk_limit = (p_maximum_number_of_elements / elements_in_chunk) + 1;
 			chunks = (Chunk **)memalloc(sizeof(Chunk *) * chunk_limit);
@@ -431,12 +438,12 @@ public:
 					alloc_count, description ? description : typeid(T).name()));
 
 			for (size_t i = 0; i < max_alloc; i++) {
-				uint32_t validator = chunks[i / elements_in_chunk][i % elements_in_chunk].validator;
+				uint32_t validator = chunks[i >> chunk_shift][i & chunk_mask].validator;
 				if (validator & 0x80000000) {
 					continue; //uninitialized
 				}
 				if (validator != 0xFFFFFFFF) {
-					chunks[i / elements_in_chunk][i % elements_in_chunk].data.~T();
+					chunks[i >> chunk_shift][i & chunk_mask].data.~T();
 				}
 			}
 		}

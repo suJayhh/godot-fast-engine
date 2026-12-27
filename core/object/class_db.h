@@ -191,6 +191,70 @@ public:
 		};
 	};
 
+	// Looking something up in a class means going through all of its ancestors until it's found, with a lookup by name in each of them.
+	// The results are kept in a small direct-mapped cache per thread, so it can be used without locking.
+	// Anything that modifies the classes changes the version, which invalidates all of the entries at once.
+	class LookupCache {
+	public:
+		enum Kind : uint8_t {
+			KIND_METHOD, // MethodBind
+			KIND_PROPERTY_SET, // PropertySetGet
+			KIND_PROPERTY_GET, // PropertySetGet
+		};
+
+	private:
+		static constexpr uint32_t SIZE_LOG2 = 8;
+
+		struct Entry {
+			const void *class_name = nullptr;
+			uintptr_t name_and_kind = 0;
+			const void *value = nullptr;
+			uint32_t version = 0;
+		};
+
+		inline static std::atomic<uint32_t> version{ 1 };
+		static thread_local Entry entries[1 << SIZE_LOG2];
+
+	public:
+		class Query {
+			Entry *entry = nullptr;
+			const void *class_name = nullptr;
+			uintptr_t name_and_kind = 0;
+			uint32_t version = 0;
+
+		public:
+			// Returns null if it's not in the cache.
+			_FORCE_INLINE_ const void *get() const {
+				if (likely(entry->class_name == class_name && entry->name_and_kind == name_and_kind && entry->version == version)) {
+					return entry->value;
+				}
+				return nullptr;
+			}
+
+			// Entries only hold what was found. The names stay alive as long as the class does, so their addresses can't be reused.
+			_FORCE_INLINE_ void set(const void *p_value) {
+				entry->class_name = class_name;
+				entry->name_and_kind = name_and_kind;
+				entry->value = p_value;
+				entry->version = version;
+			}
+
+			// The version is read before the classes are, so if they are modified in the meantime the entry won't be used.
+			_FORCE_INLINE_ Query(const StringName &p_class, const StringName &p_name, Kind p_kind) {
+				class_name = p_class.data_unique_pointer();
+				name_and_kind = uintptr_t(p_name.data_unique_pointer()) | p_kind;
+				version = LookupCache::version.load(std::memory_order_acquire);
+				const uint64_t hash = ((uint64_t(uintptr_t(class_name)) >> 4) * 31 + uint64_t(name_and_kind)) * 0x9E3779B97F4A7C15;
+				entry = &entries[hash >> (64 - SIZE_LOG2)];
+			}
+		};
+
+		static void invalidate();
+	};
+
+	static const PropertySetGet *_find_property_to_set(const StringName &p_class, const StringName &p_property);
+	static const PropertySetGet *_find_property_to_get(const StringName &p_class, const StringName &p_property);
+
 	static HashMap<StringName, ClassInfo> classes;
 	static HashMap<StringName, StringName> resource_base_extensions;
 	static HashMap<StringName, StringName> compat_classes;
@@ -473,6 +537,9 @@ public:
 	static bool get_property_info(const StringName &p_class, const StringName &p_property, PropertyInfo *r_info, bool p_no_inheritance = false, const Object *p_validator = nullptr);
 	static void get_linked_properties_info(const StringName &p_class, const StringName &p_property, List<StringName> *r_properties, bool p_no_inheritance = false);
 	static bool set_property(Object *p_object, const StringName &p_property, const Variant &p_value, bool *r_valid = nullptr);
+	// These return the method that `set_property()` / `get_property()` would end up calling, or null if there's more to it than that.
+	static MethodBind *get_property_setter_bind(const StringName &p_class, const StringName &p_property);
+	static MethodBind *get_property_getter_bind(const StringName &p_class, const StringName &p_property);
 	static bool get_property(Object *p_object, const StringName &p_property, Variant &r_value);
 	static bool has_property(const StringName &p_class, const StringName &p_property, bool p_no_inheritance = false);
 	static int get_property_index(const StringName &p_class, const StringName &p_property, bool *r_is_valid = nullptr);

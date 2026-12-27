@@ -41,6 +41,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/os/prefetch.h"
 #include "core/profiling/profiling.h"
 #include "scene/animation/tween.h"
 #include "scene/debugger/scene_debugger.h"
@@ -198,12 +199,22 @@ void SceneTree::remove_from_group(const StringName &p_group, Node *p_node) {
 }
 
 void SceneTree::flush_transform_notifications() {
+	if (!xform_change_list.first()) {
+		return; // Called several times per frame, avoid locking if there's nothing to do.
+	}
+
 	_THREAD_SAFE_METHOD_
 
 	SelfList<Node> *n = xform_change_list.first();
 	while (n) {
 		Node *node = n->self();
 		SelfList<Node> *nx = n->next();
+		if (nx) {
+			// The list is embedded in the nodes, and the data about the transform is right after it.
+			prefetch_read((const uint8_t *)nx + 64);
+			prefetch_read((const uint8_t *)nx + 128);
+			prefetch_read((const uint8_t *)nx + 192);
+		}
 		xform_change_list.remove(n);
 		n = nx;
 		node->notification(NOTIFICATION_TRANSFORM_CHANGED);
@@ -791,6 +802,10 @@ bool SceneTree::process(double p_time) {
 }
 
 void SceneTree::process_timers(double p_delta, bool p_physics_frame) {
+	if (!has_timers.load(std::memory_order_acquire)) {
+		return;
+	}
+
 	_THREAD_SAFE_METHOD_
 	const List<Ref<SceneTreeTimer>>::Element *L = timers.back(); // Last element.
 	const double unscaled_delta = Engine::get_singleton()->get_process_step();
@@ -820,9 +835,17 @@ void SceneTree::process_timers(double p_delta, bool p_physics_frame) {
 		}
 		E = N;
 	}
+
+	if (timers.is_empty()) {
+		has_timers.store(false, std::memory_order_relaxed);
+	}
 }
 
 void SceneTree::process_tweens(double p_delta, bool p_physics) {
+	if (!has_tweens.load(std::memory_order_acquire)) {
+		return;
+	}
+
 	_THREAD_SAFE_METHOD_
 	// This methods works similarly to how SceneTreeTimers are handled.
 	const List<Ref<Tween>>::Element *L = tweens.back();
@@ -849,6 +872,10 @@ void SceneTree::process_tweens(double p_delta, bool p_physics) {
 			break;
 		}
 		E = N;
+	}
+
+	if (tweens.is_empty()) {
+		has_tweens.store(false, std::memory_order_relaxed);
 	}
 }
 
@@ -1624,6 +1651,10 @@ Vector<Node *> SceneTree::get_nodes_in_group(const StringName &p_group) {
 }
 
 void SceneTree::_flush_delete_queue() {
+	if (!has_queued_deletions.load(std::memory_order_acquire)) {
+		return;
+	}
+
 	_THREAD_SAFE_METHOD_
 
 	while (delete_queue.size()) {
@@ -1633,6 +1664,7 @@ void SceneTree::_flush_delete_queue() {
 		}
 		delete_queue.pop_front();
 	}
+	has_queued_deletions.store(false, std::memory_order_relaxed);
 }
 
 void SceneTree::queue_delete(RequiredParam<Object> rp_object) {
@@ -1640,6 +1672,7 @@ void SceneTree::queue_delete(RequiredParam<Object> rp_object) {
 	EXTRACT_PARAM_OR_FAIL(p_object, rp_object);
 	p_object->_is_queued_for_deletion = true;
 	delete_queue.push_back(p_object->get_instance_id());
+	has_queued_deletions.store(true, std::memory_order_release);
 }
 
 int SceneTree::get_node_count() const {
@@ -1774,6 +1807,7 @@ RequiredResult<SceneTreeTimer> SceneTree::create_timer(double p_delay_sec, bool 
 	stt->set_process_in_physics(p_process_in_physics);
 	stt->set_ignore_time_scale(p_ignore_time_scale);
 	timers.push_back(stt);
+	has_timers.store(true, std::memory_order_release);
 	return stt;
 }
 
@@ -1782,6 +1816,7 @@ RequiredResult<Tween> SceneTree::create_tween() {
 	Ref<Tween> tween;
 	tween.instantiate(this);
 	tweens.push_back(tween);
+	has_tweens.store(true, std::memory_order_release);
 	return tween;
 }
 

@@ -89,7 +89,8 @@ void StringName::cleanup() {
 	for (uint32_t i = 0; i < Table::TABLE_LEN; i++) {
 		while (Table::table[i]) {
 			_Data *d = Table::table[i];
-			if (d->static_count.get() != d->refcount.get()) {
+			// References to immortal names aren't tracked.
+			if (!d->immortal.load(std::memory_order_relaxed) && d->static_count.get() != d->refcount.get()) {
 				lost_strings++;
 
 				if (OS::get_singleton()->is_stdout_verbose()) {
@@ -178,30 +179,6 @@ int StringName::length() const {
 	return 0;
 }
 
-StringName &StringName::operator=(const StringName &p_name) {
-	if (this == &p_name) {
-		return *this;
-	}
-
-	unref();
-
-	if (p_name._data && p_name._data->refcount.ref()) {
-		_data = p_name._data;
-	}
-
-	return *this;
-}
-
-StringName::StringName(const StringName &p_name) {
-	_data = nullptr;
-
-	ERR_FAIL_COND(!configured);
-
-	if (p_name._data && p_name._data->refcount.ref()) {
-		_data = p_name._data;
-	}
-}
-
 StringName::StringName(const char *p_name, bool p_static) {
 	_data = nullptr;
 
@@ -229,6 +206,7 @@ StringName::StringName(const char *p_name, bool p_static) {
 		// exists
 		if (p_static) {
 			_data->static_count.increment();
+			_data->immortal.store(true, std::memory_order_relaxed);
 		}
 #ifdef DEBUG_ENABLED
 		if (unlikely(debug_stringname)) {
@@ -242,6 +220,7 @@ StringName::StringName(const char *p_name, bool p_static) {
 	_data->name = p_name;
 	_data->refcount.init();
 	_data->static_count.set(p_static ? 1 : 0);
+	_data->immortal.store(p_static, std::memory_order_relaxed);
 	_data->hash = hash;
 	_data->next = Table::table[idx];
 	_data->prev = nullptr;
@@ -285,6 +264,7 @@ StringName::StringName(const String &p_name, bool p_static) {
 		// exists
 		if (p_static) {
 			_data->static_count.increment();
+			_data->immortal.store(true, std::memory_order_relaxed);
 		}
 #ifdef DEBUG_ENABLED
 		if (unlikely(debug_stringname)) {
@@ -298,6 +278,7 @@ StringName::StringName(const String &p_name, bool p_static) {
 	_data->name = p_name;
 	_data->refcount.init();
 	_data->static_count.set(p_static ? 1 : 0);
+	_data->immortal.store(p_static, std::memory_order_relaxed);
 	_data->hash = hash;
 	_data->next = Table::table[idx];
 	_data->prev = nullptr;

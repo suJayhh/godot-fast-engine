@@ -33,7 +33,21 @@
 #include "core/object/class_db.h"
 #include "core/object/script_instance.h"
 
+_FORCE_INLINE_ bool RefCounted::_uses_refcount_callbacks() const {
+	// The caller holds a reference (or is the creation thread), so the object can't go away while this runs.
+	const ScriptInstance *si = get_script_instance();
+	return _has_extension_or_bindings() || (si && si->is_using_refcount_callbacks());
+}
+
 bool RefCounted::init_ref() {
+	if (likely(!_uses_refcount_callbacks())) {
+		if (!is_referenced() && refcount_init.unref()) {
+			// First referencing. The count is already 1 from construction, so that one is taken over as is.
+			return true;
+		}
+		return refcount.ref();
+	}
+
 	if (reference()) {
 		if (!is_referenced() && refcount_init.unref()) {
 			unreference(); // first referencing is already 1, so compensate for the ref above
@@ -72,6 +86,13 @@ int RefCounted::get_reference_count() const {
 }
 
 bool RefCounted::reference() {
+	if (likely(!_uses_refcount_callbacks())) {
+		return refcount.ref();
+	}
+	return _reference_with_callbacks();
+}
+
+bool RefCounted::_reference_with_callbacks() {
 	uint32_t rc_val = refcount.refval();
 	bool success = rc_val != 0;
 
@@ -90,6 +111,21 @@ bool RefCounted::reference() {
 }
 
 bool RefCounted::unreference() {
+	if (likely(!_uses_refcount_callbacks())) {
+		// Nothing is accessed after the count is decremented, so there's no critical section to protect here.
+		if (likely(!refcount.unref())) {
+			return false;
+		}
+		// Callbacks may have been in use until just now, with another thread still running them (see below).
+		while (unlikely(dereference_count.get())) {
+			// Spin
+		}
+		return true;
+	}
+	return _unreference_with_callbacks();
+}
+
+bool RefCounted::_unreference_with_callbacks() {
 	dereference_count.increment();
 	uint32_t rc_val = refcount.unrefval();
 	bool die = rc_val == 0;
