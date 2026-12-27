@@ -145,6 +145,44 @@ int vorbis_staticbook_pack(const static_codebook *c,oggpack_buffer *opb){
 
 /* unpacks a codebook from the packet buffer into the codebook struct,
    readies the codebook auxiliary structures for decode *************/
+
+#if defined(_WIN32) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__)
+/* Reads the lengths of the entries while there's no risk of going past the end
+   of the buffer. Returns the amount that was read. This is most of the time that
+   takes to set up a stream. */
+static long unpack_lengths(oggpack_buffer *opb,char *lengthlist,long entries,
+                           int unused){
+  long i=0;
+  while(i<entries && opb->storage-opb->endbyte>=8){
+    unsigned long long bits;
+    const int available=64-opb->endbit;
+    int used=0;
+    memcpy(&bits,opb->ptr,sizeof(bits));
+    bits>>=opb->endbit;
+    if(unused){
+      while(i<entries && used+6<=available){
+        /* a flag, followed by the length only if it's set */
+        const int is_used=bits&1;
+        const int size=1+is_used*5;
+        lengthlist[i++]=is_used*(((bits>>1)&31)+1);
+        bits>>=size;
+        used+=size;
+      }
+    }else{
+      while(i<entries && used+5<=available){
+        lengthlist[i++]=(bits&31)+1;
+        bits>>=5;
+        used+=5;
+      }
+    }
+    oggpack_adv(opb,used);
+  }
+  return i;
+}
+#else
+#define unpack_lengths(opb,lengthlist,entries,unused) 0
+#endif
+
 static_codebook *vorbis_staticbook_unpack(oggpack_buffer *opb){
   long i,j;
   static_codebook *s=_ogg_calloc(1,sizeof(*s));
@@ -175,7 +213,7 @@ static_codebook *vorbis_staticbook_unpack(oggpack_buffer *opb){
     if(unused){
       /* yes, unused entries */
 
-      for(i=0;i<s->entries;i++){
+      for(i=unpack_lengths(opb,s->lengthlist,s->entries,1);i<s->entries;i++){
         if(oggpack_read(opb,1)){
           long num=oggpack_read(opb,5);
           if(num==-1)goto _eofout;
@@ -185,7 +223,7 @@ static_codebook *vorbis_staticbook_unpack(oggpack_buffer *opb){
       }
     }else{
       /* all entries used; no tagging */
-      for(i=0;i<s->entries;i++){
+      for(i=unpack_lengths(opb,s->lengthlist,s->entries,0);i<s->entries;i++){
         long num=oggpack_read(opb,5);
         if(num==-1)goto _eofout;
         s->lengthlist[i]=num+1;

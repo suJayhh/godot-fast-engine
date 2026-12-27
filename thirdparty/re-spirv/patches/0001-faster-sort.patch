@@ -1,0 +1,103 @@
+diff --git a/thirdparty/re-spirv/re-spirv.cpp b/thirdparty/re-spirv/re-spirv.cpp
+index 1734593..96c77ff 100644
+--- a/thirdparty/re-spirv/re-spirv.cpp
++++ b/thirdparty/re-spirv/re-spirv.cpp
+@@ -2100,25 +2100,6 @@ namespace respv {
+         return true;
+     }
+ 
+-    struct InstructionSort {
+-        union {
+-            struct {
+-                uint64_t instructionIndex : 32;
+-                uint64_t instructionLevel : 32;
+-            };
+-
+-            uint64_t instructionValue = 0;
+-        };
+-
+-        InstructionSort() {
+-            // Empty.
+-        }
+-
+-        bool operator<(const InstructionSort &i) const {
+-            return instructionValue < i.instructionValue;
+-        }
+-    };
+-
+     bool Shader::sort(const void *pData, size_t pSize) {
+         const uint32_t *dataWords = reinterpret_cast<const uint32_t *>(pData);
+         const size_t dataWordCount = pSize / sizeof(uint32_t);
+@@ -2141,9 +2122,11 @@ namespace respv {
+         // Sort degrees doesn't need to be cleared as its contents will be copied over.
+         thread_local std::vector<uint32_t> sortDegrees;
+         thread_local std::vector<uint32_t> instructionStack;
+-        thread_local std::vector<InstructionSort> instructionSortVector;
++        thread_local std::vector<uint32_t> instructionLevels;
++        thread_local std::vector<uint32_t> levelOffsets;
+         instructionStack.clear();
+-        instructionSortVector.clear();
++        instructionLevels.clear();
++        levelOffsets.clear();
+ 
+         // Make a copy of the degrees as they'll be used to perform a topological sort.
+         sortDegrees.resize(instructionInDegrees.size());
+@@ -2190,32 +2173,44 @@ namespace respv {
+             return false;
+         }
+ 
+-        instructionSortVector.resize(instructionOrder.size(), InstructionSort());
++        // The level of each instruction is the length of the longest path to it.
++        uint32_t maxLevel = 0;
++        instructionLevels.resize(instructionOrder.size(), 0);
+         for (uint32_t instructionIndex : instructionOrder) {
+-            uint64_t nextLevel = instructionSortVector[instructionIndex].instructionLevel + 1;
++            const uint32_t instructionLevel = instructionLevels[instructionIndex];
++            maxLevel = std::max(maxLevel, instructionLevel);
+             uint32_t listIndex = instructionAdjacentListIndices[instructionIndex];
+             while (listIndex != UINT32_MAX) {
+                 const ListNode &listNode = listNodes[listIndex];
+-                instructionSortVector[listNode.instructionIndex].instructionLevel = std::max(instructionSortVector[listNode.instructionIndex].instructionLevel, nextLevel);
++                uint32_t &adjacentLevel = instructionLevels[listNode.instructionIndex];
++                adjacentLevel = std::max(adjacentLevel, instructionLevel + 1);
+                 listIndex = listNode.nextListIndex;
+             }
++        }
+ 
+-            instructionSortVector[instructionIndex].instructionIndex = instructionIndex;
++        // Sort by level first, and then by index. Visiting the instructions in order while keeping where the next one of
++        // each level goes is enough for that.
++        levelOffsets.resize(size_t(maxLevel) + 2, 0);
++        for (uint32_t instructionLevel : instructionLevels) {
++            levelOffsets[instructionLevel + 1]++;
+         }
+ 
+-        std::sort(instructionSortVector.begin(), instructionSortVector.end());
+-        
+-        // Rebuild the instruction order vector with the sorted indices. If any of the instructions are pointers, store 
+-        // them in a separate vector that will be used for another optimization pass.
+-        instructionOrder.clear();
+-        variableOrder.clear();
+-        for (InstructionSort &instructionSort : instructionSortVector) {
+-            instructionOrder.emplace_back(uint32_t(instructionSort.instructionIndex));
++        for (uint32_t i = 0; i <= maxLevel; i++) {
++            levelOffsets[i + 1] += levelOffsets[i];
++        }
+ 
+-            uint32_t wordIndex = instructions[instructionSort.instructionIndex].wordIndex;
++        for (uint32_t i = 0; i < uint32_t(instructionLevels.size()); i++) {
++            instructionOrder[levelOffsets[instructionLevels[i]]++] = i;
++        }
++
++        // If any of the instructions are pointers, store them in a separate vector that will be used for another
++        // optimization pass.
++        variableOrder.clear();
++        for (uint32_t instructionIndex : instructionOrder) {
++            uint32_t wordIndex = instructions[instructionIndex].wordIndex;
+             SpvOp opCode = SpvOp(dataWords[wordIndex] & 0xFFFFU);
+             if (opCode == SpvOpVariable) {
+-                variableOrder.emplace_back(uint32_t(instructionSort.instructionIndex));
++                variableOrder.emplace_back(instructionIndex);
+             }
+         }
+ 

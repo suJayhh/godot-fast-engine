@@ -267,6 +267,17 @@ void oggpackB_readinit(oggpack_buffer *b,unsigned char *buf,int bytes){
   oggpack_readinit(b,buf,bytes);
 }
 
+#if defined(_WIN32) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__)
+/* The bits can be read with a single load if it doesn't go past the end of the
+   buffer. The result has at least 57 valid bits. */
+#define OGGPACK_LOAD64
+static inline unsigned long long oggpack_load64(const oggpack_buffer *b){
+  unsigned long long ret;
+  memcpy(&ret,b->ptr,sizeof(ret));
+  return ret>>b->endbit;
+}
+#endif
+
 /* Read in bits without advancing the bitptr; bits <= 32 */
 long oggpack_look(oggpack_buffer *b,int bits){
   unsigned long ret;
@@ -274,6 +285,10 @@ long oggpack_look(oggpack_buffer *b,int bits){
 
   if(bits<0 || bits>32) return -1;
   m=mask[bits];
+#ifdef OGGPACK_LOAD64
+  if(b->storage-b->endbyte>=8)
+    return (unsigned long)oggpack_load64(b)&m;
+#endif
   bits+=b->endbit;
 
   if(b->endbyte >= b->storage-4){
@@ -379,6 +394,16 @@ long oggpack_read(oggpack_buffer *b,int bits){
 
   if(bits<0 || bits>32) goto err;
   m=mask[bits];
+#ifdef OGGPACK_LOAD64
+  if(b->storage-b->endbyte>=8){
+    ret=(unsigned long)oggpack_load64(b)&m;
+    bits+=b->endbit;
+    b->ptr+=bits/8;
+    b->endbyte+=bits/8;
+    b->endbit=bits&7;
+    return ret;
+  }
+#endif
   bits+=b->endbit;
 
   if(b->endbyte >= b->storage-4){

@@ -604,6 +604,10 @@ Files extracted from upstream source:
 - `include/ogg/*.h` in `ogg/` (run `configure` to generate `config_types.h`)
 - `COPYING`
 
+Patches:
+
+- `0001-faster-bit-reading.patch`
+
 
 ## libpng
 
@@ -643,6 +647,10 @@ Files extracted from upstream source:
 - `lib/*` except from: `lookups.pl`, `Makefile.*`
 - `include/vorbis/*.h` as `vorbis/`
 - `COPYING`
+
+Patches:
+
+- `0001-faster-codebook-unpacking.patch`
 
 
 ## libwebp
@@ -981,6 +989,10 @@ Files extracted from upstream source:
 - `re-spirv.cpp`
 - `re-spirv.h`
 - `LICENSE`
+
+Patches:
+
+- `0001-faster-sort.patch`
 
 
 ## rvo2
