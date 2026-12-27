@@ -231,14 +231,6 @@ namespace RVO3D {
 	{
 		velocity_ = newVelocity_;
 		position_ += velocity_ * sim_->timeStep_;
-
-		/* Keep the copy of the position in the tree up to date. */
-		KdTree3D *const kdTree = sim_->kdTree_;
-		if (treeIndex_ < kdTree->agents_.size() && kdTree->agents_[treeIndex_] == this) {
-			for (size_t i = 0; i < 3; ++i) {
-				kdTree->agentPositions_[i][treeIndex_] = position_[i];
-			}
-		}
 	}
 
 	bool linearProgram1(const std::vector<Plane> &planes, size_t planeNo, const Line3D &line, float radius, const Vector3 &optVelocity, bool directionOpt, Vector3 &result)

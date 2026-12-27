@@ -611,7 +611,6 @@ void NavMap3D::step(double p_delta_time) {
 	rvo_simulation_2d.setTimeStep(float(p_delta_time));
 	rvo_simulation_2d.kdTree_->updateAgentCopies();
 	rvo_simulation_3d.setTimeStep(float(p_delta_time));
-	rvo_simulation_3d.kdTree_->updateAgentCopies();
 
 	if (active_2d_avoidance_agents.size() > 0) {
 		if (use_threads && avoidance_use_multiple_threads) {

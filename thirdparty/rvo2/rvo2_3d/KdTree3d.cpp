@@ -38,11 +38,6 @@
 #include "Definitions.h"
 #include "RVOSimulator3d.h"
 
-#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#define RVO3D_SSE
-#include <emmintrin.h>
-#endif
-
 namespace RVO3D {
 	const size_t RVO3D_MAX_LEAF_SIZE = 10;
 
@@ -54,40 +49,7 @@ namespace RVO3D {
 
 		if (!agents_.empty()) {
 			agentTree_.resize(2 * agents_.size() - 1);
-
-			/* Keep the positions next to each other while building the tree. */
-			agentBuildEntries_.resize(agents_.size());
-
-			for (size_t i = 0; i < agents_.size(); ++i) {
-				agentBuildEntries_[i].position = agents_[i]->position_;
-				agentBuildEntries_[i].agent = agents_[i];
-			}
-
 			buildAgentTreeRecursive(0, agents_.size(), 0);
-
-			for (size_t i = 0; i < agents_.size(); ++i) {
-				agents_[i] = agentBuildEntries_[i].agent;
-			}
-		}
-
-		updateAgentCopies();
-	}
-
-	void KdTree3D::updateAgentCopies()
-	{
-		/* So reading four values at once is always possible. */
-		const size_t PADDING = 3;
-
-		for (size_t i = 0; i < 3; ++i) {
-			agentPositions_[i].resize(agents_.size() + PADDING);
-		}
-
-		for (size_t i = 0; i < agents_.size(); ++i) {
-			agents_[i]->treeIndex_ = i;
-
-			for (size_t j = 0; j < 3; ++j) {
-				agentPositions_[j][i] = agents_[i]->position_[j];
-			}
 		}
 	}
 
@@ -95,52 +57,49 @@ namespace RVO3D {
 	{
 		agentTree_[node].begin = begin;
 		agentTree_[node].end = end;
-
-		AgentBuildEntry3D *const entries = agentBuildEntries_.data();
-		Vector3 minCoord = entries[begin].position;
-		Vector3 maxCoord = minCoord;
+		agentTree_[node].minCoord = agents_[begin]->position_;
+		agentTree_[node].maxCoord = agents_[begin]->position_;
 
 		for (size_t i = begin + 1; i < end; ++i) {
-			for (size_t j = 0; j < 3; ++j) {
-				maxCoord[j] = std::max(maxCoord[j], entries[i].position[j]);
-				minCoord[j] = std::min(minCoord[j], entries[i].position[j]);
-			}
+			agentTree_[node].maxCoord[0] = std::max(agentTree_[node].maxCoord[0], agents_[i]->position_.x());
+			agentTree_[node].minCoord[0] = std::min(agentTree_[node].minCoord[0], agents_[i]->position_.x());
+			agentTree_[node].maxCoord[1] = std::max(agentTree_[node].maxCoord[1], agents_[i]->position_.y());
+			agentTree_[node].minCoord[1] = std::min(agentTree_[node].minCoord[1], agents_[i]->position_.y());
+			agentTree_[node].maxCoord[2] = std::max(agentTree_[node].maxCoord[2], agents_[i]->position_.z());
+			agentTree_[node].minCoord[2] = std::min(agentTree_[node].minCoord[2], agents_[i]->position_.z());
 		}
-
-		agentTree_[node].minCoord = minCoord;
-		agentTree_[node].maxCoord = maxCoord;
 
 		if (end - begin > RVO3D_MAX_LEAF_SIZE) {
 			/* No leaf node. */
 			size_t coord;
 
-			if (maxCoord[0] - minCoord[0] > maxCoord[1] - minCoord[1] && maxCoord[0] - minCoord[0] > maxCoord[2] - minCoord[2]) {
+			if (agentTree_[node].maxCoord[0] - agentTree_[node].minCoord[0] > agentTree_[node].maxCoord[1] - agentTree_[node].minCoord[1] && agentTree_[node].maxCoord[0] - agentTree_[node].minCoord[0] > agentTree_[node].maxCoord[2] - agentTree_[node].minCoord[2]) {
 				coord = 0;
 			}
-			else if (maxCoord[1] - minCoord[1] > maxCoord[2] - minCoord[2]) {
+			else if (agentTree_[node].maxCoord[1] - agentTree_[node].minCoord[1] > agentTree_[node].maxCoord[2] - agentTree_[node].minCoord[2]) {
 				coord = 1;
 			}
 			else {
 				coord = 2;
 			}
 
-			const float splitValue = 0.5f * (maxCoord[coord] + minCoord[coord]);
+			const float splitValue = 0.5f * (agentTree_[node].maxCoord[coord] + agentTree_[node].minCoord[coord]);
 
 			size_t left = begin;
 
 			size_t right = end;
 
 			while (left < right) {
-				while (left < right && entries[left].position[coord] < splitValue) {
+				while (left < right && agents_[left]->position_[coord] < splitValue) {
 					++left;
 				}
 
-				while (right > left && entries[right - 1].position[coord] >= splitValue) {
+				while (right > left && agents_[right - 1]->position_[coord] >= splitValue) {
 					--right;
 				}
 
 				if (left < right) {
-					std::swap(entries[left], entries[right - 1]);
+					std::swap(agents_[left], agents_[right - 1]);
 					++left;
 					--right;
 				}
@@ -167,75 +126,33 @@ namespace RVO3D {
 		queryAgentTreeRecursive(agent, rangeSq, 0);
 	}
 
-	static inline float distSqToNode(const KdTree3D::AgentTreeNode3D &node, const Vector3 &position)
-	{
-		float distSq = 0.0f;
-
-		for (size_t i = 0; i < 3; ++i) {
-			distSq += sqr(std::max(0.0f, std::max(node.minCoord[i] - position[i], position[i] - node.maxCoord[i])));
-		}
-
-		return distSq;
-	}
-
 	void KdTree3D::queryAgentTreeRecursive(Agent3D *agent, float &rangeSq, size_t node) const
 	{
-		const AgentTreeNode3D &treeNode = agentTree_[node];
-
-		if (treeNode.end - treeNode.begin <= RVO3D_MAX_LEAF_SIZE) {
-			const float *const positionsX = agentPositions_[0].data();
-			const float *const positionsY = agentPositions_[1].data();
-			const float *const positionsZ = agentPositions_[2].data();
-			size_t i = treeNode.begin;
-
-#ifdef RVO3D_SSE
-			const __m128 agentX = _mm_set1_ps(agent->position_.x());
-			const __m128 agentY = _mm_set1_ps(agent->position_.y());
-			const __m128 agentZ = _mm_set1_ps(agent->position_.z());
-
-			for (; i < treeNode.end; i += 4) {
-				const __m128 dx = _mm_sub_ps(agentX, _mm_loadu_ps(positionsX + i));
-				const __m128 dy = _mm_sub_ps(agentY, _mm_loadu_ps(positionsY + i));
-				const __m128 dz = _mm_sub_ps(agentZ, _mm_loadu_ps(positionsZ + i));
-				const __m128 distSq = _mm_add_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), _mm_mul_ps(dz, dz));
-				const int inRange = _mm_movemask_ps(_mm_cmplt_ps(distSq, _mm_set1_ps(rangeSq)));
-
-				if (inRange != 0) {
-					/* The range might change after each one, but it's checked again. */
-					for (size_t j = 0; j < 4 && i + j < treeNode.end; ++j) {
-						if (inRange & (1 << j)) {
-							agent->insertAgentNeighbor(agents_[i + j], rangeSq);
-						}
-					}
-				}
+		if (agentTree_[node].end - agentTree_[node].begin <= RVO3D_MAX_LEAF_SIZE) {
+			for (size_t i = agentTree_[node].begin; i < agentTree_[node].end; ++i) {
+				agent->insertAgentNeighbor(agents_[i], rangeSq);
 			}
-#else
-			for (; i < treeNode.end; ++i) {
-				if (absSq(agent->position_ - Vector3(positionsX[i], positionsY[i], positionsZ[i])) < rangeSq) {
-					agent->insertAgentNeighbor(agents_[i], rangeSq);
-				}
-			}
-#endif
 		}
 		else {
-			const float distSqLeft = distSqToNode(agentTree_[treeNode.left], agent->position_);
-			const float distSqRight = distSqToNode(agentTree_[treeNode.right], agent->position_);
+			const float distSqLeft = sqr(std::max(0.0f, agentTree_[agentTree_[node].left].minCoord[0] - agent->position_.x())) + sqr(std::max(0.0f, agent->position_.x() - agentTree_[agentTree_[node].left].maxCoord[0])) + sqr(std::max(0.0f, agentTree_[agentTree_[node].left].minCoord[1] - agent->position_.y())) + sqr(std::max(0.0f, agent->position_.y() - agentTree_[agentTree_[node].left].maxCoord[1])) + sqr(std::max(0.0f, agentTree_[agentTree_[node].left].minCoord[2] - agent->position_.z())) + sqr(std::max(0.0f, agent->position_.z() - agentTree_[agentTree_[node].left].maxCoord[2]));
+
+			const float distSqRight = sqr(std::max(0.0f, agentTree_[agentTree_[node].right].minCoord[0] - agent->position_.x())) + sqr(std::max(0.0f, agent->position_.x() - agentTree_[agentTree_[node].right].maxCoord[0])) + sqr(std::max(0.0f, agentTree_[agentTree_[node].right].minCoord[1] - agent->position_.y())) + sqr(std::max(0.0f, agent->position_.y() - agentTree_[agentTree_[node].right].maxCoord[1])) + sqr(std::max(0.0f, agentTree_[agentTree_[node].right].minCoord[2] - agent->position_.z())) + sqr(std::max(0.0f, agent->position_.z() - agentTree_[agentTree_[node].right].maxCoord[2]));
 
 			if (distSqLeft < distSqRight) {
 				if (distSqLeft < rangeSq) {
-					queryAgentTreeRecursive(agent, rangeSq, treeNode.left);
+					queryAgentTreeRecursive(agent, rangeSq, agentTree_[node].left);
 
 					if (distSqRight < rangeSq) {
-						queryAgentTreeRecursive(agent, rangeSq, treeNode.right);
+						queryAgentTreeRecursive(agent, rangeSq, agentTree_[node].right);
 					}
 				}
 			}
 			else {
 				if (distSqRight < rangeSq) {
-					queryAgentTreeRecursive(agent, rangeSq, treeNode.right);
+					queryAgentTreeRecursive(agent, rangeSq, agentTree_[node].right);
 
 					if (distSqLeft < rangeSq) {
-						queryAgentTreeRecursive(agent, rangeSq, treeNode.left);
+						queryAgentTreeRecursive(agent, rangeSq, agentTree_[node].left);
 					}
 				}
 			}

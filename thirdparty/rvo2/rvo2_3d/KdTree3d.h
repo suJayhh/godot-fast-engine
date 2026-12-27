@@ -87,14 +87,6 @@ namespace RVO3D {
 		};
 
 		/**
-		 * \brief   Defines an agent while building the <i>k</i>d-tree, so there's no need to access the agents themselves.
-		 */
-		struct AgentBuildEntry3D {
-			Vector3 position;
-			Agent3D *agent;
-		};
-
-		/**
 		 * \brief   Constructs a <i>k</i>d-tree instance.
 		 * \param   sim  The simulator instance.
 		 */
@@ -108,11 +100,6 @@ namespace RVO3D {
 		void buildAgentTreeRecursive(size_t begin, size_t end, size_t node);
 
 		/**
-		 * \brief   Updates the copies of the positions of the agents. Must be called if they changed without calling Agent3D::update().
-		 */
-		void updateAgentCopies();
-
-		/**
 		 * \brief   Computes the agent neighbors of the specified agent.
 		 * \param   agent    A pointer to the agent for which agent neighbors are to be computed.
 		 * \param   rangeSq  The squared range around the agent.
@@ -123,9 +110,6 @@ namespace RVO3D {
 
 		std::vector<Agent3D *> agents_;
 		std::vector<AgentTreeNode3D> agentTree_;
-		std::vector<AgentBuildEntry3D> agentBuildEntries_;
-		/* The positions of the agents by coordinate, in the same order as the agents. */
-		std::vector<float> agentPositions_[3];
 		RVOSimulator3D *sim_;
 
 		friend class Agent3D;
