@@ -138,13 +138,41 @@ bool SurfaceTool::Vertex::operator==(const Vertex &p_vertex) const {
 }
 
 uint32_t SurfaceTool::VertexHasher::hash(const Vertex &p_vtx) {
-	uint32_t h = hash_djb2_buffer((const uint8_t *)p_vtx.bones.ptr(), p_vtx.bones.size() * sizeof(int));
-	h = hash_djb2_buffer((const uint8_t *)p_vtx.weights.ptr(), p_vtx.weights.size() * sizeof(float), h);
+	uint32_t h = HASH_MURMUR3_SEED;
+	if (!p_vtx.bones.is_empty() || !p_vtx.weights.is_empty()) {
+		h = hash_murmur3_buffer(p_vtx.bones.ptr(), p_vtx.bones.size() * sizeof(int), h);
+		h = hash_murmur3_buffer(p_vtx.weights.ptr(), p_vtx.weights.size() * sizeof(float), h);
+	}
 
-	const int64_t length = (int64_t)&p_vtx.vertex - (int64_t)&p_vtx.smooth_group + sizeof(p_vtx.vertex);
-	const void *key = &p_vtx.smooth_group;
-	h = hash_murmur3_buffer(key, length, h);
-	return h;
+	// The rest is large, and usually there's a lot of vertices, so it's hashed
+	// 32 bytes at a time, in four lanes that don't have to wait for each other.
+	const size_t length = (const uint8_t *)&p_vtx.vertex - (const uint8_t *)&p_vtx.smooth_group + sizeof(p_vtx.vertex);
+	const uint8_t *key = (const uint8_t *)&p_vtx.smooth_group;
+
+	constexpr uint64_t PRIME_1 = 0x9E3779B185EBCA87;
+	constexpr uint64_t PRIME_2 = 0xC2B2AE3D27D4EB4F;
+	uint64_t lanes[4] = { h + PRIME_1, h + PRIME_2, h ^ PRIME_1, h ^ PRIME_2 };
+
+	size_t offset = 0;
+	while (offset < length) {
+		uint64_t block[4] = {};
+		if (length - offset >= sizeof(block)) {
+			memcpy(block, key + offset, sizeof(block));
+		} else {
+			memcpy(block, key + offset, length - offset);
+		}
+		for (int i = 0; i < 4; i++) {
+			const uint64_t lane = lanes[i] + block[i] * PRIME_2;
+			lanes[i] = ((lane << 31) | (lane >> 33)) * PRIME_1;
+		}
+		offset += sizeof(block);
+	}
+
+	uint64_t combined = lanes[0];
+	for (int i = 1; i < 4; i++) {
+		combined = (combined ^ (combined >> 29)) * PRIME_1 + lanes[i];
+	}
+	return hash_one_uint64(combined);
 }
 
 bool SurfaceTool::SmoothGroupVertex::operator==(const SmoothGroupVertex &p_vertex) const {
@@ -751,6 +779,7 @@ void SurfaceTool::index() {
 	}
 
 	AHashMap<Vertex &, int, VertexHasher> indices = vertex_array.size();
+	index_array.reserve(vertex_array.size());
 
 	uint32_t new_size = 0;
 	for (Vertex &vertex : vertex_array) {
@@ -758,7 +787,9 @@ void SurfaceTool::index() {
 		int idx;
 		if (!idxptr) {
 			idx = indices.size();
-			vertex_array[new_size] = vertex;
+			if (&vertex_array[new_size] != &vertex) {
+				vertex_array[new_size] = std::move(vertex);
+			}
 			indices.insert_new(vertex_array[new_size], idx);
 			new_size++;
 		} else {
@@ -777,8 +808,9 @@ void SurfaceTool::deindex() {
 		return; //nothing to deindex
 	}
 
-	LocalVector<Vertex> old_vertex_array(vertex_array);
+	LocalVector<Vertex> old_vertex_array(std::move(vertex_array));
 	vertex_array.clear();
+	vertex_array.reserve(index_array.size());
 	for (const int &index : index_array) {
 		ERR_FAIL_COND(uint32_t(index) >= old_vertex_array.size());
 		vertex_array.push_back(old_vertex_array[index]);
@@ -873,55 +905,63 @@ void SurfaceTool::create_vertex_array_from_arrays(const Array &p_arrays, LocalVe
 		}
 	}
 
-	for (int i = 0; i < vc; i++) {
-		Vertex v;
-		if (lformat & RSE::ARRAY_FORMAT_VERTEX) {
-			v.vertex = varr[i];
+	const Vector3 *vertices_ptr = varr.ptr();
+	const Vector3 *normals_ptr = narr.ptr();
+	const float *tangents_ptr = tarr.ptr();
+	const Color *colors_ptr = carr.ptr();
+	const Vector2 *uvs_ptr = uvarr.ptr();
+	const Vector2 *uv2s_ptr = uv2arr.ptr();
+
+	int custom_counts[RSE::ARRAY_CUSTOM_COUNT] = {};
+	for (int i = 0; i < RSE::ARRAY_CUSTOM_COUNT; i++) {
+		if (lformat & custom_mask[i]) {
+			custom_counts[i] = custom_float[i].size() / vc;
 		}
+	}
+
+	// These have to be large enough for all of the vertices.
+	ERR_FAIL_COND((lformat & RSE::ARRAY_FORMAT_NORMAL) && narr.size() < vc);
+	ERR_FAIL_COND((lformat & RSE::ARRAY_FORMAT_TANGENT) && tarr.size() / 4 < vc);
+	ERR_FAIL_COND((lformat & RSE::ARRAY_FORMAT_COLOR) && carr.size() < vc);
+	ERR_FAIL_COND((lformat & RSE::ARRAY_FORMAT_TEX_UV) && uvarr.size() < vc);
+	ERR_FAIL_COND((lformat & RSE::ARRAY_FORMAT_TEX_UV2) && uv2arr.size() < vc);
+	ERR_FAIL_COND((lformat & RSE::ARRAY_FORMAT_WEIGHTS) && warr.size() / vc < wcount);
+
+	ret.resize(vc);
+	for (int i = 0; i < vc; i++) {
+		Vertex &v = ret[i];
+		v.vertex = vertices_ptr[i];
 		if (lformat & RSE::ARRAY_FORMAT_NORMAL) {
-			v.normal = narr[i];
+			v.normal = normals_ptr[i];
 		}
 		if (lformat & RSE::ARRAY_FORMAT_TANGENT) {
-			v.tangent = Vector3(tarr[i * 4 + 0], tarr[i * 4 + 1], tarr[i * 4 + 2]);
-			float d = tarr[i * 4 + 3];
+			v.tangent = Vector3(tangents_ptr[i * 4 + 0], tangents_ptr[i * 4 + 1], tangents_ptr[i * 4 + 2]);
+			float d = tangents_ptr[i * 4 + 3];
 			v.binormal = v.normal.cross(v.tangent).normalized() * d;
 		}
 		if (lformat & RSE::ARRAY_FORMAT_COLOR) {
-			v.color = carr[i];
+			v.color = colors_ptr[i];
 		}
 		if (lformat & RSE::ARRAY_FORMAT_TEX_UV) {
-			v.uv = uvarr[i];
+			v.uv = uvs_ptr[i];
 		}
 		if (lformat & RSE::ARRAY_FORMAT_TEX_UV2) {
-			v.uv2 = uv2arr[i];
+			v.uv2 = uv2s_ptr[i];
 		}
 		if (lformat & RSE::ARRAY_FORMAT_BONES) {
-			Vector<int> b;
-			b.resize(wcount);
-			for (int j = 0; j < wcount; j++) {
-				b.write[j] = barr[i * wcount + j];
-			}
-			v.bones = b;
+			v.bones.resize(wcount);
+			memcpy(v.bones.ptrw(), barr.ptr() + i * wcount, wcount * sizeof(int));
 		}
-		if (lformat & RSE::ARRAY_FORMAT_WEIGHTS) {
-			Vector<float> w;
-			w.resize(wcount);
-			for (int j = 0; j < wcount; j++) {
-				w.write[j] = warr[i * wcount + j];
-			}
-			v.weights = w;
+		if ((lformat & RSE::ARRAY_FORMAT_WEIGHTS) && wcount > 0) {
+			v.weights.resize(wcount);
+			memcpy(v.weights.ptrw(), warr.ptr() + i * wcount, wcount * sizeof(float));
 		}
 
 		for (int j = 0; j < RSE::ARRAY_CUSTOM_COUNT; j++) {
-			if (lformat & custom_mask[j]) {
-				int cc = custom_float[j].size() / varr.size();
-				for (int k = 0; k < cc; k++) {
-					v.custom[j][k] = custom_float[j][i * cc + k];
-				}
+			for (int k = 0; k < custom_counts[j]; k++) {
+				v.custom[j][k] = custom_float[j][i * custom_counts[j] + k];
 			}
 		}
-
-		ret.push_back(v);
 	}
 
 	if (r_format) {
@@ -940,10 +980,8 @@ void SurfaceTool::_create_list_from_arrays(Array arr, LocalVector<Vertex> *r_ver
 	int is = idx.size();
 	if (is) {
 		lformat |= RSE::ARRAY_FORMAT_INDEX;
-		const int *iarr = idx.ptr();
-		for (int i = 0; i < is; i++) {
-			r_index->push_back(iarr[i]);
-		}
+		r_index->resize(is);
+		memcpy(r_index->ptr(), idx.ptr(), is * sizeof(int));
 	}
 }
 

@@ -110,6 +110,20 @@ void GLTFBufferView::set_vertex_attributes(bool p_attributes) {
 	vertex_attributes = p_attributes;
 }
 
+Span<uint8_t> GLTFBufferView::get_buffer_view_data_span(const Ref<GLTFState> &p_gltf_state) const {
+	ERR_FAIL_COND_V(p_gltf_state.is_null(), Span<uint8_t>());
+	const Vector<PackedByteArray> &buffers = p_gltf_state->get_buffers();
+	ERR_FAIL_INDEX_V(buffer, buffers.size(), Span<uint8_t>());
+	const PackedByteArray &buffer_data = buffers[buffer];
+	ERR_FAIL_COND_V(byte_offset < 0 || byte_length < 0, Span<uint8_t>());
+	if (byte_offset >= buffer_data.size()) {
+		return Span<uint8_t>();
+	}
+	// Note that for buffer views with a byte stride, the parts of this data which get used may
+	// only be determined in combination with the accessors that reference this buffer view.
+	return Span<uint8_t>(buffer_data.ptr() + byte_offset, MIN(byte_length, buffer_data.size() - byte_offset));
+}
+
 Vector<uint8_t> GLTFBufferView::load_buffer_view_data(const Ref<GLTFState> p_gltf_state) const {
 	ERR_FAIL_COND_V(p_gltf_state.is_null(), Vector<uint8_t>());
 	const Vector<PackedByteArray> &buffers = p_gltf_state->get_buffers();
@@ -139,7 +153,8 @@ GLTFBufferViewIndex GLTFBufferView::write_new_buffer_view_into_state(const Ref<G
 					existing_buffer_view->get_byte_stride() == p_byte_stride &&
 					existing_buffer_view->get_indices() == target_is_indices &&
 					existing_buffer_view->get_vertex_attributes() == target_is_vertex_attributes) {
-				if (existing_buffer_view->load_buffer_view_data(p_gltf_state) == p_input_data) {
+				const Span<uint8_t> existing_data = existing_buffer_view->get_buffer_view_data_span(p_gltf_state);
+				if (existing_data.size() == (uint64_t)p_input_data.size() && memcmp(existing_data.ptr(), p_input_data.ptr(), p_input_data.size()) == 0) {
 					// Duplicate found, return the index of the existing buffer view.
 					return i;
 				}
@@ -147,11 +162,12 @@ GLTFBufferViewIndex GLTFBufferView::write_new_buffer_view_into_state(const Ref<G
 		}
 	}
 	// Write the data into the buffer at the specified index.
-	Vector<PackedByteArray> state_buffers = p_gltf_state->get_buffers();
+	// This has to be done in place, copying all of the data for each buffer view would be very slow.
+	Vector<PackedByteArray> &state_buffers = p_gltf_state->buffers;
 	if (state_buffers.size() <= p_buffer_index) {
 		state_buffers.resize(p_buffer_index + 1);
 	}
-	PackedByteArray state_buffer = state_buffers[p_buffer_index];
+	PackedByteArray &state_buffer = state_buffers.write[p_buffer_index];
 	const int64_t input_data_size = p_input_data.size();
 	// This is used by accessors. The byte offset of an accessor MUST be a multiple of the accessor's component size.
 	// https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#data-alignment
@@ -167,8 +183,6 @@ GLTFBufferViewIndex GLTFBufferView::write_new_buffer_view_into_state(const Ref<G
 	}
 	uint8_t *buffer_ptr = state_buffer.ptrw();
 	memcpy(buffer_ptr + byte_offset, p_input_data.ptr(), input_data_size);
-	state_buffers.set(p_buffer_index, state_buffer);
-	p_gltf_state->set_buffers(state_buffers);
 	// Create a new GLTFBufferView that references the new buffer.
 	Ref<GLTFBufferView> buffer_view;
 	buffer_view.instantiate();

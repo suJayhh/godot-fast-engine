@@ -232,30 +232,72 @@ void GLTFAccessor::set_sparse_values_byte_offset(int64_t p_sparse_values_byte_of
 
 // Trivial helper functions.
 
+// Processes a fixed amount of numbers at once, which has to be a multiple of the size of the vectors.
+// That way there's no need to wait for the result of the previous vector.
+template <int LANES>
+static void _find_min_and_max(const double *p_numbers, int64_t p_size, int64_t p_vector_size, double *r_min, double *r_max) {
+	double min_lanes[LANES];
+	double max_lanes[LANES];
+	for (int i = 0; i < LANES; i++) {
+		min_lanes[i] = p_numbers[i % p_vector_size];
+		max_lanes[i] = p_numbers[i % p_vector_size];
+	}
+	int64_t from = 0;
+	for (; from + LANES <= p_size; from += LANES) {
+		for (int i = 0; i < LANES; i++) {
+			const double number = p_numbers[from + i];
+			min_lanes[i] = MIN(number, min_lanes[i]);
+			max_lanes[i] = MAX(number, max_lanes[i]);
+		}
+	}
+	for (int64_t i = from; i < p_size; i++) {
+		min_lanes[i - from] = MIN(p_numbers[i], min_lanes[i - from]);
+		max_lanes[i - from] = MAX(p_numbers[i], max_lanes[i - from]);
+	}
+	for (int64_t i = 0; i < p_vector_size; i++) {
+		r_min[i] = min_lanes[i];
+		r_max[i] = max_lanes[i];
+		for (int64_t j = i + p_vector_size; j < LANES; j += p_vector_size) {
+			r_min[i] = MIN(min_lanes[j], r_min[i]);
+			r_max[i] = MAX(max_lanes[j], r_max[i]);
+		}
+	}
+}
+
 void GLTFAccessor::_calculate_min_and_max(const PackedFloat64Array &p_numbers) {
 	const int64_t vector_size = _get_vector_size();
 	ERR_FAIL_COND(vector_size <= 0 || p_numbers.size() % vector_size != 0);
 	min.resize(vector_size);
 	max.resize(vector_size);
-	// Initialize min and max with the first vector element values.
-	for (int64_t in_vec = 0; in_vec < vector_size; in_vec++) {
-		min.write[in_vec] = p_numbers[in_vec];
-		max.write[in_vec] = p_numbers[in_vec];
-	}
-	// Iterate over the rest of the vectors.
-	for (int64_t which_vec = vector_size; which_vec < p_numbers.size(); which_vec += vector_size) {
-		for (int64_t in_vec = 0; in_vec < vector_size; in_vec++) {
-			min.write[in_vec] = MIN(p_numbers[which_vec + in_vec], min[in_vec]);
-			max.write[in_vec] = MAX(p_numbers[which_vec + in_vec], max[in_vec]);
-		}
+	ERR_FAIL_COND(p_numbers.is_empty());
+	double *min_write = min.ptrw();
+	double *max_write = max.ptrw();
+	switch (vector_size) {
+		case 1:
+		case 2:
+		case 4: {
+			_find_min_and_max<8>(p_numbers.ptr(), p_numbers.size(), vector_size, min_write, max_write);
+		} break;
+		case 3: {
+			_find_min_and_max<12>(p_numbers.ptr(), p_numbers.size(), vector_size, min_write, max_write);
+		} break;
+		case 9: {
+			_find_min_and_max<9>(p_numbers.ptr(), p_numbers.size(), vector_size, min_write, max_write);
+		} break;
+		case 16: {
+			_find_min_and_max<16>(p_numbers.ptr(), p_numbers.size(), vector_size, min_write, max_write);
+		} break;
+		default: {
+			ERR_FAIL_MSG("glTF export: Invalid accessor vector size.");
+		} break;
 	}
 	// 3.6.2.5: For floating-point components, JSON-stored minimum and maximum values represent single precision
 	// floats and SHOULD be rounded to single precision before usage to avoid any potential boundary mismatches.
 	// https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#accessors-bounds
 	if (component_type == GLTFAccessor::COMPONENT_TYPE_SINGLE_FLOAT) {
-		for (int64_t i = 0; i < min.size(); i++) {
-			min.write[i] = (double)(float)min[i];
-			max.write[i] = (double)(float)max[i];
+		for (int64_t i = 0; i < vector_size; i++) {
+			min_write[i] = (double)(float)min_write[i];
+			max_write[i] = (double)(float)max_write[i];
 		}
 	}
 }
@@ -313,16 +355,18 @@ int64_t GLTFAccessor::_determine_padded_byte_count(int64_t p_raw_byte_size) cons
 }
 
 PackedFloat64Array GLTFAccessor::_filter_numbers(const PackedFloat64Array &p_numbers) const {
-	PackedFloat64Array filtered_numbers = p_numbers;
-	for (int64_t i = 0; i < p_numbers.size(); i++) {
-		const double num = p_numbers[i];
-		if (!Math::is_finite(num)) {
-			// 3.6.2.2. "Values of NaN, +Infinity, and -Infinity MUST NOT be present."
-			// https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#accessor-data-types
-			filtered_numbers.set(i, 0.0);
-		} else if (component_type == GLTFAccessor::COMPONENT_TYPE_SINGLE_FLOAT) {
-			filtered_numbers.set(i, (double)(float)num);
-		}
+	PackedFloat64Array filtered_numbers;
+	filtered_numbers.resize(p_numbers.size());
+	const bool is_single_float = component_type == GLTFAccessor::COMPONENT_TYPE_SINGLE_FLOAT;
+	const double *numbers = p_numbers.ptr();
+	double *filtered_write = filtered_numbers.ptrw();
+	const int64_t size = p_numbers.size();
+	for (int64_t i = 0; i < size; i++) {
+		const double num = numbers[i];
+		// 3.6.2.2. "Values of NaN, +Infinity, and -Infinity MUST NOT be present."
+		// https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#accessor-data-types
+		const double finite_num = Math::is_finite(num) ? num : 0.0;
+		filtered_write[i] = is_single_float ? (double)(float)finite_num : finite_num;
 	}
 	return filtered_numbers;
 }
@@ -590,6 +634,24 @@ PackedInt64Array GLTFAccessor::_decode_sparse_indices(const Ref<GLTFState> &p_gl
 	return numbers;
 }
 
+// Decodes the components of all of the vectors, when there's no padding between the ones of a vector.
+template <typename P, typename T, typename F>
+static _FORCE_INLINE_ void _decode_components(const uint8_t *p_source, int64_t p_vector_count, int64_t p_vector_size, int64_t p_byte_stride, T *r_numbers, F p_convert) {
+	if (p_byte_stride == p_vector_size * (int64_t)sizeof(P)) {
+		p_vector_size *= p_vector_count;
+		p_vector_count = 1;
+	}
+	for (int64_t i = 0; i < p_vector_count; i++) {
+		for (int64_t j = 0; j < p_vector_size; j++) {
+			P prim;
+			memcpy(&prim, p_source + j * sizeof(P), sizeof(P));
+			r_numbers[j] = p_convert(prim);
+		}
+		p_source += p_byte_stride;
+		r_numbers += p_vector_size;
+	}
+}
+
 template <typename T>
 Vector<T> GLTFAccessor::_decode_raw_numbers(const Ref<GLTFState> &p_gltf_state, const Vector<Ref<GLTFBufferView>> &p_buffer_views, bool p_sparse_values) const {
 	const int64_t bytes_per_component = _get_bytes_per_component(component_type);
@@ -615,9 +677,7 @@ Vector<T> GLTFAccessor::_decode_raw_numbers(const Ref<GLTFState> &p_gltf_state, 
 	if (raw_buffer_view_index == -1) {
 		ret_numbers.resize(raw_number_count);
 		// No buffer view, so fill with zeros.
-		for (int64_t i = 0; i < raw_number_count; i++) {
-			ret_numbers.set(i, T(0));
-		}
+		ret_numbers.fill(T(0));
 		return ret_numbers;
 	}
 	ERR_FAIL_INDEX_V(raw_buffer_view_index, p_buffer_views.size(), ret_numbers);
@@ -643,11 +703,48 @@ Vector<T> GLTFAccessor::_decode_raw_numbers(const Ref<GLTFState> &p_gltf_state, 
 		print_verbose("WARNING: glTF import: Buffer view byte stride should be declared for vertex attributes. Assuming packed data and reading anyway.");
 	}
 	const int64_t min_raw_byte_size = actual_byte_stride * (raw_vector_count - 1) + bytes_per_vector + raw_read_offset_start;
-	const PackedByteArray raw_bytes = raw_buffer_view->load_buffer_view_data(p_gltf_state);
+	const Span<uint8_t> raw_bytes = raw_buffer_view->get_buffer_view_data_span(p_gltf_state);
 	ERR_FAIL_COND_V_MSG(raw_bytes.size() < min_raw_byte_size, ret_numbers, "glTF import: The buffer view size was smaller than the minimum required size for the accessor. Returning an empty array.");
 	ret_numbers.resize(raw_number_count);
+	T *ret_write = ret_numbers.ptrw();
 	const uint8_t *raw_pointer = raw_bytes.ptr();
 	int64_t raw_read_offset = raw_read_offset_start;
+	if (pad_skip_every == 0) {
+		// This is the case for almost all of the accessors, so only check the type once.
+		const uint8_t *raw_source = raw_pointer + raw_read_offset_start;
+#define DECODE_COMPONENTS(m_type, m_convert) \
+	_decode_components<m_type, T>(raw_source, raw_vector_count, vector_size, actual_byte_stride, ret_write, [](m_type p_prim) -> T { return m_convert; })
+		switch (component_type) {
+			case GLTFAccessor::COMPONENT_TYPE_UNSIGNED_BYTE: {
+				if (normalized) {
+					DECODE_COMPONENTS(uint8_t, T(double(p_prim) / 255.0));
+				} else {
+					DECODE_COMPONENTS(uint8_t, T(p_prim));
+				}
+				return ret_numbers;
+			} break;
+			case GLTFAccessor::COMPONENT_TYPE_UNSIGNED_SHORT: {
+				if (normalized) {
+					DECODE_COMPONENTS(uint16_t, T(double(p_prim) / 65535.0));
+				} else {
+					DECODE_COMPONENTS(uint16_t, T(p_prim));
+				}
+				return ret_numbers;
+			} break;
+			case GLTFAccessor::COMPONENT_TYPE_UNSIGNED_INT: {
+				DECODE_COMPONENTS(uint32_t, T(p_prim));
+				return ret_numbers;
+			} break;
+			case GLTFAccessor::COMPONENT_TYPE_SINGLE_FLOAT: {
+				DECODE_COMPONENTS(float, T(p_prim));
+				return ret_numbers;
+			} break;
+			default: {
+				// The other ones are not common, so there's no need for a faster way.
+			} break;
+		}
+#undef DECODE_COMPONENTS
+	}
 	for (int64_t i = 0; i < raw_number_count; i++) {
 		const uint8_t *raw_source = &raw_pointer[raw_read_offset];
 		T number = 0;
@@ -711,7 +808,7 @@ Vector<T> GLTFAccessor::_decode_raw_numbers(const Ref<GLTFState> &p_gltf_state, 
 				number = T(*(uint64_t *)raw_source);
 			} break;
 		}
-		ret_numbers.set(i, number);
+		ret_write[i] = number;
 		raw_read_offset += bytes_per_component;
 		// Padding and stride skipping are distinct concepts that both need to be handled.
 		// For example, a 2-in-1 interleaved MAT3 bytes accessor has both, and would look like:
@@ -803,9 +900,11 @@ Vector<Quaternion> GLTFAccessor::decode_as_quaternions(const Ref<GLTFState> &p_g
 	PackedRealArray numbers = _decode_as_numbers<real_t>(p_gltf_state);
 	ERR_FAIL_COND_V_MSG(numbers.size() != count * 4, ret, "glTF import: The accessor does not have the expected amount of numbers for the given count and vector size.");
 	ret.resize(count);
+	Quaternion *ret_write = ret.ptrw();
+	const real_t *numbers_ptr = numbers.ptr();
 	for (int64_t i = 0; i < count; i++) {
 		const int64_t number_index = i * 4;
-		ret.set(i, Quaternion(numbers[number_index], numbers[number_index + 1], numbers[number_index + 2], numbers[number_index + 3]).normalized());
+		ret_write[i] = Quaternion(numbers_ptr[number_index], numbers_ptr[number_index + 1], numbers_ptr[number_index + 2], numbers_ptr[number_index + 3]).normalized();
 	}
 	return ret;
 }
@@ -1057,9 +1156,11 @@ PackedVector2Array GLTFAccessor::decode_as_vector2s(const Ref<GLTFState> &p_gltf
 	PackedRealArray numbers = _decode_as_numbers<real_t>(p_gltf_state);
 	ERR_FAIL_COND_V_MSG(numbers.size() != count * 2, ret, "glTF import: The accessor does not have the expected amount of numbers for the given count and vector size.");
 	ret.resize(count);
+	Vector2 *ret_write = ret.ptrw();
+	const real_t *numbers_ptr = numbers.ptr();
 	for (int64_t i = 0; i < count; i++) {
 		const int64_t number_index = i * 2;
-		ret.set(i, Vector2(numbers[number_index], numbers[number_index + 1]));
+		ret_write[i] = Vector2(numbers_ptr[number_index], numbers_ptr[number_index + 1]);
 	}
 	return ret;
 }
@@ -1070,9 +1171,11 @@ PackedVector3Array GLTFAccessor::decode_as_vector3s(const Ref<GLTFState> &p_gltf
 	PackedRealArray numbers = _decode_as_numbers<real_t>(p_gltf_state);
 	ERR_FAIL_COND_V_MSG(numbers.size() != count * 3, ret, "glTF import: The accessor does not have the expected amount of numbers for the given count and vector size.");
 	ret.resize(count);
+	Vector3 *ret_write = ret.ptrw();
+	const real_t *numbers_ptr = numbers.ptr();
 	for (int64_t i = 0; i < count; i++) {
 		const int64_t number_index = i * 3;
-		ret.set(i, Vector3(numbers[number_index], numbers[number_index + 1], numbers[number_index + 2]));
+		ret_write[i] = Vector3(numbers_ptr[number_index], numbers_ptr[number_index + 1], numbers_ptr[number_index + 2]);
 	}
 	return ret;
 }
@@ -1083,9 +1186,11 @@ PackedVector4Array GLTFAccessor::decode_as_vector4s(const Ref<GLTFState> &p_gltf
 	PackedRealArray numbers = _decode_as_numbers<real_t>(p_gltf_state);
 	ERR_FAIL_COND_V_MSG(numbers.size() != count * 4, ret, "glTF import: The accessor does not have the expected amount of numbers for the given count and vector size.");
 	ret.resize(count);
+	Vector4 *ret_write = ret.ptrw();
+	const real_t *numbers_ptr = numbers.ptr();
 	for (int64_t i = 0; i < count; i++) {
 		const int64_t number_index = i * 4;
-		ret.set(i, Vector4(numbers[number_index], numbers[number_index + 1], numbers[number_index + 2], numbers[number_index + 3]));
+		ret_write[i] = Vector4(numbers_ptr[number_index], numbers_ptr[number_index + 1], numbers_ptr[number_index + 2], numbers_ptr[number_index + 3]);
 	}
 	return ret;
 }
@@ -1234,46 +1339,39 @@ void GLTFAccessor::_store_sparse_indices_into_state(const Ref<GLTFState> &p_gltf
 // Low-level encode functions.
 
 GLTFAccessor::GLTFComponentType GLTFAccessor::get_minimal_integer_component_type_from_ints(const PackedInt64Array &p_numbers) {
-	bool has_negative = false;
-	for (int64_t i = 0; i < p_numbers.size(); i++) {
-		if (p_numbers[i] < 0) {
-			has_negative = true;
-			break;
-		}
+	const int64_t *numbers = p_numbers.ptr();
+	const int64_t size = p_numbers.size();
+	int64_t lowest = 0;
+	int64_t highest = 0;
+	for (int64_t i = 0; i < size; i++) {
+		lowest = MIN(lowest, numbers[i]);
+		highest = MAX(highest, numbers[i]);
 	}
-	if (has_negative) {
-		GLTFComponentType ret = GLTFAccessor::COMPONENT_TYPE_SIGNED_BYTE;
-		for (int64_t i = 0; i < p_numbers.size(); i++) {
-			const int64_t num = p_numbers[i];
-			if (ret == GLTFAccessor::COMPONENT_TYPE_SIGNED_BYTE && (num < -128LL || num > 127LL)) {
-				ret = GLTFAccessor::COMPONENT_TYPE_SIGNED_SHORT;
-			}
-			if (ret == GLTFAccessor::COMPONENT_TYPE_SIGNED_SHORT && (num < -32768LL || num > 32767LL)) {
-				ret = GLTFAccessor::COMPONENT_TYPE_SIGNED_INT;
-			}
-			if (ret == GLTFAccessor::COMPONENT_TYPE_SIGNED_INT && (num < -2147483648LL || num > 2147483647LL)) {
-				return GLTFAccessor::COMPONENT_TYPE_SIGNED_LONG;
-			}
+	if (lowest < 0) {
+		if (lowest >= -128LL && highest <= 127LL) {
+			return GLTFAccessor::COMPONENT_TYPE_SIGNED_BYTE;
 		}
-		return ret;
+		if (lowest >= -32768LL && highest <= 32767LL) {
+			return GLTFAccessor::COMPONENT_TYPE_SIGNED_SHORT;
+		}
+		if (lowest >= -2147483648LL && highest <= 2147483647LL) {
+			return GLTFAccessor::COMPONENT_TYPE_SIGNED_INT;
+		}
+		return GLTFAccessor::COMPONENT_TYPE_SIGNED_LONG;
 	}
-	GLTFComponentType ret = GLTFAccessor::COMPONENT_TYPE_UNSIGNED_BYTE;
-	for (int64_t i = 0; i < p_numbers.size(); i++) {
-		const int64_t num = p_numbers[i];
-		// 3.7.2.1. indices accessor MUST NOT contain the maximum possible value for the component type used
-		// (i.e., 255 for unsigned bytes, 65535 for unsigned shorts, 4294967295 for unsigned ints).
-		// https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#meshes-overview
-		if (ret == GLTFAccessor::COMPONENT_TYPE_UNSIGNED_BYTE && num > 254LL) {
-			ret = GLTFAccessor::COMPONENT_TYPE_UNSIGNED_SHORT;
-		}
-		if (ret == GLTFAccessor::COMPONENT_TYPE_UNSIGNED_SHORT && num > 65534LL) {
-			ret = GLTFAccessor::COMPONENT_TYPE_UNSIGNED_INT;
-		}
-		if (ret == GLTFAccessor::COMPONENT_TYPE_UNSIGNED_INT && num > 4294967294LL) {
-			return GLTFAccessor::COMPONENT_TYPE_UNSIGNED_LONG;
-		}
+	// 3.7.2.1. indices accessor MUST NOT contain the maximum possible value for the component type used
+	// (i.e., 255 for unsigned bytes, 65535 for unsigned shorts, 4294967295 for unsigned ints).
+	// https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#meshes-overview
+	if (highest <= 254LL) {
+		return GLTFAccessor::COMPONENT_TYPE_UNSIGNED_BYTE;
 	}
-	return ret;
+	if (highest <= 65534LL) {
+		return GLTFAccessor::COMPONENT_TYPE_UNSIGNED_SHORT;
+	}
+	if (highest <= 4294967294LL) {
+		return GLTFAccessor::COMPONENT_TYPE_UNSIGNED_INT;
+	}
+	return GLTFAccessor::COMPONENT_TYPE_UNSIGNED_LONG;
 }
 
 PackedByteArray GLTFAccessor::encode_floats_as_bytes(const PackedFloat64Array &p_input_numbers) {
@@ -1291,6 +1389,15 @@ PackedByteArray GLTFAccessor::encode_floats_as_bytes(const PackedFloat64Array &p
 	PackedByteArray ret;
 	ret.resize(raw_byte_size);
 	uint8_t *ret_write = ret.ptrw();
+	const double *numbers = filtered_numbers.ptr();
+	if (component_type == COMPONENT_TYPE_SINGLE_FLOAT && skip_every == 0) {
+		// By far the most common one.
+		float *float_write = (float *)ret_write;
+		for (int64_t i = 0; i < input_size; i++) {
+			float_write[i] = numbers[i];
+		}
+		return ret;
+	}
 	int64_t ret_byte_offset = 0;
 	for (int64_t i = 0; i < input_size; i++) {
 		switch (component_type) {
@@ -1298,39 +1405,39 @@ PackedByteArray GLTFAccessor::encode_floats_as_bytes(const PackedFloat64Array &p
 				ERR_FAIL_V_MSG(ret, "glTF export: Invalid component type 'NONE' for glTF accessor.");
 			} break;
 			case COMPONENT_TYPE_SIGNED_BYTE: {
-				*(int8_t *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(int8_t *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_UNSIGNED_BYTE: {
-				*(uint8_t *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(uint8_t *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_SIGNED_SHORT: {
-				*(int16_t *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(int16_t *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_UNSIGNED_SHORT: {
-				*(uint16_t *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(uint16_t *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_SIGNED_INT: {
-				*(int32_t *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(int32_t *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_UNSIGNED_INT: {
-				*(uint32_t *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(uint32_t *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_SINGLE_FLOAT: {
-				*(float *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(float *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_DOUBLE_FLOAT: {
-				*(double *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(double *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_HALF_FLOAT: {
-				*(uint16_t *)&ret_write[ret_byte_offset] = Math::make_half_float(filtered_numbers[i]);
+				*(uint16_t *)&ret_write[ret_byte_offset] = Math::make_half_float(numbers[i]);
 			} break;
 			case COMPONENT_TYPE_SIGNED_LONG: {
 				// Note: This can potentially result in precision loss because int64_t can store some values that double can't.
-				*(int64_t *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(int64_t *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			case COMPONENT_TYPE_UNSIGNED_LONG: {
 				// Note: This can potentially result in precision loss because uint64_t can store some values that double can't.
-				*(uint64_t *)&ret_write[ret_byte_offset] = filtered_numbers[i];
+				*(uint64_t *)&ret_write[ret_byte_offset] = numbers[i];
 			} break;
 			default: {
 				ERR_FAIL_V_MSG(ret, "glTF export: Godot does not support writing glTF accessor components of type '" + itos(component_type) + "'.");
@@ -1350,7 +1457,16 @@ PackedByteArray GLTFAccessor::encode_floats_as_bytes(const PackedFloat64Array &p
 PackedByteArray GLTFAccessor::encode_ints_as_bytes(const PackedInt64Array &p_input_numbers) {
 	// Filter and update `count`, `min`, and `max` based on the given data.
 	count = p_input_numbers.size() / _get_vector_size();
-	_calculate_min_and_max(Variant(p_input_numbers));
+	const int64_t *input_numbers = p_input_numbers.ptr();
+	{
+		PackedFloat64Array float_numbers;
+		float_numbers.resize(p_input_numbers.size());
+		double *float_write = float_numbers.ptrw();
+		for (int64_t i = 0; i < p_input_numbers.size(); i++) {
+			float_write[i] = input_numbers[i];
+		}
+		_calculate_min_and_max(float_numbers);
+	}
 	// Actually encode the data.
 	const int64_t input_size = p_input_numbers.size();
 	const int64_t bytes_per_component = _get_bytes_per_component(component_type);
@@ -1361,6 +1477,14 @@ PackedByteArray GLTFAccessor::encode_ints_as_bytes(const PackedInt64Array &p_inp
 	PackedByteArray ret;
 	ret.resize(raw_byte_size);
 	uint8_t *ret_write = ret.ptrw();
+	if (component_type == COMPONENT_TYPE_UNSIGNED_SHORT && skip_every == 0) {
+		// Used for the indices of most of the meshes.
+		uint16_t *short_write = (uint16_t *)ret_write;
+		for (int64_t i = 0; i < input_size; i++) {
+			short_write[i] = input_numbers[i];
+		}
+		return ret;
+	}
 	int64_t ret_byte_offset = 0;
 	for (int64_t i = 0; i < input_size; i++) {
 		switch (component_type) {
@@ -1368,37 +1492,37 @@ PackedByteArray GLTFAccessor::encode_ints_as_bytes(const PackedInt64Array &p_inp
 				ERR_FAIL_V_MSG(ret, "glTF export: Invalid component type 'NONE' for glTF accessor.");
 			} break;
 			case COMPONENT_TYPE_SIGNED_BYTE: {
-				*(int8_t *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(int8_t *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_UNSIGNED_BYTE: {
-				*(uint8_t *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(uint8_t *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_SIGNED_SHORT: {
-				*(int16_t *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(int16_t *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_UNSIGNED_SHORT: {
-				*(uint16_t *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(uint16_t *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_SIGNED_INT: {
-				*(int32_t *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(int32_t *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_UNSIGNED_INT: {
-				*(uint32_t *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(uint32_t *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_SINGLE_FLOAT: {
-				*(float *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(float *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_DOUBLE_FLOAT: {
-				*(double *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(double *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_HALF_FLOAT: {
-				*(uint16_t *)&ret_write[ret_byte_offset] = Math::make_half_float(p_input_numbers[i]);
+				*(uint16_t *)&ret_write[ret_byte_offset] = Math::make_half_float(input_numbers[i]);
 			} break;
 			case COMPONENT_TYPE_SIGNED_LONG: {
-				*(int64_t *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(int64_t *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			case COMPONENT_TYPE_UNSIGNED_LONG: {
-				*(uint64_t *)&ret_write[ret_byte_offset] = p_input_numbers[i];
+				*(uint64_t *)&ret_write[ret_byte_offset] = input_numbers[i];
 			} break;
 			default: {
 				ERR_FAIL_V_MSG(ret, "glTF export: Godot does not support writing glTF accessor components of type '" + itos(component_type) + "'.");
@@ -1471,12 +1595,15 @@ GLTFAccessorIndex GLTFAccessor::encode_new_accessor_from_colors(const Ref<GLTFSt
 	ERR_FAIL_COND_V_MSG(p_input_data.is_empty(), -1, "glTF export: Cannot encode an accessor from an empty array.");
 	PackedFloat64Array numbers;
 	numbers.resize(p_input_data.size() * 4);
-	for (int64_t i = 0; i < p_input_data.size(); i++) {
-		const Color &color = p_input_data[i];
-		numbers.set(i * 4, color.r);
-		numbers.set(i * 4 + 1, color.g);
-		numbers.set(i * 4 + 2, color.b);
-		numbers.set(i * 4 + 3, color.a);
+	double *numbers_write = numbers.ptrw();
+	const Color *input_ptr = p_input_data.ptr();
+	const int64_t input_size = p_input_data.size();
+	for (int64_t i = 0; i < input_size; i++) {
+		const Color &color = input_ptr[i];
+		numbers_write[i * 4] = color.r;
+		numbers_write[i * 4 + 1] = color.g;
+		numbers_write[i * 4 + 2] = color.b;
+		numbers_write[i * 4 + 3] = color.a;
 	}
 	Ref<GLTFAccessor> accessor = make_new_accessor_without_data(TYPE_VEC4, COMPONENT_TYPE_SINGLE_FLOAT);
 	PackedByteArray encoded_bytes = accessor->encode_floats_as_bytes(numbers);
@@ -1496,8 +1623,11 @@ GLTFAccessorIndex GLTFAccessor::encode_new_accessor_from_int32s(const Ref<GLTFSt
 	ERR_FAIL_COND_V_MSG(p_input_data.is_empty(), -1, "glTF export: Cannot encode an accessor from an empty array.");
 	PackedInt64Array numbers;
 	numbers.resize(p_input_data.size());
-	for (int64_t i = 0; i < p_input_data.size(); i++) {
-		numbers.set(i, p_input_data[i]);
+	int64_t *numbers_write = numbers.ptrw();
+	const int32_t *input_ptr = p_input_data.ptr();
+	const int64_t input_size = p_input_data.size();
+	for (int64_t i = 0; i < input_size; i++) {
+		numbers_write[i] = input_ptr[i];
 	}
 	const GLTFComponentType component_type = get_minimal_integer_component_type_from_ints(numbers);
 	Ref<GLTFAccessor> accessor = make_new_accessor_without_data(TYPE_SCALAR, component_type);
@@ -1519,12 +1649,15 @@ GLTFAccessorIndex GLTFAccessor::encode_new_accessor_from_quaternions(const Ref<G
 	ERR_FAIL_COND_V_MSG(p_input_data.is_empty(), -1, "glTF export: Cannot encode an accessor from an empty array.");
 	PackedFloat64Array numbers;
 	numbers.resize(p_input_data.size() * 4);
-	for (int64_t i = 0; i < p_input_data.size(); i++) {
-		const Quaternion &quat = p_input_data[i];
-		numbers.set(i * 4, quat.x);
-		numbers.set(i * 4 + 1, quat.y);
-		numbers.set(i * 4 + 2, quat.z);
-		numbers.set(i * 4 + 3, quat.w);
+	double *numbers_write = numbers.ptrw();
+	const Quaternion *input_ptr = p_input_data.ptr();
+	const int64_t input_size = p_input_data.size();
+	for (int64_t i = 0; i < input_size; i++) {
+		const Quaternion &quat = input_ptr[i];
+		numbers_write[i * 4] = quat.x;
+		numbers_write[i * 4 + 1] = quat.y;
+		numbers_write[i * 4 + 2] = quat.z;
+		numbers_write[i * 4 + 3] = quat.w;
 	}
 	Ref<GLTFAccessor> accessor = make_new_accessor_without_data(TYPE_VEC4, COMPONENT_TYPE_SINGLE_FLOAT);
 	PackedByteArray encoded_bytes = accessor->encode_floats_as_bytes(numbers);
@@ -1545,10 +1678,13 @@ GLTFAccessorIndex GLTFAccessor::encode_new_accessor_from_vector2s(const Ref<GLTF
 	ERR_FAIL_COND_V_MSG(p_input_data.is_empty(), -1, "glTF export: Cannot encode an accessor from an empty array.");
 	PackedFloat64Array numbers;
 	numbers.resize(p_input_data.size() * 2);
-	for (int64_t i = 0; i < p_input_data.size(); i++) {
-		const Vector2 &vec = p_input_data[i];
-		numbers.set(i * 2, vec.x);
-		numbers.set(i * 2 + 1, vec.y);
+	double *numbers_write = numbers.ptrw();
+	const Vector2 *input_ptr = p_input_data.ptr();
+	const int64_t input_size = p_input_data.size();
+	for (int64_t i = 0; i < input_size; i++) {
+		const Vector2 &vec = input_ptr[i];
+		numbers_write[i * 2] = vec.x;
+		numbers_write[i * 2 + 1] = vec.y;
 	}
 	Ref<GLTFAccessor> accessor = make_new_accessor_without_data(TYPE_VEC2, COMPONENT_TYPE_SINGLE_FLOAT);
 	PackedByteArray encoded_bytes = accessor->encode_floats_as_bytes(numbers);
@@ -1560,11 +1696,14 @@ GLTFAccessorIndex GLTFAccessor::encode_new_accessor_from_vector3s(const Ref<GLTF
 	ERR_FAIL_COND_V_MSG(p_input_data.is_empty(), -1, "glTF export: Cannot encode an accessor from an empty array.");
 	PackedFloat64Array numbers;
 	numbers.resize(p_input_data.size() * 3);
-	for (int64_t i = 0; i < p_input_data.size(); i++) {
-		const Vector3 &vec = p_input_data[i];
-		numbers.set(i * 3, vec.x);
-		numbers.set(i * 3 + 1, vec.y);
-		numbers.set(i * 3 + 2, vec.z);
+	double *numbers_write = numbers.ptrw();
+	const Vector3 *input_ptr = p_input_data.ptr();
+	const int64_t input_size = p_input_data.size();
+	for (int64_t i = 0; i < input_size; i++) {
+		const Vector3 &vec = input_ptr[i];
+		numbers_write[i * 3] = vec.x;
+		numbers_write[i * 3 + 1] = vec.y;
+		numbers_write[i * 3 + 2] = vec.z;
 	}
 	Ref<GLTFAccessor> accessor = make_new_accessor_without_data(TYPE_VEC3, COMPONENT_TYPE_SINGLE_FLOAT);
 	PackedByteArray encoded_bytes = accessor->encode_floats_as_bytes(numbers);
@@ -1576,12 +1715,15 @@ GLTFAccessorIndex GLTFAccessor::encode_new_accessor_from_vector4s(const Ref<GLTF
 	ERR_FAIL_COND_V_MSG(p_input_data.is_empty(), -1, "glTF export: Cannot encode an accessor from an empty array.");
 	PackedFloat64Array numbers;
 	numbers.resize(p_input_data.size() * 4);
-	for (int64_t i = 0; i < p_input_data.size(); i++) {
-		const Vector4 &vec = p_input_data[i];
-		numbers.set(i * 4, vec.x);
-		numbers.set(i * 4 + 1, vec.y);
-		numbers.set(i * 4 + 2, vec.z);
-		numbers.set(i * 4 + 3, vec.w);
+	double *numbers_write = numbers.ptrw();
+	const Vector4 *input_ptr = p_input_data.ptr();
+	const int64_t input_size = p_input_data.size();
+	for (int64_t i = 0; i < input_size; i++) {
+		const Vector4 &vec = input_ptr[i];
+		numbers_write[i * 4] = vec.x;
+		numbers_write[i * 4 + 1] = vec.y;
+		numbers_write[i * 4 + 2] = vec.z;
+		numbers_write[i * 4 + 3] = vec.w;
 	}
 	Ref<GLTFAccessor> accessor = make_new_accessor_without_data(TYPE_VEC4, COMPONENT_TYPE_SINGLE_FLOAT);
 	PackedByteArray encoded_bytes = accessor->encode_floats_as_bytes(numbers);
@@ -1593,12 +1735,15 @@ GLTFAccessorIndex GLTFAccessor::encode_new_accessor_from_vector4is(const Ref<GLT
 	ERR_FAIL_COND_V_MSG(p_input_data.is_empty(), -1, "glTF export: Cannot encode an accessor from an empty array.");
 	PackedInt64Array numbers;
 	numbers.resize(p_input_data.size() * 4);
-	for (int64_t i = 0; i < p_input_data.size(); i++) {
-		const Vector4i &vec = p_input_data[i];
-		numbers.set(i * 4, vec.x);
-		numbers.set(i * 4 + 1, vec.y);
-		numbers.set(i * 4 + 2, vec.z);
-		numbers.set(i * 4 + 3, vec.w);
+	int64_t *numbers_write = numbers.ptrw();
+	const Vector4i *input_ptr = p_input_data.ptr();
+	const int64_t input_size = p_input_data.size();
+	for (int64_t i = 0; i < input_size; i++) {
+		const Vector4i &vec = input_ptr[i];
+		numbers_write[i * 4] = vec.x;
+		numbers_write[i * 4 + 1] = vec.y;
+		numbers_write[i * 4 + 2] = vec.z;
+		numbers_write[i * 4 + 3] = vec.w;
 	}
 	const GLTFComponentType component_type = get_minimal_integer_component_type_from_ints(numbers);
 	Ref<GLTFAccessor> accessor = make_new_accessor_without_data(TYPE_VEC4, component_type);

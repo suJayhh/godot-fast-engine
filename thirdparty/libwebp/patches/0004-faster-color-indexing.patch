@@ -1,0 +1,93 @@
+diff --git a/thirdparty/libwebp/src/dsp/lossless.c b/thirdparty/libwebp/src/dsp/lossless.c
+index 1a3d800..2f7dc73 100644
+--- a/thirdparty/libwebp/src/dsp/lossless.c
++++ b/thirdparty/libwebp/src/dsp/lossless.c
+@@ -389,6 +389,76 @@ STATIC_DECL void FUNC_NAME(const VP8LTransform* const transform,               \
+ 
+ COLOR_INDEX_INVERSE(ColorIndexInverseTransform_C, MapARGB_C, static,
+                     uint32_t, 32b, VP8GetARGBIndex, VP8GetARGBValue)
++
++// Does the same as the above for packed pixels, but looks up all of the pixels
++// that are in 4 bits at once.
++static WEBP_INLINE void UnpackRows(const uint32_t* src,
++                                   const uint32_t* const nibble_map,
++                                   const int pixels_per_nibble, uint32_t* dst,
++                                   int num_rows, int width) {
++  const size_t size = pixels_per_nibble * sizeof(*dst);
++  const int pixels_per_byte = 2 * pixels_per_nibble;
++  for (; num_rows > 0; --num_rows) {
++    int x;
++    for (x = 0; x + pixels_per_byte <= width; x += pixels_per_byte) {
++      const uint32_t packed_pixels = VP8GetARGBIndex(*src++);
++      const uint32_t* const low =
++          nibble_map + (packed_pixels & 15) * pixels_per_nibble;
++      const uint32_t* const high =
++          nibble_map + (packed_pixels >> 4) * pixels_per_nibble;
++      memcpy(dst, low, size);
++      memcpy(dst + pixels_per_nibble, high, size);
++      dst += pixels_per_byte;
++    }
++    if (x < width) {
++      const uint32_t packed_pixels = VP8GetARGBIndex(*src++);
++      int i;
++      for (i = 0; x < width; ++x, ++i) {
++        const uint32_t nibble =
++            (i < pixels_per_nibble) ? packed_pixels & 15 : packed_pixels >> 4;
++        *dst++ = nibble_map[nibble * pixels_per_nibble +
++                            (i & (pixels_per_nibble - 1))];
++      }
++    }
++  }
++}
++
++static void ColorIndexInverseTransform(const VP8LTransform* const transform,
++                                       int y_start, int y_end,
++                                       const uint32_t* src, uint32_t* dst) {
++  const int width = transform->xsize;
++  const uint32_t* const color_map = transform->data;
++  uint32_t nibble_map[16 * 4];
++  int i;
++  if (transform->bits == 0) {
++    ColorIndexInverseTransform_C(transform, y_start, y_end, src, dst);
++    return;
++  }
++  // The source can be right before the end of the destination. All of the pixels
++  // of a byte are only written after it has been read, so that is fine.
++  switch (transform->bits) {
++    case 1:
++      UnpackRows(src, color_map, 1, dst, y_end - y_start, width);
++      break;
++    case 2:
++      for (i = 0; i < 16; ++i) {
++        nibble_map[i * 2 + 0] = VP8GetARGBValue(color_map[i & 3]);
++        nibble_map[i * 2 + 1] = VP8GetARGBValue(color_map[i >> 2]);
++      }
++      UnpackRows(src, nibble_map, 2, dst, y_end - y_start, width);
++      break;
++    default:
++      for (i = 0; i < 16; ++i) {
++        nibble_map[i * 4 + 0] = VP8GetARGBValue(color_map[i & 1]);
++        nibble_map[i * 4 + 1] = VP8GetARGBValue(color_map[(i >> 1) & 1]);
++        nibble_map[i * 4 + 2] = VP8GetARGBValue(color_map[(i >> 2) & 1]);
++        nibble_map[i * 4 + 3] = VP8GetARGBValue(color_map[i >> 3]);
++      }
++      UnpackRows(src, nibble_map, 4, dst, y_end - y_start, width);
++      break;
++  }
++}
++
+ COLOR_INDEX_INVERSE(VP8LColorIndexInverseTransformAlpha, MapAlpha_C, ,
+                     uint8_t, 8b, VP8GetAlphaIndex, VP8GetAlphaValue)
+ 
+@@ -428,9 +498,9 @@ void VP8LInverseTransform(const VP8LTransform* const transform,
+             VP8LSubSampleSize(transform->xsize, transform->bits);
+         uint32_t* const src = out + out_stride - in_stride;
+         memmove(src, out, in_stride * sizeof(*src));
+-        ColorIndexInverseTransform_C(transform, row_start, row_end, src, out);
++        ColorIndexInverseTransform(transform, row_start, row_end, src, out);
+       } else {
+-        ColorIndexInverseTransform_C(transform, row_start, row_end, in, out);
++        ColorIndexInverseTransform(transform, row_start, row_end, in, out);
+       }
+       break;
+   }

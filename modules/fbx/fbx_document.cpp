@@ -153,8 +153,10 @@ static Vector<Vector2> _decode_vertex_attrib_vec2(const ufbx_vertex_vec2 &p_attr
 
 	int num_indices = p_indices.size();
 	ret.resize(num_indices);
+	Vector2 *ret_write = ret.ptrw();
+	const uint32_t *indices = p_indices.ptr();
 	for (int i = 0; i < num_indices; i++) {
-		ret.write[i] = _as_vec2(p_attrib[p_indices[i]]);
+		ret_write[i] = _as_vec2(p_attrib[indices[i]]);
 	}
 	return ret;
 }
@@ -164,8 +166,10 @@ static Vector<Vector3> _decode_vertex_attrib_vec3(const ufbx_vertex_vec3 &p_attr
 
 	int num_indices = p_indices.size();
 	ret.resize(num_indices);
+	Vector3 *ret_write = ret.ptrw();
+	const uint32_t *indices = p_indices.ptr();
 	for (int i = 0; i < num_indices; i++) {
-		ret.write[i] = FBXDocument::_as_vec3(p_attrib[p_indices[i]]);
+		ret_write[i] = FBXDocument::_as_vec3(p_attrib[indices[i]]);
 	}
 	return ret;
 }
@@ -175,12 +179,14 @@ static Vector<float> _decode_vertex_attrib_vec3_as_tangent(const ufbx_vertex_vec
 
 	int num_indices = p_indices.size();
 	ret.resize(num_indices * 4);
+	float *ret_write = ret.ptrw();
+	const uint32_t *indices = p_indices.ptr();
 	for (int i = 0; i < num_indices; i++) {
-		Vector3 v = FBXDocument::_as_vec3(p_attrib[p_indices[i]]);
-		ret.write[i * 4 + 0] = v.x;
-		ret.write[i * 4 + 1] = v.y;
-		ret.write[i * 4 + 2] = v.z;
-		ret.write[i * 4 + 3] = 1.0f;
+		Vector3 v = FBXDocument::_as_vec3(p_attrib[indices[i]]);
+		ret_write[i * 4 + 0] = v.x;
+		ret_write[i * 4 + 1] = v.y;
+		ret_write[i * 4 + 2] = v.z;
+		ret_write[i * 4 + 3] = 1.0f;
 	}
 	return ret;
 }
@@ -190,8 +196,10 @@ static Vector<Color> _decode_vertex_attrib_color(const ufbx_vertex_vec4 &p_attri
 
 	int num_indices = p_indices.size();
 	ret.resize(num_indices);
+	Color *ret_write = ret.ptrw();
+	const uint32_t *indices = p_indices.ptr();
 	for (int i = 0; i < num_indices; i++) {
-		ret.write[i] = _as_color(p_attrib[p_indices[i]]);
+		ret_write[i] = _as_color(p_attrib[indices[i]]);
 	}
 	return ret;
 }
