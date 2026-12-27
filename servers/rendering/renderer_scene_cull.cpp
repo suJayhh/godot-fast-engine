@@ -1191,7 +1191,7 @@ Vector<ObjectID> RendererSceneCull::instances_cull_aabb(const AABB &p_aabb, RID 
 	};
 
 	CullAABB cull_aabb;
-	scenario->get_updated_geometry_indexer().aabb_query(p_aabb, cull_aabb);
+	scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(p_aabb, cull_aabb);
 	scenario->indexers[Scenario::INDEXER_VOLUMES].aabb_query(p_aabb, cull_aabb);
 	return cull_aabb.instances;
 }
@@ -1214,7 +1214,7 @@ Vector<ObjectID> RendererSceneCull::instances_cull_ray(const Vector3 &p_from, co
 	};
 
 	CullRay cull_ray;
-	scenario->get_updated_geometry_indexer().ray_query(p_from, p_to, cull_ray);
+	scenario->indexers[Scenario::INDEXER_GEOMETRY].ray_query(p_from, p_to, cull_ray);
 	scenario->indexers[Scenario::INDEXER_VOLUMES].ray_query(p_from, p_to, cull_ray);
 	return cull_ray.instances;
 }
@@ -1239,7 +1239,7 @@ Vector<ObjectID> RendererSceneCull::instances_cull_convex(const Vector<Plane> &p
 	};
 
 	CullConvex cull_convex;
-	scenario->get_updated_geometry_indexer().convex_query(p_convex.ptr(), p_convex.size(), points.ptr(), points.size(), cull_convex);
+	scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(p_convex.ptr(), p_convex.size(), points.ptr(), points.size(), cull_convex);
 	scenario->indexers[Scenario::INDEXER_VOLUMES].convex_query(p_convex.ptr(), p_convex.size(), points.ptr(), points.size(), cull_convex);
 	return cull_convex.instances;
 }
@@ -1606,33 +1606,6 @@ void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instan
 	instance->instance_uniforms.get_property_list(*p_parameters);
 }
 
-void RendererSceneCull::Scenario::queue_geometry_indexer_update(Instance *p_instance, const AABB &p_aabb) {
-	p_instance->pending_indexer_aabb = p_aabb;
-	if (p_instance->pending_indexer_update == -1) {
-		p_instance->pending_indexer_update = pending_geometry_indexer_updates.size();
-		pending_geometry_indexer_updates.push_back(p_instance);
-	}
-}
-
-void RendererSceneCull::Scenario::remove_geometry_from_indexer(Instance *p_instance) {
-	if (p_instance->pending_indexer_update != -1) {
-		Instance *last = pending_geometry_indexer_updates[pending_geometry_indexer_updates.size() - 1];
-		last->pending_indexer_update = p_instance->pending_indexer_update;
-		pending_geometry_indexer_updates[last->pending_indexer_update] = last;
-		pending_geometry_indexer_updates.resize(pending_geometry_indexer_updates.size() - 1);
-		p_instance->pending_indexer_update = -1;
-	}
-	indexers[INDEXER_GEOMETRY].remove(p_instance->indexer_id);
-}
-
-void RendererSceneCull::Scenario::flush_geometry_indexer_updates() {
-	for (Instance *instance : pending_geometry_indexer_updates) {
-		indexers[INDEXER_GEOMETRY].update(instance->indexer_id, instance->pending_indexer_aabb);
-		instance->pending_indexer_update = -1;
-	}
-	pending_geometry_indexer_updates.clear();
-}
-
 // Returns half of the next power of two.
 static _FORCE_INLINE_ float _get_quantize_size(float p_longest_axis) {
 	uint32_t bits;
@@ -1898,7 +1871,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		_update_instance_visibility_dependencies(p_instance);
 	} else {
 		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-			p_instance->scenario->queue_geometry_indexer_update(p_instance, bvh_aabb);
+			p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(p_instance->indexer_id, bvh_aabb);
 		} else {
 			p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].update(p_instance->indexer_id, bvh_aabb);
 		}
@@ -1934,7 +1907,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
 	} else if (p_instance->base_type == RSE::INSTANCE_LIGHT) {
 		pair.pair_mask |= RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->get_updated_geometry_indexer();
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 
 		RSE::LightBakeMode bake_mode = RSG::light_storage->light_get_bake_mode(p_instance->base);
 		if (bake_mode == RSE::LIGHT_BAKE_STATIC || bake_mode == RSE::LIGHT_BAKE_DYNAMIC) {
@@ -1943,20 +1916,20 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		}
 	} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
 		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->get_updated_geometry_indexer();
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE)) {
 		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->get_updated_geometry_indexer();
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (p_instance->base_type == RSE::INSTANCE_DECAL)) {
 		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->get_updated_geometry_indexer();
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 	} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
 		pair.pair_mask = (1 << RSE::INSTANCE_PARTICLES);
-		pair.bvh = &p_instance->scenario->get_updated_geometry_indexer();
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 	} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
 		//lights and geometries
 		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
-		pair.bvh = &p_instance->scenario->get_updated_geometry_indexer();
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
 	}
 
@@ -1978,7 +1951,7 @@ void RendererSceneCull::_unpair_instance(Instance *p_instance) {
 	}
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-		p_instance->scenario->remove_geometry_from_indexer(p_instance);
+		p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].remove(p_instance->indexer_id);
 	} else {
 		p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].remove(p_instance->indexer_id);
 	}
@@ -2469,7 +2442,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					CullConvex cull_convex;
 					cull_convex.result = &instance_shadow_cull_result;
 
-					p_scenario->get_updated_geometry_indexer().convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
+					p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
 
 					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
@@ -2552,7 +2525,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 					CullConvex cull_convex;
 					cull_convex.result = &instance_shadow_cull_result;
 
-					p_scenario->get_updated_geometry_indexer().convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
+					p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
 
 					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
@@ -2620,7 +2593,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			CullConvex cull_convex;
 			cull_convex.result = &instance_shadow_cull_result;
 
-			p_scenario->get_updated_geometry_indexer().convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
+			p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
 
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
@@ -2686,7 +2659,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			CullConvex cull_convex;
 			cull_convex.result = &instance_shadow_cull_result;
 
-			p_scenario->get_updated_geometry_indexer().convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
+			p_scenario->indexers[Scenario::INDEXER_GEOMETRY].convex_query(planes.ptr(), planes.size(), points.ptr(), points.size(), cull_convex);
 
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
@@ -4275,7 +4248,7 @@ void RendererSceneCull::render_particle_colliders() {
 			CullAABB cull_aabb;
 			cull_aabb.result = &instance_cull_result;
 			cull_aabb.heightfield_mask = RSG::particles_storage->particles_collision_get_height_field_mask(hfpc->base);
-			hfpc->scenario->get_updated_geometry_indexer().aabb_query(hfpc->transformed_aabb, cull_aabb);
+			hfpc->scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(hfpc->transformed_aabb, cull_aabb);
 			hfpc->scenario->indexers[Scenario::INDEXER_VOLUMES].aabb_query(hfpc->transformed_aabb, cull_aabb);
 
 			for (int i = 0; i < (int)instance_cull_result.size(); i++) {

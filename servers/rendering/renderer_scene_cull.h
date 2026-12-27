@@ -355,21 +355,6 @@ public:
 
 		DynamicBVH indexers[INDEXER_MAX];
 
-		// Moved geometries only need to be updated in the indexer when something queries it, which doesn't happen in most of the frames
-		// if the geometries that move aren't affected by lights with shadows.
-		LocalVector<Instance *> pending_geometry_indexer_updates;
-
-		void queue_geometry_indexer_update(Instance *p_instance, const AABB &p_aabb);
-		void remove_geometry_from_indexer(Instance *p_instance);
-		void flush_geometry_indexer_updates();
-
-		_FORCE_INLINE_ DynamicBVH &get_updated_geometry_indexer() {
-			if (!pending_geometry_indexer_updates.is_empty()) {
-				flush_geometry_indexer_updates();
-			}
-			return indexers[INDEXER_GEOMETRY];
-		}
-
 		RID self;
 
 		List<Instance *> directional_lights;
@@ -508,8 +493,6 @@ public:
 		RID self;
 		//scenario stuff
 		DynamicBVH::ID indexer_id;
-		AABB pending_indexer_aabb;
-		int32_t pending_indexer_update = -1;
 		int32_t array_index = -1;
 		int32_t visibility_index = -1;
 		float visibility_range_begin = 0.0f;
