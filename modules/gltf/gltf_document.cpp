@@ -1415,6 +1415,87 @@ Error GLTFDocument::_serialize_meshes(Ref<GLTFState> p_state) {
 	return OK;
 }
 
+// `SurfaceTool` gives indexed arrays back unchanged, except for the sign of the tangents, as long as they're all complete.
+// Does the same without converting every vertex. Returns `false`, leaving the arrays as they were, if that's not the case.
+static bool _process_complete_indexed_arrays(Array &r_arrays, int p_skin_weight_count) {
+	const Vector<Vector3> vertices = r_arrays[Mesh::ARRAY_VERTEX];
+	const int64_t vertex_count = vertices.size();
+	if (vertex_count == 0 || Vector<int>(r_arrays[Mesh::ARRAY_INDEX]).is_empty()) {
+		return false;
+	}
+
+	for (int i = 0; i < Mesh::ARRAY_MAX; i++) {
+		const Variant &array = r_arrays[i];
+		if (array.get_type() == Variant::NIL) {
+			continue;
+		}
+
+		int64_t size = 0;
+		int64_t expected_size = vertex_count;
+		switch (i) {
+			case Mesh::ARRAY_VERTEX:
+			case Mesh::ARRAY_INDEX: {
+				continue;
+			}
+			case Mesh::ARRAY_NORMAL: {
+				size = Vector<Vector3>(array).size();
+			} break;
+			case Mesh::ARRAY_TANGENT: {
+				size = Vector<float>(array).size();
+				expected_size = vertex_count * 4;
+			} break;
+			case Mesh::ARRAY_COLOR: {
+				size = Vector<Color>(array).size();
+			} break;
+			case Mesh::ARRAY_TEX_UV:
+			case Mesh::ARRAY_TEX_UV2: {
+				size = Vector<Vector2>(array).size();
+			} break;
+			case Mesh::ARRAY_CUSTOM0:
+			case Mesh::ARRAY_CUSTOM1:
+			case Mesh::ARRAY_CUSTOM2: {
+				size = Vector<float>(array).size();
+				expected_size = vertex_count * (size == vertex_count * 2 ? 2 : 4);
+			} break;
+			case Mesh::ARRAY_BONES: {
+				size = Vector<int>(array).size();
+				expected_size = vertex_count * p_skin_weight_count;
+			} break;
+			case Mesh::ARRAY_WEIGHTS: {
+				size = Vector<float>(array).size();
+				expected_size = vertex_count * p_skin_weight_count;
+			} break;
+			default: {
+				return false;
+			}
+		}
+		if (size != expected_size) {
+			return false;
+		}
+	}
+	if ((r_arrays[Mesh::ARRAY_BONES].get_type() == Variant::NIL) != (r_arrays[Mesh::ARRAY_WEIGHTS].get_type() == Variant::NIL)) {
+		return false;
+	}
+
+	if (r_arrays[Mesh::ARRAY_TANGENT].get_type() != Variant::NIL) {
+		const Vector<Vector3> normals = r_arrays[Mesh::ARRAY_NORMAL];
+		Vector<float> tangents = r_arrays[Mesh::ARRAY_TANGENT];
+		r_arrays[Mesh::ARRAY_TANGENT] = Variant(); // Avoid a copy.
+		const Vector3 *normals_r = normals.ptr();
+		float *tangents_w = tangents.ptrw();
+		for (int64_t i = 0; i < vertex_count; i++) {
+			const Vector3 tangent = Vector3(tangents_w[i * 4 + 0], tangents_w[i * 4 + 1], tangents_w[i * 4 + 2]);
+			const Vector3 cross = (normals_r ? normals_r[i] : Vector3()).cross(tangent);
+			const Vector3 binormal = cross.normalized() * tangents_w[i * 4 + 3];
+			const float d = binormal.dot(cross);
+			tangents_w[i * 4 + 3] = d < 0 ? -1 : 1;
+		}
+		r_arrays[Mesh::ARRAY_TANGENT] = tangents;
+	}
+
+	return true;
+}
+
 Error GLTFDocument::_parse_meshes(Ref<GLTFState> p_state) {
 	if (!p_state->json.has("meshes")) {
 		return OK;
@@ -1809,18 +1890,20 @@ Error GLTFDocument::_parse_meshes(Ref<GLTFState> p_state) {
 				flags &= ~RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES;
 			}
 
-			Ref<SurfaceTool> mesh_surface_tool;
-			mesh_surface_tool.instantiate();
-			mesh_surface_tool->create_from_triangle_arrays(array);
-			if (a.has("JOINTS_0") && a.has("JOINTS_1")) {
-				mesh_surface_tool->set_skin_weight_count(SurfaceTool::SKIN_8_WEIGHTS);
+			if ((generate_tangents && a.has("TEXCOORD_0")) || !_process_complete_indexed_arrays(array, a.has("JOINTS_1") ? 8 : 4)) {
+				Ref<SurfaceTool> mesh_surface_tool;
+				mesh_surface_tool.instantiate();
+				mesh_surface_tool->create_from_triangle_arrays(array);
+				if (a.has("JOINTS_0") && a.has("JOINTS_1")) {
+					mesh_surface_tool->set_skin_weight_count(SurfaceTool::SKIN_8_WEIGHTS);
+				}
+				mesh_surface_tool->index();
+				if (generate_tangents && a.has("TEXCOORD_0")) {
+					//must generate mikktspace tangents.. ergh..
+					mesh_surface_tool->generate_tangents();
+				}
+				array = mesh_surface_tool->commit_to_arrays();
 			}
-			mesh_surface_tool->index();
-			if (generate_tangents && a.has("TEXCOORD_0")) {
-				//must generate mikktspace tangents.. ergh..
-				mesh_surface_tool->generate_tangents();
-			}
-			array = mesh_surface_tool->commit_to_arrays();
 
 			if ((flags & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && a.has("NORMAL") && (a.has("TANGENT") || generate_tangents)) {
 				// Compression is enabled, so let's validate that the normals and tangents are correct.
@@ -1949,17 +2032,19 @@ Error GLTFDocument::_parse_meshes(Ref<GLTFState> p_state) {
 						array_copy[Mesh::ARRAY_TANGENT] = tangents_v4;
 					}
 
-					Ref<SurfaceTool> blend_surface_tool;
-					blend_surface_tool.instantiate();
-					blend_surface_tool->create_from_triangle_arrays(array_copy);
-					if (a.has("JOINTS_0") && a.has("JOINTS_1")) {
-						blend_surface_tool->set_skin_weight_count(SurfaceTool::SKIN_8_WEIGHTS);
+					if (generate_tangents || !_process_complete_indexed_arrays(array_copy, a.has("JOINTS_1") ? 8 : 4)) {
+						Ref<SurfaceTool> blend_surface_tool;
+						blend_surface_tool.instantiate();
+						blend_surface_tool->create_from_triangle_arrays(array_copy);
+						if (a.has("JOINTS_0") && a.has("JOINTS_1")) {
+							blend_surface_tool->set_skin_weight_count(SurfaceTool::SKIN_8_WEIGHTS);
+						}
+						blend_surface_tool->index();
+						if (generate_tangents) {
+							blend_surface_tool->generate_tangents();
+						}
+						array_copy = blend_surface_tool->commit_to_arrays();
 					}
-					blend_surface_tool->index();
-					if (generate_tangents) {
-						blend_surface_tool->generate_tangents();
-					}
-					array_copy = blend_surface_tool->commit_to_arrays();
 
 					// Enforce blend shape mask array format
 					for (int l = 0; l < Mesh::ARRAY_MAX; l++) {
