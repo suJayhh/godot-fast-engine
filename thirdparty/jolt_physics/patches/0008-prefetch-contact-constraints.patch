@@ -1,0 +1,72 @@
+diff --git a/thirdparty/jolt_physics/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/thirdparty/jolt_physics/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index 09dfab4..0b65970 100644
+--- a/thirdparty/jolt_physics/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/thirdparty/jolt_physics/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -31,6 +31,49 @@ bool ContactConstraintManager::sDrawContactManifolds = false;
+ 
+ //#define JPH_MANIFOLD_CACHE_DEBUG
+ 
++////////////////////////////////////////////////////////////////////////////////////////////////////////
++// Prefetching
++////////////////////////////////////////////////////////////////////////////////////////////////////////
++
++/// Hint that the cache line at inAddress will be needed soon
++static JPH_INLINE void sPrefetch(const void *inAddress)
++{
++#if defined(JPH_USE_SSE)
++	_mm_prefetch(static_cast<const char *>(inAddress), _MM_HINT_T0);
++#elif defined(JPH_COMPILER_CLANG) || defined(JPH_COMPILER_GCC)
++	__builtin_prefetch(inAddress);
++#else
++	(void)inAddress;
++#endif
++}
++
++/// The constraints that are solved after each other are scattered through memory, and so are their bodies.
++/// This gets what is needed for the next constraints: First the constraints, then their bodies and finally the velocities of those.
++template <class Constraint>
++static JPH_INLINE void sPrefetchConstraints(const Constraint *inConstraints, const uint32 *inConstraintIdx, const uint32 *inConstraintIdxEnd)
++{
++	ptrdiff_t remaining = inConstraintIdxEnd - inConstraintIdx;
++	if (remaining > 6)
++		sPrefetch(&inConstraints[inConstraintIdx[6]]);
++	if (remaining > 4)
++	{
++		const Constraint &constraint = inConstraints[inConstraintIdx[4]];
++		sPrefetch(reinterpret_cast<const char *>(constraint.mBody1) + 64); // The motion properties and type are in the second cache line
++		sPrefetch(reinterpret_cast<const char *>(constraint.mBody2) + 64);
++	}
++	if (remaining > 2)
++	{
++		const Constraint &constraint = inConstraints[inConstraintIdx[2]];
++		const char *contact_points_end = reinterpret_cast<const char *>(constraint.mContactPoints.end());
++		for (const char *address = reinterpret_cast<const char *>(&constraint) + 64; address < contact_points_end; address += 64)
++			sPrefetch(address);
++		if (const MotionProperties *motion_properties1 = constraint.mBody1->GetMotionPropertiesUnchecked())
++			sPrefetch(motion_properties1);
++		if (const MotionProperties *motion_properties2 = constraint.mBody2->GetMotionPropertiesUnchecked())
++			sPrefetch(motion_properties2);
++	}
++}
++
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////
+ // ContactConstraintManager::WorldContactPoint
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -1553,6 +1596,8 @@ void ContactConstraintManager::WarmStartVelocityConstraints(const uint32 *inCons
+ 
+ 	for (const uint32 *constraint_idx = inConstraintIdxBegin; constraint_idx < inConstraintIdxEnd; ++constraint_idx)
+ 	{
++		sPrefetchConstraints(mConstraints, constraint_idx, inConstraintIdxEnd);
++
+ 		ContactConstraint &constraint = mConstraints[*constraint_idx];
+ 
+ 		// Fetch bodies
+@@ -1656,6 +1701,8 @@ bool ContactConstraintManager::SolveVelocityConstraints(const uint32 *inConstrai
+ 
+ 	for (const uint32 *constraint_idx = inConstraintIdxBegin; constraint_idx < inConstraintIdxEnd; ++constraint_idx)
+ 	{
++		sPrefetchConstraints(mConstraints, constraint_idx, inConstraintIdxEnd);
++
+ 		ContactConstraint &constraint = mConstraints[*constraint_idx];
+ 
+ 		// Fetch bodies

@@ -528,6 +528,7 @@ Patches:
 - `0005-backport-upstream-commit-449b645.patch` (GH-117194)
 - `0006-backport-upstream-commit-63765d1.patch` (GH-118393)
 - `0007-faster-convex-vs-mesh.patch`
+- `0008-prefetch-contact-constraints.patch`
 
 
 ## libbacktrace
