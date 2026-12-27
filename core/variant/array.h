@@ -174,6 +174,9 @@ public:
 
 	const void *id() const;
 
+	// Replaces the elements of an array that isn't typed nor read-only.
+	void set_elements(const Variant *const *p_elements, int p_count);
+
 	void set_typed(const ContainerType &p_element_type);
 	void set_typed(uint32_t p_type, const StringName &p_class_name, const Variant &p_script);
 

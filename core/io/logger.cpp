@@ -203,7 +203,19 @@ void RotatedFileLogger::logv(const char *p_format, va_list p_list, bool p_err) {
 		// Strip ANSI escape codes (such as those inserted by `print_rich()`)
 		// before writing to file, as text editors cannot display those
 		// correctly.
-		file->store_string(strip_ansi_regex->sub(String::utf8(buf), "", true));
+		bool is_plain_ascii = len >= 0;
+		bool has_escape_codes = false;
+		for (int i = 0; i < len; i++) {
+			is_plain_ascii = is_plain_ascii && !(buf[i] & 0x80);
+			has_escape_codes = has_escape_codes || buf[i] == '\x1b';
+		}
+		if (has_escape_codes) {
+			file->store_string(strip_ansi_regex->sub(String::utf8(buf), "", true));
+		} else if (is_plain_ascii) {
+			file->store_buffer((const uint8_t *)buf, len);
+		} else {
+			file->store_string(String::utf8(buf));
+		}
 #else
 		file->store_buffer((uint8_t *)buf, len);
 #endif // MODULE_REGEX_ENABLED

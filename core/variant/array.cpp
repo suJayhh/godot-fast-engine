@@ -878,6 +878,18 @@ Array::Array(const Array &p_from, uint32_t p_type, const StringName &p_class_nam
 	assign(p_from);
 }
 
+void Array::set_elements(const Variant *const *p_elements, int p_count) {
+	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
+	ERR_FAIL_COND_MSG(_p->typed.type != Variant::NIL, "Array is typed.");
+	Vector<Variant> elements;
+	elements.resize(p_count);
+	Variant *elements_ptr = elements.ptrw();
+	for (int i = 0; i < p_count; i++) {
+		elements_ptr[i] = *p_elements[i];
+	}
+	_p->array = std::move(elements);
+}
+
 void Array::set_typed(const ContainerType &p_element_type) {
 	set_typed(p_element_type.builtin_type, p_element_type.class_name, p_element_type.script);
 }

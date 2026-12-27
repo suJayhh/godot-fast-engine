@@ -1026,7 +1026,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #ifdef DEBUG_ENABLED
 #define CHECK_INTEGER_DIVISOR(m_op) \
 	if (unlikely(r == 0)) { \
-		err_text = "Division by zero error in operator '" + Variant::get_operator_name(Variant::m_op) + "'."; \
+		err_text = String(Variant::m_op == Variant::OP_MODULE ? "Modulo" : "Division") + " by zero error in operator '" + Variant::get_operator_name(Variant::m_op) + "'."; \
 		OPCODE_BREAK; \
 	}
 #else
@@ -2214,17 +2214,12 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				ip += instr_arg_count;
 
 				int argc = _code_ptr[ip + 1];
-				Array array;
-				array.resize(argc);
-
-				for (int i = 0; i < argc; i++) {
-					array[i] = *(instruction_args[i]);
-				}
+				Variant array;
+				VariantInternal::init_array(&array);
+				VariantInternal::get_array(&array)->set_elements(instruction_args, argc);
 
 				GET_INSTRUCTION_ARG(dst, argc);
-				*dst = Variant(); // Clear potential previous typed array.
-
-				*dst = array;
+				*dst = std::move(array); // This also clears a potential previous typed array.
 
 				ip += 2;
 			}

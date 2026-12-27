@@ -705,8 +705,9 @@ template <typename Left, typename Right>
 class OperatorEvaluatorStringConcat : public CommonEvaluate<OperatorEvaluatorStringConcat<Left, Right>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		const String a(VariantInternalAccessor<Left>::get(left));
-		const String b(VariantInternalAccessor<Right>::get(right));
+		// Only makes new strings for `StringName`s.
+		const String &a = VariantInternalAccessor<Left>::get(left);
+		const String &b = VariantInternalAccessor<Right>::get(right);
 		VariantInternalAccessor<String>::get(r_ret) = a + b;
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
@@ -741,7 +742,7 @@ public:
 			VariantInternalAccessor<String>::get(r_ret) = VariantInternalAccessor<S>::get(left);
 			ERR_FAIL_MSG(vformat("String formatting error: %s.", result));
 		}
-		VariantInternalAccessor<String>::get(r_ret) = result;
+		VariantInternalAccessor<String>::get(r_ret) = std::move(result);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<String>::encode(do_mod(PtrToArg<S>::convert(left), nullptr), r_ret);
@@ -769,7 +770,7 @@ public:
 			VariantInternalAccessor<String>::get(r_ret) = VariantInternalAccessor<S>::get(left);
 			ERR_FAIL_MSG(vformat("String formatting error: %s.", result));
 		}
-		VariantInternalAccessor<String>::get(r_ret) = result;
+		VariantInternalAccessor<String>::get(r_ret) = std::move(result);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<String>::encode(do_mod(PtrToArg<S>::convert(left), PtrToArg<Array>::convert(right), nullptr), r_ret);
@@ -799,7 +800,7 @@ public:
 			VariantInternalAccessor<String>::get(r_ret) = VariantInternalAccessor<S>::get(left);
 			ERR_FAIL_MSG(vformat("String formatting error: %s.", result));
 		}
-		VariantInternalAccessor<String>::get(r_ret) = result;
+		VariantInternalAccessor<String>::get(r_ret) = std::move(result);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<String>::encode(do_mod(PtrToArg<S>::convert(left), PtrToArg<Object *>::convert(right), nullptr), r_ret);
@@ -828,7 +829,7 @@ public:
 			VariantInternalAccessor<String>::get(r_ret) = VariantInternalAccessor<S>::get(left);
 			ERR_FAIL_MSG(vformat("String formatting error: %s.", result));
 		}
-		VariantInternalAccessor<String>::get(r_ret) = result;
+		VariantInternalAccessor<String>::get(r_ret) = std::move(result);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<String>::encode(do_mod(PtrToArg<S>::convert(left), PtrToArg<T>::convert(right), nullptr), r_ret);

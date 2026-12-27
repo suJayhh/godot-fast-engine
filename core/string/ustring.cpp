@@ -318,34 +318,123 @@ void String::append_utf32_unchecked(const Span<char32_t> &p_span) {
 	*(dst + p_span.size()) = _null;
 }
 
-String String::operator+(const String &p_str) const {
+// Same as `Span::find()`.
+static int64_t _find_character(const char32_t *p_characters, int64_t p_size, char32_t p_character, int64_t p_from) {
+	int64_t i = p_from;
+#ifdef MATH_SSE2
+	const __m128i wanted = _mm_set1_epi32(int32_t(p_character));
+	for (; i + 4 <= p_size; i += 4) {
+		const int equal = _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)(p_characters + i)), wanted)));
+		if (equal) {
+			// The index of the lowest bit that is set.
+			static constexpr uint8_t FIRST[16] = { 0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0 };
+			return i + FIRST[equal];
+		}
+	}
+#endif
+	for (; i < p_size; i++) {
+		if (p_characters[i] == p_character) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+// Same as `Span::find_sequence()`, but `p_sequence` can't be empty and it's fine if it's bigger.
+template <typename T>
+static int64_t _find_sequence(const char32_t *p_characters, int64_t p_size, const T *p_sequence, int64_t p_sequence_size, int64_t p_from) {
+	const int64_t end = p_size - p_sequence_size + 1; // The first position in which it doesn't fit.
+	int64_t i = p_from;
+	while (i < end) {
+		i = _find_character(p_characters, end, p_sequence[0], i);
+		if (i < 0) {
+			return -1;
+		}
+		int64_t matching = 1;
+		while (matching < p_sequence_size && p_characters[i + matching] == char32_t(p_sequence[matching])) {
+			matching++;
+		}
+		if (matching == p_sequence_size) {
+			return i;
+		}
+		i++;
+	}
+	return -1;
+}
+
+// Copies a string while leaving space for more characters, which are expected to be appended next.
+static _FORCE_INLINE_ String _copy_with_space(const String &p_string, int p_space) {
+	String res;
+	res.reserve(p_string.length() + p_space + 1);
+	res.append_utf32_unchecked(p_string);
+	return res;
+}
+
+String String::operator+(const String &p_str) const & {
+	if (is_empty()) {
+		return p_str;
+	}
+	if (p_str.is_empty()) {
+		return *this;
+	}
+	const int len = length();
+	const int str_len = p_str.length();
+	String res;
+	res.resize_uninitialized(len + str_len + 1);
+	char32_t *dst = res.ptrw();
+	memcpy(dst, ptr(), len * sizeof(char32_t));
+	memcpy(dst + len, p_str.ptr(), str_len * sizeof(char32_t));
+	dst[len + str_len] = 0;
+	return res;
+}
+
+String String::operator+(const char *p_str) const & {
+	String res = _copy_with_space(*this, strlen(p_str));
+	res += p_str;
+	return res;
+}
+
+String String::operator+(const wchar_t *p_str) const & {
 	String res = *this;
 	res += p_str;
 	return res;
 }
 
-String String::operator+(const char *p_str) const {
-	String res = *this;
+String String::operator+(const char32_t *p_str) const & {
+	String res = _copy_with_space(*this, strlen(p_str));
 	res += p_str;
 	return res;
 }
 
-String String::operator+(const wchar_t *p_str) const {
-	String res = *this;
-	res += p_str;
-	return res;
-}
-
-String String::operator+(const char32_t *p_str) const {
-	String res = *this;
-	res += p_str;
-	return res;
-}
-
-String String::operator+(char32_t p_char) const {
-	String res = *this;
+String String::operator+(char32_t p_char) const & {
+	String res = _copy_with_space(*this, 1);
 	res += p_char;
 	return res;
+}
+
+String String::operator+(const String &p_str) && {
+	*this += p_str;
+	return std::move(*this);
+}
+
+String String::operator+(const char *p_str) && {
+	*this += p_str;
+	return std::move(*this);
+}
+
+String String::operator+(const wchar_t *p_str) && {
+	*this += p_str;
+	return std::move(*this);
+}
+
+String String::operator+(const char32_t *p_str) && {
+	*this += p_str;
+	return std::move(*this);
+}
+
+String String::operator+(char32_t p_char) && {
+	*this += p_char;
+	return std::move(*this);
 }
 
 String operator+(const char *p_chr, const String &p_str) {
@@ -373,6 +462,14 @@ String operator+(char32_t p_chr, const String &p_str) {
 String &String::operator+=(const String &p_str) {
 	if (is_empty()) {
 		*this = p_str;
+		return *this;
+	}
+	if (p_str.is_empty()) {
+		return *this;
+	}
+	if (unlikely(this == &p_str)) {
+		const String copy = p_str; // Appending can move the characters.
+		append_utf32_unchecked(copy);
 		return *this;
 	}
 	append_utf32_unchecked(p_str);
@@ -1542,6 +1639,122 @@ String String::to_lower() const {
 	return lower;
 }
 
+static constexpr uint64_t _powers_of_10[] = {
+	1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL, 100000000ULL, 1000000000ULL,
+	10000000000ULL, 100000000000ULL, 1000000000000ULL, 10000000000000ULL, 100000000000000ULL, 1000000000000000ULL,
+	10000000000000000ULL, 100000000000000000ULL, 1000000000000000000ULL, 10000000000000000000ULL
+};
+
+// Writes the digits before `p_end`, and returns where they begin.
+static _FORCE_INLINE_ char *_write_digits_backwards(uint64_t p_num, char *p_end) {
+	do {
+		const uint64_t next = p_num / 10;
+		*--p_end = '0' + char(p_num - next * 10);
+		p_num = next;
+	} while (p_num);
+	return p_end;
+}
+
+// Writes a number with a fixed amount of decimals, but without the zeros at the end except for the one after the period.
+// Digits are the same as the ones from `snprintf()`, which rounds the exact value to the nearest decimal, and to even if there are two.
+// `r_buffer` must have space for 48 characters. Returns the length, or 0 if the number doesn't fit in the integers that this uses.
+static int _write_fixed(double p_num, int p_decimals, char *r_buffer) {
+	if (p_decimals < 0 || p_decimals >= (int)std_size(_powers_of_10)) {
+		return 0;
+	}
+
+	uint64_t bits;
+	static_assert(sizeof(bits) == sizeof(p_num));
+	memcpy(&bits, &p_num, sizeof(bits));
+
+	const int exponent = (bits >> 52) & 0x7ff;
+	uint64_t mantissa = bits & ((1ULL << 52) - 1);
+	int shift = 1074;
+	if (exponent != 0) {
+		mantissa |= 1ULL << 52;
+		shift = 1075 - exponent;
+	}
+	if (shift <= 0) {
+		return 0; // Too big. It's an integer in this case.
+	}
+
+	// The number is `mantissa / 2^shift`, so multiplying the mantissa by a power of ten and shifting it gives all the digits that are needed.
+	const uint64_t power = _powers_of_10[p_decimals];
+	const uint64_t mantissa_low = mantissa & 0xffffffff;
+	const uint64_t mantissa_high = mantissa >> 32;
+	const uint64_t power_low = power & 0xffffffff;
+	const uint64_t power_high = power >> 32;
+	const uint64_t middle = (mantissa_low * power_low >> 32) + mantissa_high * power_low; // Less than 2^54.
+	const uint64_t middle_low = (middle & 0xffffffff) + mantissa_low * power_high;
+	const uint64_t low = mantissa * power;
+	const uint64_t high = mantissa_high * power_high + (middle >> 32) + (middle_low >> 32);
+
+	uint64_t digits;
+	bool more_than_half;
+	bool exactly_half;
+	if (shift < 64) {
+		if (high >> shift) {
+			return 0;
+		}
+		digits = (high << (64 - shift)) | (low >> shift);
+		const uint64_t remainder = low << (64 - shift);
+		more_than_half = remainder > (1ULL << 63);
+		exactly_half = remainder == (1ULL << 63);
+	} else if (shift == 64) {
+		digits = high;
+		more_than_half = low > (1ULL << 63);
+		exactly_half = low == (1ULL << 63);
+	} else if (shift < 128) {
+		digits = high >> (shift - 64);
+		const uint64_t remainder = high << (128 - shift);
+		more_than_half = remainder > (1ULL << 63) || (remainder == (1ULL << 63) && low != 0);
+		exactly_half = remainder == (1ULL << 63) && low == 0;
+	} else {
+		// The multiplied mantissa is less than 2^117.
+		digits = 0;
+		more_than_half = false;
+		exactly_half = false;
+	}
+	if (digits >= _powers_of_10[std_size(_powers_of_10) - 1]) {
+		return 0;
+	}
+	if (more_than_half || (exactly_half && (digits & 1))) {
+		digits++;
+	}
+
+	char *write = r_buffer;
+	if (bits >> 63) {
+		*write++ = '-';
+	}
+
+	char temp[24];
+	char *temp_end = temp + std_size(temp);
+	const char *integer = _write_digits_backwards(digits / power, temp_end);
+	memcpy(write, integer, temp_end - integer);
+	write += temp_end - integer;
+
+	if (p_decimals > 0) {
+		*write++ = '.';
+		uint64_t decimals = digits % power;
+		int decimals_count = p_decimals;
+		if (decimals == 0) {
+			decimals_count = 1;
+		}
+		while (decimals_count > 1 && decimals % 10 == 0) {
+			decimals /= 10;
+			decimals_count--;
+		}
+		const char *decimals_begin = _write_digits_backwards(decimals, temp_end);
+		for (int i = int(temp_end - decimals_begin); i < decimals_count; i++) {
+			*write++ = '0';
+		}
+		memcpy(write, decimals_begin, temp_end - decimals_begin);
+		write += temp_end - decimals_begin;
+	}
+
+	return int(write - r_buffer);
+}
+
 String String::num(double p_num, int p_decimals) {
 	if (Math::is_nan(p_num)) {
 		return "nan";
@@ -1566,6 +1779,14 @@ String String::num(double p_num, int p_decimals) {
 	}
 	if (p_decimals > MAX_DECIMALS) {
 		p_decimals = MAX_DECIMALS;
+	}
+
+	{
+		char fixed[48];
+		const int length = _write_fixed(p_num, p_decimals, fixed);
+		if (length > 0) {
+			return String::ascii(Span<char>(fixed, length));
+		}
 	}
 
 	char fmt[7];
@@ -1643,6 +1864,16 @@ String String::num_int64(int64_t p_num, int base, bool capitalize_hex) {
 
 	bool sign = p_num < 0;
 
+	if (base == 10) {
+		char digits[24];
+		char *end = digits + std_size(digits);
+		char *begin = _write_digits_backwards(sign ? 0 - uint64_t(p_num) : uint64_t(p_num), end);
+		if (sign) {
+			*--begin = '-';
+		}
+		return String::ascii(Span<char>(begin, end - begin));
+	}
+
 	int64_t n = p_num;
 
 	int chars = 0;
@@ -1680,6 +1911,13 @@ String String::num_int64(int64_t p_num, int base, bool capitalize_hex) {
 
 String String::num_uint64(uint64_t p_num, int base, bool capitalize_hex) {
 	ERR_FAIL_COND_V_MSG(base < 2 || base > 36, "", "Cannot convert to base " + itos(base) + ", since the value is " + (base < 2 ? "less than 2." : "greater than 36."));
+
+	if (base == 10) {
+		char digits[24];
+		char *end = digits + std_size(digits);
+		const char *begin = _write_digits_backwards(p_num, end);
+		return String::ascii(Span<char>(begin, end - begin));
+	}
 
 	uint64_t n = p_num;
 
@@ -3208,10 +3446,10 @@ int String::find(const String &p_str, int p_from) const {
 
 	if (p_str.length() == 1) {
 		// Optimize with single-char implementation.
-		return span().find(p_str[0], p_from);
+		return _find_character(ptr(), len, p_str[0], p_from);
 	}
 
-	return span().find_sequence(p_str.span(), p_from);
+	return _find_sequence(ptr(), len, p_str.ptr(), str_len, p_from);
 }
 
 int String::find(const char *p_str, int p_from) const {
@@ -3229,7 +3467,7 @@ int String::find(const char *p_str, int p_from) const {
 		return find_char(*p_str, p_from); // Optimize with single-char find.
 	}
 
-	return span().find_sequence(Span((const unsigned char *)p_str, str_len), p_from);
+	return _find_sequence(ptr(), len, (const unsigned char *)p_str, str_len, p_from);
 }
 
 int String::find_char(char32_t p_char, int p_from) const {
@@ -3239,7 +3477,7 @@ int String::find_char(char32_t p_char, int p_from) const {
 	if (p_from < 0 || p_from >= length()) {
 		return -1;
 	}
-	return span().find(p_char, p_from);
+	return _find_character(ptr(), length(), p_char, p_from);
 }
 
 int String::findmk(const Vector<String> &p_keys, int p_from, int *r_key) const {
@@ -3674,6 +3912,26 @@ float String::similarity(const String &p_string) const {
 		const char32_t i0 = src[i];
 		const char32_t i1 = src[i + 1];
 
+#ifdef MATH_SSE2
+		if (tgt_size >= 4) {
+			const __m128i first = _mm_set1_epi32(int32_t(i0));
+			const __m128i second = _mm_set1_epi32(int32_t(i1));
+			// Four bigrams at a time. The last ones overlap with the previous ones when there aren't four left.
+			for (int j = 0;; j = MIN(j + 4, tgt_size - 4)) {
+				const __m128i equal = _mm_and_si128(
+						_mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)(tgt + j)), first),
+						_mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)(tgt + j + 1)), second));
+				if (_mm_movemask_epi8(equal)) {
+					inter++;
+					break;
+				}
+				if (j == tgt_size - 4) {
+					break;
+				}
+			}
+			continue;
+		}
+#endif
 		for (int j = 0; j < tgt_size; j++) {
 			if (i0 == tgt[j] && i1 == tgt[j + 1]) {
 				inter++;
@@ -3714,8 +3972,29 @@ bool String::matchn(const String &p_wildcard) const {
 	return _wildcard_match(p_wildcard.get_data(), get_data(), false);
 }
 
+static String _replace_all(const String &p_this, const Span<char32_t> &p_key, const Span<char32_t> &p_with);
+
+// Same as `r_string = r_string.replace(p_placeholder.replace("_", p_key), p_value)`. `r_buffer` is only there to reuse its memory.
+static void _replace_placeholder(String &r_string, const String &p_placeholder, const String &p_key, const String &p_value, LocalVector<char32_t> &r_buffer) {
+	r_buffer.clear();
+	const Span<char32_t> key = p_key.span();
+	for (const char32_t c : p_placeholder.span()) {
+		if (c == '_') {
+			const uint32_t from = r_buffer.size();
+			r_buffer.resize_uninitialized(from + key.size());
+			if (!key.is_empty()) {
+				memcpy(r_buffer.ptr() + from, key.ptr(), key.size() * sizeof(char32_t));
+			}
+		} else {
+			r_buffer.push_back(c);
+		}
+	}
+	r_string = _replace_all(r_string, r_buffer.span(), p_value.span());
+}
+
 String String::format(const Variant &values, const String &placeholder) const {
 	String new_string = *this;
+	LocalVector<char32_t> buffer;
 
 	if (values.get_type() == Variant::ARRAY) {
 		Array values_arr = values;
@@ -3728,7 +4007,7 @@ String String::format(const Variant &values, const String &placeholder) const {
 					String key = value_arr[0];
 					String val = value_arr[1];
 
-					new_string = new_string.replace(placeholder.replace("_", key), val);
+					_replace_placeholder(new_string, placeholder, key, val, buffer);
 				} else {
 					ERR_PRINT(vformat("Invalid format: the inner Array at index %d needs to contain only 2 elements, as a key-value pair.", i).ascii().get_data());
 				}
@@ -3736,7 +4015,7 @@ String String::format(const Variant &values, const String &placeholder) const {
 				String val = values_arr[i];
 
 				if (placeholder.contains_char('_')) {
-					new_string = new_string.replace(placeholder.replace("_", String::num_int64(i)), val);
+					_replace_placeholder(new_string, placeholder, String::num_int64(i), val, buffer);
 				} else {
 					new_string = new_string.replace_first(placeholder, val);
 				}
@@ -3746,7 +4025,7 @@ String String::format(const Variant &values, const String &placeholder) const {
 		Dictionary d = values;
 
 		for (const KeyValue<Variant, Variant> &kv : d) {
-			new_string = new_string.replace(placeholder.replace("_", kv.key), kv.value);
+			_replace_placeholder(new_string, placeholder, kv.key, kv.value, buffer);
 		}
 	} else if (values.get_type() == Variant::OBJECT) {
 		Object *obj = values.get_validated_object();
@@ -3756,7 +4035,7 @@ String String::format(const Variant &values, const String &placeholder) const {
 		obj->get_property_list(&props);
 
 		for (const PropertyInfo &E : props) {
-			new_string = new_string.replace(placeholder.replace("_", E.name), obj->get(E.name));
+			_replace_placeholder(new_string, placeholder, E.name, obj->get(E.name), buffer);
 		}
 	} else {
 		ERR_PRINT(String("Invalid type: use Array, Dictionary or Object.").ascii().get_data());
@@ -3765,51 +4044,52 @@ String String::format(const Variant &values, const String &placeholder) const {
 	return new_string;
 }
 
-static String _replace_common(const String &p_this, const String &p_key, const String &p_with, bool p_case_insensitive) {
-	if (p_key.is_empty() || p_this.is_empty()) {
-		return p_this;
+// Where the matches are, without allocating memory if there are just a few of them.
+struct ReplaceMatches {
+	static constexpr uint32_t MAX_LOCAL = 16;
+	int local[MAX_LOCAL];
+	LocalVector<int> all;
+	uint32_t count = 0;
+
+	_FORCE_INLINE_ void add(int p_position) {
+		if (count < MAX_LOCAL) {
+			local[count] = p_position;
+		} else {
+			if (count == MAX_LOCAL) {
+				all.resize_uninitialized(MAX_LOCAL);
+				memcpy(all.ptr(), local, sizeof(local));
+			}
+			all.push_back(p_position);
+		}
+		count++;
 	}
 
-	const size_t key_length = p_key.length();
+	_FORCE_INLINE_ Span<int> span() const { return Span<int>(count > MAX_LOCAL ? all.ptr() : local, count); }
+};
 
-	int search_from = 0;
-	int result = 0;
-
-	LocalVector<int> found;
-
-	while ((result = (p_case_insensitive ? p_this.findn(p_key, search_from) : p_this.find(p_key, search_from))) >= 0) {
-		found.push_back(result);
-		ERR_FAIL_COND_V_MSG((result + key_length) > INT32_MAX, p_this, "Key length too long");
-		search_from = result + key_length;
-	}
-
-	if (found.is_empty()) {
-		return p_this;
-	}
-
+static String _replace_matches(const String &p_this, const ReplaceMatches &p_matches, int p_key_length, const Span<char32_t> &p_with) {
 	String new_string;
 
-	const int with_length = p_with.length();
+	const int with_length = p_with.size();
 	const int old_length = p_this.length();
 
-	new_string.resize_uninitialized(old_length + int(found.size()) * (with_length - key_length) + 1);
+	new_string.resize_uninitialized(old_length + int(p_matches.count) * (with_length - p_key_length) + 1);
 
 	char32_t *new_ptrw = new_string.ptrw();
 	const char32_t *old_ptr = p_this.ptr();
-	const char32_t *with_ptr = p_with.ptr();
 
 	int last_pos = 0;
 
-	for (const int &pos : found) {
+	for (const int &pos : p_matches.span()) {
 		if (last_pos != pos) {
 			memcpy(new_ptrw, old_ptr + last_pos, (pos - last_pos) * sizeof(char32_t));
 			new_ptrw += (pos - last_pos);
 		}
 		if (with_length) {
-			memcpy(new_ptrw, with_ptr, with_length * sizeof(char32_t));
+			memcpy(new_ptrw, p_with.ptr(), with_length * sizeof(char32_t));
 			new_ptrw += with_length;
 		}
-		last_pos = pos + key_length;
+		last_pos = pos + p_key_length;
 	}
 
 	if (last_pos != old_length) {
@@ -3820,6 +4100,58 @@ static String _replace_common(const String &p_this, const String &p_key, const S
 	*new_ptrw = 0;
 
 	return new_string;
+}
+
+static String _replace_all(const String &p_this, const Span<char32_t> &p_key, const Span<char32_t> &p_with) {
+	const Span<char32_t> characters = p_this.span();
+	const int64_t key_length = p_key.size();
+	const int64_t last_position = int64_t(characters.size()) - key_length;
+
+	if (key_length == 0 || last_position < 0) {
+		return p_this;
+	}
+
+	ReplaceMatches matches;
+	int64_t search_from = 0;
+	while (search_from <= last_position) {
+		const int64_t result = _find_sequence(characters.ptr(), characters.size(), p_key.ptr(), key_length, search_from);
+		if (result < 0) {
+			break;
+		}
+		matches.add(result);
+		search_from = result + key_length;
+	}
+
+	if (matches.count == 0) {
+		return p_this;
+	}
+	return _replace_matches(p_this, matches, key_length, p_with);
+}
+
+static String _replace_common(const String &p_this, const String &p_key, const String &p_with, bool p_case_insensitive) {
+	if (!p_case_insensitive) {
+		return _replace_all(p_this, p_key.span(), p_with.span());
+	}
+
+	if (p_key.is_empty() || p_this.is_empty()) {
+		return p_this;
+	}
+
+	const int key_length = p_key.length();
+
+	int search_from = 0;
+	int result = 0;
+
+	ReplaceMatches matches;
+	while ((result = p_this.findn(p_key, search_from)) >= 0) {
+		matches.add(result);
+		search_from = result + key_length;
+	}
+
+	if (matches.count == 0) {
+		return p_this;
+	}
+	return _replace_matches(p_this, matches, key_length, p_with.span());
 }
 
 static String _replace_common(const String &p_this, char const *p_key, char const *p_with, bool p_case_insensitive) {
@@ -5823,8 +6155,14 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					in_decimals = false;
 					selected_index = -1;
 					break;
-				default:
-					formatted += c;
+				default: {
+					// Add all the characters until the next format at once.
+					const char32_t *begin = self;
+					while (self[1] && self[1] != '%') {
+						self++;
+					}
+					formatted.append_utf32(Span<char32_t>(begin, self - begin + 1));
+				} break;
 			}
 		}
 	}

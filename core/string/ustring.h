@@ -335,11 +335,18 @@ public:
 
 	bool operator==(const String &p_str) const;
 	bool operator!=(const String &p_str) const;
-	String operator+(const String &p_str) const;
-	String operator+(const char *p_char) const;
-	String operator+(const wchar_t *p_char) const;
-	String operator+(const char32_t *p_char) const;
-	String operator+(char32_t p_char) const;
+	String operator+(const String &p_str) const &;
+	String operator+(const char *p_char) const &;
+	String operator+(const wchar_t *p_char) const &;
+	String operator+(const char32_t *p_char) const &;
+	String operator+(char32_t p_char) const &;
+
+	// Append to temporary strings, so that concatenating several strings doesn't need a new one for each of them.
+	String operator+(const String &p_str) &&;
+	String operator+(const char *p_char) &&;
+	String operator+(const wchar_t *p_char) &&;
+	String operator+(const char32_t *p_char) &&;
+	String operator+(char32_t p_char) &&;
 
 	String &operator+=(const String &);
 	String &operator+=(char32_t p_char);
