@@ -357,6 +357,19 @@ protected:
 	virtual void _remove_animation(const StringName &p_name);
 	virtual void _rename_animation(const StringName &p_from_name, const StringName &p_to_name);
 
+	/* ---- Memory used on every frame ---- */
+	// Mixers go through lots of small objects, and when there are many mixers most of those are not going to be in the CPU caches.
+	// Requesting all of them at once is much faster than waiting for one after another.
+	// The addresses only are hints, so it's not a problem if they aren't valid anymore.
+	static constexpr uint32_t MAX_FRAME_ADDRESSES = 96;
+	LocalVector<const void *> frame_addresses;
+	mutable bool frame_addresses_dirty = true;
+
+	static void _add_frame_addresses(LocalVector<const void *> &r_addresses, const void *p_begin, size_t p_size);
+	virtual void _get_frame_addresses(LocalVector<const void *> &r_addresses) const;
+	void _update_frame_addresses();
+	void _prefetch_frame_addresses() const;
+
 	/* ---- Blending processor ---- */
 	virtual void _process_animation(double p_delta, bool p_update_only = false);
 

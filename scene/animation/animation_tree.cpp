@@ -872,6 +872,7 @@ void AnimationTree::_update_properties() const {
 
 	// if properties are dirty, so is the validation state.
 	validation_dirty = true;
+	frame_addresses_dirty = true;
 	properties.clear();
 	instance_map.clear();
 	instance_paths.clear();
@@ -917,7 +918,38 @@ void AnimationTree::_update_properties() const {
 	const_cast<AnimationTree *>(this)->notify_property_list_changed();
 }
 
+void AnimationTree::_get_frame_addresses(LocalVector<const void *> &r_addresses) const {
+	_add_frame_addresses(r_addresses, &root_animation_node, (const uint8_t *)(&instance_paths) - (const uint8_t *)(&root_animation_node));
+	_add_frame_addresses(r_addresses, instance_map.get_metadata_address(), 1);
+
+	for (const KeyValue<StringName, AnimationNodeInstance> &E : instance_map) {
+		const AnimationNodeInstance &instance = E.value;
+		if (!instance.blended) {
+			continue; // Isn't in use.
+		}
+
+		_add_frame_addresses(r_addresses, &instance, (const uint8_t *)(&instance.path + 1) - (const uint8_t *)(&instance));
+		_add_frame_addresses(r_addresses, &instance.cached_animation, sizeof(instance.cached_animation) + sizeof(instance.cached_animation_version));
+		_add_frame_addresses(r_addresses, instance.parameter_ptrs_by_slot.ptr(), instance.parameter_ptrs_by_slot.size() * sizeof(Variant *));
+		_add_frame_addresses(r_addresses, instance.connection_instances.ptr(), instance.connection_instances.size() * sizeof(AnimationNodeInstance *));
+		_add_frame_addresses(r_addresses, instance.track_weights.ptr(), instance.track_weights.size() * sizeof(real_t));
+		if (!instance.child_instances.is_empty()) {
+			_add_frame_addresses(r_addresses, instance.child_instances.get_metadata_address(), 1);
+			_add_frame_addresses(r_addresses, instance.child_instances.get_elements_address(), 1);
+		}
+		for (const Variant *parameter : instance.parameter_ptrs_by_slot) {
+			if (parameter) {
+				_add_frame_addresses(r_addresses, parameter, sizeof(Variant));
+			}
+		}
+	}
+
+	AnimationMixer::_get_frame_addresses(r_addresses);
+}
+
 void AnimationTree::_update_connections() {
+	frame_addresses_dirty = true;
+
 	for (KeyValue<StringName, AnimationNodeInstance> &E : instance_map) {
 		AnimationNodeInstance &parent_instance = E.value;
 

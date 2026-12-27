@@ -33,7 +33,7 @@
 #include "core/math/aabb.h"
 #include "core/math/basis.h"
 #include "core/math/plane.h"
-#include "core/math/simd_config.h"
+#include "core/math/simd_matrix3.h"
 #include "core/templates/vector.h"
 
 struct [[nodiscard]] Transform3D {
@@ -177,28 +177,8 @@ constexpr Transform3D Transform3D::operator/(real_t p_val) const {
 
 _FORCE_INLINE_ Transform3D Transform3D::operator*(const Transform3D &p_transform) const {
 #ifdef MATH_SSE2
-	// The order of the operations is the same as in the generic version, so the result is exactly the same too.
-	// Each load and store but the last ones also covers the first component of the next vector.
-	const __m128 row_0 = _mm_loadu_ps(&p_transform.basis.rows[0].x);
-	const __m128 row_1 = _mm_loadu_ps(&p_transform.basis.rows[1].x);
-	const __m128 row_2 = _mm_loadu_ps(&p_transform.basis.rows[2].x);
-	const Vector3 &other_origin = p_transform.origin;
-
-	__m128 result[3];
-	Vector3 result_origin;
-	for (int i = 0; i < 3; i++) {
-		const Vector3 &row = basis.rows[i];
-		result[i] = _mm_add_ps(_mm_add_ps(_mm_mul_ps(row_0, _mm_set1_ps(row.x)), _mm_mul_ps(row_1, _mm_set1_ps(row.y))), _mm_mul_ps(row_2, _mm_set1_ps(row.z)));
-	}
-	result_origin.x = basis.rows[0].x * other_origin.x + basis.rows[0].y * other_origin.y + basis.rows[0].z * other_origin.z + origin.x;
-	result_origin.y = basis.rows[1].x * other_origin.x + basis.rows[1].y * other_origin.y + basis.rows[1].z * other_origin.z + origin.y;
-	result_origin.z = basis.rows[2].x * other_origin.x + basis.rows[2].y * other_origin.y + basis.rows[2].z * other_origin.z + origin.z;
-
 	Transform3D ret;
-	_mm_storeu_ps(&ret.basis.rows[0].x, result[0]);
-	_mm_storeu_ps(&ret.basis.rows[1].x, result[1]);
-	_mm_storeu_ps(&ret.basis.rows[2].x, result[2]);
-	ret.origin = result_origin;
+	SIMDMatrix3::multiply_with_origin(&basis.rows[0].x, &p_transform.basis.rows[0].x, &ret.basis.rows[0].x);
 	return ret;
 #else
 	return Transform3D(basis * p_transform.basis, xform(p_transform.origin));

@@ -33,8 +33,31 @@
 #include "core/string/ustring.h"
 
 void Transform3D::affine_invert() {
+#ifdef MATH_SSE2
+	real_t *values = &basis.rows[0].x;
+	const __m128 last_block = _mm_loadu_ps(values + 8);
+	__m128 columns[3];
+	const real_t determinant = SIMDMatrix3::invert_unscaled(_mm_loadu_ps(values), _mm_loadu_ps(values + 4), last_block, columns[0], columns[1], columns[2]);
+#ifdef MATH_CHECKS
+	ERR_FAIL_COND(determinant == 0);
+#endif
+	const __m128 scale = _mm_set1_ps(1.0f / determinant);
+	for (__m128 &column : columns) {
+		column = _mm_mul_ps(column, scale);
+	}
+
+	const __m128 negated = _mm_xor_ps(last_block, _mm_set1_ps(-0.0f));
+	const __m128 inverted_origin = SIMDMatrix3::combine(columns[0], columns[1], columns[2],
+			_mm_shuffle_ps(negated, negated, _MM_SHUFFLE(1, 1, 1, 1)),
+			_mm_shuffle_ps(negated, negated, _MM_SHUFFLE(2, 2, 2, 2)),
+			_mm_shuffle_ps(negated, negated, _MM_SHUFFLE(3, 3, 3, 3)));
+
+	const __m128 last = SIMDMatrix3::store_first_blocks_by_columns(values, columns[0], columns[1], columns[2]);
+	_mm_storeu_ps(values + 8, _mm_move_ss(_mm_shuffle_ps(inverted_origin, inverted_origin, _MM_SHUFFLE(2, 1, 0, 0)), last));
+#else
 	basis.invert();
 	origin = basis.xform(-origin);
+#endif
 }
 
 Transform3D Transform3D::affine_inverse() const {

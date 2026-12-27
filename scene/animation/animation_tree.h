@@ -467,6 +467,8 @@ private:
 	mutable bool properties_dirty = true;
 	mutable bool validation_dirty = true;
 
+	virtual void _get_frame_addresses(LocalVector<const void *> &r_addresses) const override;
+
 	void _update_properties() const;
 	void _update_connections();
 	void _add_validation_error(const StringName &p_path, const String &p_error, int p_input_index = -1) const;

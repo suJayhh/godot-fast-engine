@@ -351,6 +351,12 @@ public:
 
 	void force_update_transform();
 
+	// The memory that changing the transform goes through, only meant for prefetching.
+	_FORCE_INLINE_ Span<uint8_t> get_transform_memory() const {
+		const uint8_t *begin = (const uint8_t *)&data.global_transform;
+		return Span<uint8_t>(begin, (const uint8_t *)(&data.node3d_children + 1) - begin);
+	}
+
 	void set_visibility_parent(const NodePath &p_path);
 	NodePath get_visibility_parent() const;
 

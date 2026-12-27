@@ -37,6 +37,17 @@
 	(rows[row1][col1] * rows[row2][col2] - rows[row1][col2] * rows[row2][col1])
 
 void Basis::invert() {
+#ifdef MATH_SSE2
+	real_t *values = &rows[0].x;
+	__m128 columns[3];
+	const real_t determinant = SIMDMatrix3::invert_unscaled(_mm_loadu_ps(values), _mm_loadu_ps(values + 4), _mm_load_ss(values + 8), columns[0], columns[1], columns[2]);
+#ifdef MATH_CHECKS
+	ERR_FAIL_COND(determinant == 0);
+#endif
+	const __m128 scale = _mm_set1_ps(1.0f / determinant);
+	const __m128 last = SIMDMatrix3::store_first_blocks_by_columns(values, _mm_mul_ps(columns[0], scale), _mm_mul_ps(columns[1], scale), _mm_mul_ps(columns[2], scale));
+	_mm_store_ss(values + 8, last);
+#else
 	real_t co[3] = {
 		cofac(1, 1, 2, 2), cofac(1, 2, 2, 0), cofac(1, 0, 2, 1)
 	};
@@ -51,6 +62,7 @@ void Basis::invert() {
 	set(co[0] * s, cofac(0, 2, 2, 1) * s, cofac(0, 1, 1, 2) * s,
 			co[1] * s, cofac(0, 0, 2, 2) * s, cofac(0, 2, 1, 0) * s,
 			co[2] * s, cofac(0, 1, 2, 0) * s, cofac(0, 0, 1, 1) * s);
+#endif
 }
 
 void Basis::orthonormalize() {
@@ -655,6 +667,77 @@ Vector3 Basis::get_euler(EulerOrder p_order) const {
 }
 
 void Basis::set_euler(const Vector3 &p_euler, EulerOrder p_order) {
+#ifdef MATH_SSE2
+	const real_t cx = Math::cos(p_euler.x);
+	const real_t sx = Math::sin(p_euler.x);
+	const real_t cy = Math::cos(p_euler.y);
+	const real_t sy = Math::sin(p_euler.y);
+	const real_t cz = Math::cos(p_euler.z);
+	const real_t sz = Math::sin(p_euler.z);
+
+	// The same matrices as in the generic version. Even though most of the values are constants they have to be operated
+	// with, as the sign of the zeros in the result depends on it.
+#define XMAT(X) X(1, 0, 0, 0), X(0, cx, -sx, 1), X(0, sx, cx, 2)
+#define YMAT(X) X(cy, 0, sy, 0), X(0, 1, 0, 1), X(-sy, 0, cy, 2)
+#define ZMAT(X) X(cz, -sz, 0, 0), X(sz, cz, 0, 1), X(0, 0, 1, 2)
+#define ROW(m_x, m_y, m_z, m_row) _mm_setr_ps(m_x, m_y, m_z, 0)
+#define ROW_BY_RIGHT(m_x, m_y, m_z, m_row) SIMDMatrix3::combine(right[0], right[1], right[2], real_t(m_x), real_t(m_y), real_t(m_z))
+#define ROW_BY_LAST(m_x, m_y, m_z, m_row) SIMDMatrix3::multiply_row(ROW_BY_RIGHT(m_x, m_y, m_z, m_row), last[0], last[1], last[2])
+
+// (first * second) * third
+#define MULTIPLY(m_first, m_second, m_third) \
+	{ \
+		const __m128 right[3] = { m_second(ROW) }; \
+		const __m128 last[3] = { m_third(ROW) }; \
+		const __m128 ret[3] = { m_first(ROW_BY_LAST) }; \
+		SIMDMatrix3::store_first_blocks(&rows[0].x, ret[0], ret[1], ret[2]); \
+		_mm_store_ss(&rows[2].z, _mm_movehl_ps(ret[2], ret[2])); \
+	}
+
+	switch (p_order) {
+		case EulerOrder::XYZ: {
+			// This one is multiplied in a different order.
+			__m128 yz[3];
+			{
+				const __m128 right[3] = { ZMAT(ROW) };
+				const __m128 ret[3] = { YMAT(ROW_BY_RIGHT) };
+				yz[0] = ret[0];
+				yz[1] = ret[1];
+				yz[2] = ret[2];
+			}
+			const __m128(&right)[3] = yz;
+			const __m128 ret[3] = { XMAT(ROW_BY_RIGHT) };
+			SIMDMatrix3::store_first_blocks(&rows[0].x, ret[0], ret[1], ret[2]);
+			_mm_store_ss(&rows[2].z, _mm_movehl_ps(ret[2], ret[2]));
+		} break;
+		case EulerOrder::XZY: {
+			MULTIPLY(XMAT, ZMAT, YMAT)
+		} break;
+		case EulerOrder::YXZ: {
+			MULTIPLY(YMAT, XMAT, ZMAT)
+		} break;
+		case EulerOrder::YZX: {
+			MULTIPLY(YMAT, ZMAT, XMAT)
+		} break;
+		case EulerOrder::ZXY: {
+			MULTIPLY(ZMAT, XMAT, YMAT)
+		} break;
+		case EulerOrder::ZYX: {
+			MULTIPLY(ZMAT, YMAT, XMAT)
+		} break;
+		default: {
+			ERR_FAIL_MSG("Invalid Euler order parameter.");
+		}
+	}
+
+#undef XMAT
+#undef YMAT
+#undef ZMAT
+#undef ROW
+#undef ROW_BY_RIGHT
+#undef ROW_BY_LAST
+#undef MULTIPLY
+#else
 	real_t c, s;
 
 	c = Math::cos(p_euler.x);
@@ -692,6 +775,7 @@ void Basis::set_euler(const Vector3 &p_euler, EulerOrder p_order) {
 			ERR_FAIL_MSG("Invalid Euler order parameter.");
 		}
 	}
+#endif
 }
 
 bool Basis::is_equal_approx(const Basis &p_basis) const {
@@ -833,9 +917,16 @@ void Basis::set_quaternion(const Quaternion &p_quaternion) {
 	real_t wx = p_quaternion.w * xs, wy = p_quaternion.w * ys, wz = p_quaternion.w * zs;
 	real_t xx = p_quaternion.x * xs, xy = p_quaternion.x * ys, xz = p_quaternion.x * zs;
 	real_t yy = p_quaternion.y * ys, yz = p_quaternion.y * zs, zz = p_quaternion.z * zs;
+#ifdef MATH_SSE2
+	SIMDMatrix3::store(&rows[0].x,
+			1.0f - (yy + zz), xy - wz, xz + wy,
+			xy + wz, 1.0f - (xx + zz), yz - wx,
+			xz - wy, yz + wx, 1.0f - (xx + yy));
+#else
 	set(1.0f - (yy + zz), xy - wz, xz + wy,
 			xy + wz, 1.0f - (xx + zz), yz - wx,
 			xz - wy, yz + wx, 1.0f - (xx + yy));
+#endif
 }
 
 void Basis::set_axis_angle(const Vector3 &p_axis, real_t p_angle) {
@@ -845,6 +936,22 @@ void Basis::set_axis_angle(const Vector3 &p_axis, real_t p_angle) {
 #endif
 	Vector3 axis_sq(p_axis.x * p_axis.x, p_axis.y * p_axis.y, p_axis.z * p_axis.z);
 	real_t cosine = Math::cos(p_angle);
+#ifdef MATH_SSE2
+	const real_t sin_angle = Math::sin(p_angle);
+	const real_t one_minus_cosine = 1 - cosine;
+
+	const real_t xy = p_axis.x * p_axis.y * one_minus_cosine;
+	const real_t xz = p_axis.x * p_axis.z * one_minus_cosine;
+	const real_t yz = p_axis.y * p_axis.z * one_minus_cosine;
+	const real_t x_sine = p_axis.x * sin_angle;
+	const real_t y_sine = p_axis.y * sin_angle;
+	const real_t z_sine = p_axis.z * sin_angle;
+
+	SIMDMatrix3::store(&rows[0].x,
+			axis_sq.x + cosine * (1.0f - axis_sq.x), xy - z_sine, xz + y_sine,
+			xy + z_sine, axis_sq.y + cosine * (1.0f - axis_sq.y), yz - x_sine,
+			xz - y_sine, yz + x_sine, axis_sq.z + cosine * (1.0f - axis_sq.z));
+#else
 	rows[0][0] = axis_sq.x + cosine * (1.0f - axis_sq.x);
 	rows[1][1] = axis_sq.y + cosine * (1.0f - axis_sq.y);
 	rows[2][2] = axis_sq.z + cosine * (1.0f - axis_sq.z);
@@ -866,6 +973,7 @@ void Basis::set_axis_angle(const Vector3 &p_axis, real_t p_angle) {
 	zyxs = p_axis.x * sine;
 	rows[1][2] = xyzt - zyxs;
 	rows[2][1] = xyzt + zyxs;
+#endif
 }
 
 void Basis::set_axis_angle_scale(const Vector3 &p_axis, real_t p_angle, const Vector3 &p_scale) {
@@ -886,6 +994,9 @@ void Basis::set_quaternion_scale(const Quaternion &p_quaternion, const Vector3 &
 // This also sets the non-diagonal elements to 0, which is misleading from the
 // name, so we want this method to be private. Use `from_scale` externally.
 void Basis::_set_diagonal(const Vector3 &p_diag) {
+#ifdef MATH_SSE2
+	SIMDMatrix3::store(&rows[0].x, p_diag.x, 0, 0, 0, p_diag.y, 0, 0, 0, p_diag.z);
+#else
 	rows[0][0] = p_diag.x;
 	rows[0][1] = 0;
 	rows[0][2] = 0;
@@ -897,6 +1008,7 @@ void Basis::_set_diagonal(const Vector3 &p_diag) {
 	rows[2][0] = 0;
 	rows[2][1] = 0;
 	rows[2][2] = p_diag.z;
+#endif
 }
 
 Basis Basis::lerp(const Basis &p_to, real_t p_weight) const {

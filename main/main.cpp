@@ -4962,6 +4962,9 @@ bool Main::iteration() {
 	XRServer::get_singleton()->_process();
 #endif // XR_DISABLED
 
+	// Reading the time isn't free, so use the same value for things that happen one after the other.
+	uint64_t process_begin = 0;
+
 	GodotProfileZoneGrouped(_profile_zone, "physics");
 	for (int iters = 0; iters < advance.physics_steps; ++iters) {
 		GodotProfileZone("Physics Step");
@@ -4973,7 +4976,7 @@ bool Main::iteration() {
 		Engine::get_singleton()->_in_physics = true;
 		Engine::get_singleton()->_physics_frames++;
 
-		const uint64_t physics_begin = iters == 0 ? ticks : OS::get_singleton()->get_ticks_usec();
+		const uint64_t physics_begin = iters == 0 ? ticks : process_begin;
 
 		// Prepare the fixed timestep interpolated nodes BEFORE they are updated
 		// by the physics server, otherwise the current and previous transforms
@@ -5008,20 +5011,30 @@ bool Main::iteration() {
 		}
 
 #if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
-		uint64_t navigation_begin = OS::get_singleton()->get_ticks_usec();
-
+		bool navigation_needed = false;
 #ifndef NAVIGATION_2D_DISABLED
-		GodotProfileZoneGrouped(_profile_zone, "NavigationServer2D::physics_process");
-		NavigationServer2D::get_singleton()->physics_process(physics_step * time_scale);
+		navigation_needed = navigation_needed || NavigationServer2D::get_singleton()->is_physics_process_needed();
 #endif // NAVIGATION_2D_DISABLED
 #ifndef NAVIGATION_3D_DISABLED
-		GodotProfileZoneGrouped(_profile_zone, "NavigationServer3D::physics_process");
-		NavigationServer3D::get_singleton()->physics_process(physics_step * time_scale);
+		navigation_needed = navigation_needed || NavigationServer3D::get_singleton()->is_physics_process_needed();
 #endif // NAVIGATION_3D_DISABLED
 
-		const uint64_t navigation_ticks = OS::get_singleton()->get_ticks_usec() - navigation_begin;
-		navigation_process_ticks = MAX(navigation_process_ticks, navigation_ticks); // keep the largest one for reference
-		navigation_process_max = MAX(navigation_ticks, navigation_process_max);
+		if (navigation_needed) {
+			uint64_t navigation_begin = OS::get_singleton()->get_ticks_usec();
+
+#ifndef NAVIGATION_2D_DISABLED
+			GodotProfileZoneGrouped(_profile_zone, "NavigationServer2D::physics_process");
+			NavigationServer2D::get_singleton()->physics_process(physics_step * time_scale);
+#endif // NAVIGATION_2D_DISABLED
+#ifndef NAVIGATION_3D_DISABLED
+			GodotProfileZoneGrouped(_profile_zone, "NavigationServer3D::physics_process");
+			NavigationServer3D::get_singleton()->physics_process(physics_step * time_scale);
+#endif // NAVIGATION_3D_DISABLED
+
+			const uint64_t navigation_ticks = OS::get_singleton()->get_ticks_usec() - navigation_begin;
+			navigation_process_ticks = MAX(navigation_process_ticks, navigation_ticks); // keep the largest one for reference
+			navigation_process_max = MAX(navigation_ticks, navigation_process_max);
+		}
 
 		message_queue->flush();
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
@@ -5043,7 +5056,8 @@ bool Main::iteration() {
 		GodotProfileZoneGrouped(_profile_zone, "main loop iteration end");
 		OS::get_singleton()->get_main_loop()->iteration_end();
 
-		const uint64_t physics_ticks = OS::get_singleton()->get_ticks_usec() - physics_begin;
+		process_begin = OS::get_singleton()->get_ticks_usec();
+		const uint64_t physics_ticks = process_begin - physics_begin;
 		physics_process_ticks = MAX(physics_process_ticks, physics_ticks); // keep the largest one for reference
 		physics_process_max = MAX(physics_ticks, physics_process_max);
 
@@ -5052,9 +5066,12 @@ bool Main::iteration() {
 
 	if (Input::get_singleton()->is_agile_input_event_flushing()) {
 		Input::get_singleton()->flush_buffered_events();
+		process_begin = 0;
 	}
 
-	uint64_t process_begin = OS::get_singleton()->get_ticks_usec();
+	if (process_begin == 0) {
+		process_begin = OS::get_singleton()->get_ticks_usec();
+	}
 
 	GodotProfileZoneGrouped(_profile_zone, "process");
 	if (OS::get_singleton()->get_main_loop()->process(process_step * time_scale)) {

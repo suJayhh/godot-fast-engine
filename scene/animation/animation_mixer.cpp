@@ -35,7 +35,9 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/prefetch.h"
 #include "core/string/string_name.h"
+#include "core/variant/variant_internal.h"
 #include "scene/2d/audio_stream_player_2d.h"
 #include "scene/animation/animation_player.h"
 #include "scene/audio/audio_stream_player.h"
@@ -1004,6 +1006,7 @@ bool AnimationMixer::_update_caches() {
 	track_count = idx;
 
 	cache_valid = true;
+	frame_addresses_dirty = true;
 
 	return true;
 }
@@ -1012,7 +1015,80 @@ bool AnimationMixer::_update_caches() {
 /* -- Blending processor ---------------------- */
 /* -------------------------------------------- */
 
+void AnimationMixer::_add_frame_addresses(LocalVector<const void *> &r_addresses, const void *p_begin, size_t p_size) {
+	if (!p_begin || p_size == 0) {
+		return;
+	}
+	constexpr uintptr_t LINE_SIZE = 64;
+	const uintptr_t end = uintptr_t(p_begin) + p_size;
+	for (uintptr_t line = uintptr_t(p_begin) & ~(LINE_SIZE - 1); line < end; line += LINE_SIZE) {
+		if (r_addresses.size() >= MAX_FRAME_ADDRESSES) {
+			return;
+		}
+		if (!r_addresses.has((const void *)line)) {
+			r_addresses.push_back((const void *)line);
+		}
+	}
+}
+
+void AnimationMixer::_get_frame_addresses(LocalVector<const void *> &r_addresses) const {
+	_add_frame_addresses(r_addresses, &root_motion_cache, (const uint8_t *)(&deterministic + 1) - (const uint8_t *)(&root_motion_cache));
+	_add_frame_addresses(r_addresses, animation_instances.ptr(), MIN(animation_instances.get_capacity(), 4u) * sizeof(AnimationInstance));
+	_add_frame_addresses(r_addresses, animation_track_num_to_track_cache.get_metadata_address(), 1);
+	_add_frame_addresses(r_addresses, animation_track_num_to_track_cache.get_elements_address(), 1);
+	_add_frame_addresses(r_addresses, track_cache.get_elements_address(), track_cache.size() * sizeof(KeyValue<Animation::TrackCacheID, TrackCache *>));
+	for (const KeyValue<Ref<Animation>, LocalVector<TrackCache *>> &K : animation_track_num_to_track_cache) {
+		_add_frame_addresses(r_addresses, K.value.ptr(), K.value.size() * sizeof(TrackCache *));
+	}
+
+	for (const KeyValue<Animation::TrackCacheID, TrackCache *> &K : track_cache) {
+		size_t size = sizeof(TrackCache);
+		if (K.value->type == Animation::TYPE_POSITION_3D) {
+			size = sizeof(TrackCacheTransform);
+		} else if (K.value->type == Animation::TYPE_VALUE) {
+			size = sizeof(TrackCacheValue);
+		}
+		_add_frame_addresses(r_addresses, K.value, size);
+	}
+
+	// The targets.
+	for (const KeyValue<Animation::TrackCacheID, TrackCache *> &K : track_cache) {
+		if (r_addresses.size() >= MAX_FRAME_ADDRESSES) {
+			break;
+		}
+		const Object *object = ObjectDB::get_instance(K.value->object_id);
+		if (!object) {
+			continue;
+		}
+		_add_frame_addresses(r_addresses, object, 256);
+#ifndef _3D_DISABLED
+		const Node3D *node_3d = Object::cast_to<Node3D>(object);
+		if (node_3d) {
+			const Span<uint8_t> transform_memory = node_3d->get_transform_memory();
+			_add_frame_addresses(r_addresses, transform_memory.ptr(), transform_memory.size());
+		}
+#endif // _3D_DISABLED
+	}
+}
+
+void AnimationMixer::_update_frame_addresses() {
+	frame_addresses.clear();
+	_get_frame_addresses(frame_addresses);
+	frame_addresses_dirty = false;
+}
+
+void AnimationMixer::_prefetch_frame_addresses() const {
+	for (const void *address : frame_addresses) {
+		prefetch_read(address);
+	}
+}
+
 void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
+	const bool update_frame_addresses = frame_addresses_dirty;
+	if (!update_frame_addresses) {
+		_prefetch_frame_addresses();
+	}
+
 	_blend_init();
 	if (cache_valid && _blend_pre_process(p_delta, track_count, track_map)) {
 		_blend_capture(p_delta);
@@ -1024,6 +1100,10 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 		emit_signal(SNAME("mixer_applied"));
 	} else {
 		clear_animation_instances();
+	}
+
+	if (update_frame_addresses && cache_valid) {
+		_update_frame_addresses();
 	}
 }
 
@@ -1092,6 +1172,44 @@ Vector3 AnimationMixer::_post_process_scale(const Ref<Animation> &p_anim, int p_
 }
 #endif // _3D_DISABLED
 
+// The types that get blended as they are, and that aren't arrays.
+static _FORCE_INLINE_ bool _is_blendwise(Variant::Type p_type) {
+	return p_type == Variant::FLOAT || p_type == Variant::VECTOR2 || p_type == Variant::VECTOR3 || p_type == Variant::COLOR;
+}
+
+// Same as `r_total = blend_variant(r_total, subtract_variant(p_value, p_init_value), p_blend)`, returns false if it can't be done for these.
+static _FORCE_INLINE_ bool _blend_blendwise(Variant &r_total, const Variant &p_value, const Variant &p_init_value, real_t p_blend) {
+	const Variant::Type type = p_value.get_type();
+	if (r_total.get_type() != type || p_init_value.get_type() != type) {
+		return false;
+	}
+	switch (type) {
+		case Variant::FLOAT: {
+			double &total = *VariantInternal::get_float(&r_total);
+			total = total + (*VariantInternal::get_float(&p_value) - *VariantInternal::get_float(&p_init_value)) * p_blend;
+			return true;
+		}
+		case Variant::VECTOR2: {
+			Vector2 &total = *VariantInternal::get_vector2(&r_total);
+			total = total + (*VariantInternal::get_vector2(&p_value) - *VariantInternal::get_vector2(&p_init_value)) * p_blend;
+			return true;
+		}
+		case Variant::VECTOR3: {
+			Vector3 &total = *VariantInternal::get_vector3(&r_total);
+			total = total + (*VariantInternal::get_vector3(&p_value) - *VariantInternal::get_vector3(&p_init_value)) * p_blend;
+			return true;
+		}
+		case Variant::COLOR: {
+			Color &total = *VariantInternal::get_color(&r_total);
+			total = total + (*VariantInternal::get_color(&p_value) - *VariantInternal::get_color(&p_init_value)) * p_blend;
+			return true;
+		}
+		default: {
+			return false;
+		}
+	}
+}
+
 void AnimationMixer::_blend_init() {
 	// Check all tracks, see if they need modification.
 	root_motion_position = Vector3(0, 0, 0);
@@ -1131,7 +1249,11 @@ void AnimationMixer::_blend_init() {
 			} break;
 			case Animation::TYPE_VALUE: {
 				TrackCacheValue *t = static_cast<TrackCacheValue *>(track);
-				t->value = Animation::cast_to_blendwise(t->init_value);
+				if (_is_blendwise(t->init_value.get_type())) {
+					t->value = t->init_value;
+				} else {
+					t->value = Animation::cast_to_blendwise(t->init_value);
+				}
 				t->element_size = t->init_value.is_string() ? (real_t)(t->init_value.operator String()).length() : 0;
 				t->use_continuous = false;
 				t->use_discrete = false;
@@ -1689,7 +1811,7 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 							// For blending consistency, it prevents rotation of more than 180 degrees from init_value.
 							// This is the same with Quaternion blending.
 							t->value = Animation::interpolate_via_rest((double)t->value, (double)value, blend, (double)t->init_value);
-						} else {
+						} else if (!_blend_blendwise(t->value, value, t->init_value, blend)) {
 							value = Animation::cast_to_blendwise(value);
 							if (t->init_value.is_array()) {
 								t->element_size = MAX(t->element_size.operator int(), (value.operator Array()).size());
@@ -2030,7 +2152,11 @@ void AnimationMixer::_blend_apply() {
 
 				Object *t_obj = ObjectDB::get_instance(t->object_id);
 				if (t_obj) {
-					t_obj->set_indexed(t->subpath, Animation::cast_from_blendwise(t->value, t->init_value.get_type()));
+					if (_is_blendwise(t->init_value.get_type()) && !t_obj->get_script_instance()) {
+						t_obj->set_indexed(t->subpath, t->value);
+					} else {
+						t_obj->set_indexed(t->subpath, Animation::cast_from_blendwise(t->value, t->init_value.get_type()));
+					}
 				}
 
 			} break;

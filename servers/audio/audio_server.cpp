@@ -1616,8 +1616,10 @@ void AudioServer::update() {
 	prof_time.set(0);
 #endif
 
-	for (CallbackItem *ci : update_callback_list) {
-		ci->callback(ci->userdata);
+	if (!update_callback_list.is_empty()) {
+		for (CallbackItem *ci : update_callback_list) {
+			ci->callback(ci->userdata);
+		}
 	}
 
 	_cleanup_lists();
@@ -1628,12 +1630,17 @@ void AudioServer::_cleanup_lists() {
 	update_callback_list.maybe_cleanup();
 	listener_changed_callback_list.maybe_cleanup();
 	playback_list.maybe_cleanup();
-	for (AudioStreamPlaybackBusDetails *bus_details : bus_details_graveyard_frame_old) {
-		bus_details_graveyard_frame_old.erase(bus_details, [](AudioStreamPlaybackBusDetails *d) { delete d; });
+	// This is called every frame and there's rarely something to do, while iterating the lists isn't free even if they're empty.
+	if (!bus_details_graveyard_frame_old.is_empty()) {
+		for (AudioStreamPlaybackBusDetails *bus_details : bus_details_graveyard_frame_old) {
+			bus_details_graveyard_frame_old.erase(bus_details, [](AudioStreamPlaybackBusDetails *d) { delete d; });
+		}
 	}
-	for (AudioStreamPlaybackBusDetails *bus_details : bus_details_graveyard) {
-		bus_details_graveyard_frame_old.insert(bus_details);
-		bus_details_graveyard.erase(bus_details);
+	if (!bus_details_graveyard.is_empty()) {
+		for (AudioStreamPlaybackBusDetails *bus_details : bus_details_graveyard) {
+			bus_details_graveyard_frame_old.insert(bus_details);
+			bus_details_graveyard.erase(bus_details);
+		}
 	}
 	bus_details_graveyard.maybe_cleanup();
 	bus_details_graveyard_frame_old.maybe_cleanup();

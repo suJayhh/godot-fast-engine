@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/quaternion.h"
+#include "core/math/simd_matrix3.h"
 #include "core/math/vector3.h"
 
 struct [[nodiscard]] Basis {
@@ -272,17 +273,27 @@ constexpr bool Basis::operator!=(const Basis &p_matrix) const {
 }
 
 _FORCE_INLINE_ void Basis::operator*=(const Basis &p_matrix) {
+#ifdef MATH_SSE2
+	SIMDMatrix3::multiply(&rows[0].x, &p_matrix.rows[0].x, &rows[0].x);
+#else
 	set(
 			p_matrix.tdotx(rows[0]), p_matrix.tdoty(rows[0]), p_matrix.tdotz(rows[0]),
 			p_matrix.tdotx(rows[1]), p_matrix.tdoty(rows[1]), p_matrix.tdotz(rows[1]),
 			p_matrix.tdotx(rows[2]), p_matrix.tdoty(rows[2]), p_matrix.tdotz(rows[2]));
+#endif
 }
 
 _FORCE_INLINE_ Basis Basis::operator*(const Basis &p_matrix) const {
+#ifdef MATH_SSE2
+	Basis ret;
+	SIMDMatrix3::multiply(&rows[0].x, &p_matrix.rows[0].x, &ret.rows[0].x);
+	return ret;
+#else
 	return Basis(
 			p_matrix.tdotx(rows[0]), p_matrix.tdoty(rows[0]), p_matrix.tdotz(rows[0]),
 			p_matrix.tdotx(rows[1]), p_matrix.tdoty(rows[1]), p_matrix.tdotz(rows[1]),
 			p_matrix.tdotx(rows[2]), p_matrix.tdoty(rows[2]), p_matrix.tdotz(rows[2]));
+#endif
 }
 
 constexpr void Basis::operator+=(const Basis &p_matrix) {

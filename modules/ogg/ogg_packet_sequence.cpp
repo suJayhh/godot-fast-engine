@@ -34,12 +34,8 @@
 #include "core/variant/typed_array.h"
 
 void OggPacketSequence::push_page(int64_t p_granule_pos, const Vector<PackedByteArray> &p_data) {
-	Vector<PackedByteArray> data_stored;
-	for (int i = 0; i < p_data.size(); i++) {
-		data_stored.push_back(p_data[i]);
-	}
 	page_granule_positions.push_back(p_granule_pos);
-	page_data.push_back(data_stored);
+	page_data.push_back(p_data);
 	data_version++;
 }
 

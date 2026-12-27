@@ -638,8 +638,7 @@ Ref<AudioStreamOggVorbis> AudioStreamOggVorbis::load_from_buffer(const Vector<ui
 		ERR_FAIL_COND_V_MSG(err != 0, Ref<AudioStreamOggVorbis>(), "Ogg stream error " + itos(err));
 		int desync_iters = 0;
 
-		RBMap<uint64_t, Vector<Vector<uint8_t>>> sorted_packets;
-		int64_t granule_pos = 0;
+		Vector<Vector<uint8_t>> packet_data;
 
 		while (true) {
 			err = ogg_stream_packetout(&stream_state, &packet);
@@ -662,22 +661,12 @@ Ref<AudioStreamOggVorbis> AudioStreamOggVorbis::load_from_buffer(const Vector<ui
 				}
 				break;
 			}
-			if (packet.granulepos > granule_pos) {
-				granule_pos = packet.granulepos;
-			}
-
 			if (packet.bytes > 0) {
 				PackedByteArray data;
 				data.resize(packet.bytes);
 				memcpy(data.ptrw(), packet.packet, packet.bytes);
-				sorted_packets[granule_pos].push_back(data);
+				packet_data.push_back(std::move(data));
 				packet_count++;
-			}
-		}
-		Vector<Vector<uint8_t>> packet_data;
-		for (const KeyValue<uint64_t, Vector<Vector<uint8_t>>> &pair : sorted_packets) {
-			for (const Vector<uint8_t> &packets : pair.value) {
-				packet_data.push_back(packets);
 			}
 		}
 		if (initialized_stream && packet_data.size() > 0) {

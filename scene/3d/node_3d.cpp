@@ -674,18 +674,18 @@ const Transform3D &Node3D::_get_updated_global_transform() const {
 			_update_local_transform(); // Update local transform atomically.
 		}
 
-		Transform3D new_global;
-		if (data.parent && !data.top_level) {
-			new_global = data.parent->_get_updated_global_transform() * data.local_transform;
+		const bool has_parent = data.parent && !data.top_level;
+		if (likely(!data.disable_scale)) {
+			if (has_parent) {
+				data.global_transform = data.parent->_get_updated_global_transform() * data.local_transform;
+			} else {
+				data.global_transform = data.local_transform;
+			}
 		} else {
-			new_global = data.local_transform;
-		}
-
-		if (data.disable_scale) {
+			Transform3D new_global = has_parent ? data.parent->_get_updated_global_transform() * data.local_transform : data.local_transform;
 			new_global.basis.orthonormalize();
+			data.global_transform = new_global;
 		}
-
-		data.global_transform = new_global;
 		_clear_dirty_bits(DIRTY_GLOBAL_TRANSFORM);
 	}
 
