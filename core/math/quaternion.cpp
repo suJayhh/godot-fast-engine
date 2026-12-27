@@ -104,7 +104,7 @@ Quaternion Quaternion::exp() const {
 	return Quaternion(src_v, theta);
 }
 
-#ifdef MATH_SSE2
+#ifndef REAL_T_IS_DOUBLE
 // Computes both `sin((1 - weight) * angle) / sin(angle)` and `sin(weight * angle) / sin(angle)`, given the cosine of an angle
 // between 0 and PI / 2, and a weight between 0 and 1.
 // The approximations are done with doubles, and have a relative error below 1e-9, which is a lot less than what fits in a float.
@@ -117,6 +117,7 @@ static _FORCE_INLINE_ void slerp_scales(float p_cos, float p_weight, float &r_sc
 	const double high = (0.028268461704778036 + 0.037176953842210585 * x) + (-0.04439638625675571 + 0.16748602606985502 * x) * x2;
 	const double last = -0.20271158978182172 + 0.14636258389022339 * x;
 
+#ifdef MATH_SSE2
 	// Both square roots at once: The one needed for the angle, and the sine of the angle.
 	const __m128d roots = _mm_sqrt_pd(_mm_setr_pd(x, (1.0 - p_cos) * (1.0 + p_cos)));
 	const double angle = 2.0 * _mm_cvtsd_f64(roots) * (low + (high + last * x4) * x4);
@@ -133,6 +134,22 @@ static _FORCE_INLINE_ void slerp_scales(float p_cos, float p_weight, float &r_sc
 	const __m128 scales = _mm_cvtpd_ps(_mm_div_pd(sines, _mm_unpackhi_pd(roots, roots)));
 	r_scale_from = _mm_cvtss_f32(scales);
 	r_scale_to = _mm_cvtss_f32(_mm_shuffle_ps(scales, scales, _MM_SHUFFLE(1, 1, 1, 1)));
+#else
+	const double sqrt_x = Math::sqrt(x);
+	const double sin_angle = Math::sqrt((1.0 - p_cos) * (1.0 + p_cos));
+	const double angle = 2.0 * sqrt_x * (low + (high + last * x4) * x4);
+
+	const auto sin_small = [](double p_t) {
+		const double t2 = p_t * p_t;
+		const double t4 = t2 * t2;
+		double sine = 2.752528707542912e-06 + -2.38894975883297e-08 * t2;
+		sine = (0.008333330977493203 + -0.00019840861552094862 * t2) + sine * t4;
+		sine = (0.9999999999829694 + -0.16666666616916914 * t2) + sine * t4;
+		return sine * p_t;
+	};
+	r_scale_from = float(sin_small(angle * (1.0 - p_weight)) / sin_angle);
+	r_scale_to = float(sin_small(angle * p_weight) / sin_angle);
+#endif
 }
 #endif
 
@@ -163,7 +180,7 @@ Quaternion Quaternion::slerp(const Quaternion &p_to, real_t p_weight) const {
 
 	if ((1.0f - cosom) > (real_t)CMP_EPSILON) {
 		// standard case (slerp)
-#ifdef MATH_SSE2
+#ifndef REAL_T_IS_DOUBLE
 		if (p_weight >= 0.0f && p_weight <= 1.0f && cosom <= 1.0f) {
 			slerp_scales(cosom, p_weight, scale0, scale1);
 		} else
