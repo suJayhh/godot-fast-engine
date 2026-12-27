@@ -54,6 +54,36 @@ void NavRegionBuilder3D::build_iteration(NavRegionIterationBuild3D &r_build) {
 	_build_update_iteration(r_build);
 }
 
+// Whether projecting a point that is above or below the polygon to its plane always gives a point inside of its bounds.
+static bool _is_polygon_flat(const Polygon &p_polygon) {
+	const Vector3 &origin = p_polygon.vertices[0];
+	const Vector3 normal = (p_polygon.vertices[1] - origin).cross(p_polygon.vertices[2] - origin);
+	if (normal == Vector3()) {
+		return true; // No point is above or below it.
+	}
+
+	real_t max_coord = 0.0;
+	real_t max_length_squared = 0.0;
+	for (const Vector3 &vertex : p_polygon.vertices) {
+		const Vector3 vertex_abs = vertex.abs();
+		max_coord = MAX(max_coord, vertex_abs[vertex_abs.max_axis_index()]);
+		max_length_squared = MAX(max_length_squared, vertex.distance_squared_to(origin));
+	}
+
+	// The normal of a polygon with almost no area isn't precise.
+	const real_t normal_length = normal.length();
+	if (!(normal_length > max_length_squared * (real_t)0.001)) {
+		return false;
+	}
+
+	for (const Vector3 &vertex : p_polygon.vertices) {
+		if (!(Math::abs(normal.dot(vertex - origin)) <= normal_length * max_coord * (real_t)0.000002)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void NavRegionBuilder3D::_build_step_process_navmesh_data(NavRegionIterationBuild3D &r_build) {
 	Vector<Vector3> _navmesh_vertices = r_build.navmesh_data.vertices;
 	Vector<Vector<int>> _navmesh_polygons = r_build.navmesh_data.polygons;
@@ -74,6 +104,10 @@ void NavRegionBuilder3D::_build_step_process_navmesh_data(NavRegionIterationBuil
 	const Vector<int> *polygons_ptr = _navmesh_polygons.ptr();
 
 	navmesh_polygons.resize(_navmesh_polygons.size());
+
+	NavPolygonBounds<3> &polygon_bounds = region_iteration->polygon_bounds;
+	polygon_bounds.resize(navmesh_polygons.size());
+	region_iteration->flat_polygons = true;
 
 	real_t _new_region_surface_area = 0.0;
 	AABB _new_region_bounds;
@@ -137,6 +171,17 @@ void NavRegionBuilder3D::_build_step_process_navmesh_data(NavRegionIterationBuil
 			polygon.surface_area = 0.0;
 			polygon.vertices.clear();
 			ERR_FAIL_COND_MSG(!polygon_valid, "Corrupted navigation mesh set on region. The indices of a polygon are out of range.");
+		}
+
+		Vector3 polygon_min = polygon.vertices[0];
+		Vector3 polygon_max = polygon.vertices[0];
+		for (const Vector3 &vertex : polygon.vertices) {
+			polygon_min = polygon_min.min(vertex);
+			polygon_max = polygon_max.max(vertex);
+		}
+		polygon_bounds.set_bounds(i, polygon_min.coord, polygon_max.coord);
+		if (region_iteration->flat_polygons && !_is_polygon_flat(polygon)) {
+			region_iteration->flat_polygons = false;
 		}
 	}
 

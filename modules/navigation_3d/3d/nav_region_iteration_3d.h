@@ -34,6 +34,7 @@
 #include "nav_base_iteration_3d.h"
 
 #include "core/math/aabb.h"
+#include "servers/nav_polygon_bounds.h"
 
 class NavRegion3D;
 class NavRegionIteration3D;
@@ -76,11 +77,16 @@ public:
 	Transform3D transform;
 	real_t surface_area = 0.0;
 	AABB bounds;
+	NavPolygonBounds<3> polygon_bounds;
+	// Whether the closest point of a polygon to any other point is always inside of its bounds.
+	bool flat_polygons = true;
 	LocalVector<Nav3D::ConnectableEdge> external_edges;
 
 	const Transform3D &get_transform() const { return transform; }
 	real_t get_surface_area() const { return surface_area; }
 	AABB get_bounds() const { return bounds; }
+	const NavPolygonBounds<3> &get_polygon_bounds() const { return polygon_bounds; }
+	bool has_flat_polygons() const { return flat_polygons; }
 	const LocalVector<Nav3D::ConnectableEdge> &get_external_edges() const { return external_edges; }
 
 	virtual ~NavRegionIteration3D() override {
