@@ -641,6 +641,15 @@ bool WorkerThreadPool::_handle_runlevel(ThreadData *p_thread_data, MutexLock<Bin
 					p_thread_data->pre_exited_languages = true;
 					runlevel_data.pre_exit_languages.num_idle_threads++;
 					control_cond_var.notify_all();
+
+					// The other threads may have gone back to sleep while there were still low priority tasks waiting for their turn.
+					// Awaken them, so they notice that there are none left.
+					for (ThreadData &thread_data : threads) {
+						if (!thread_data.pre_exited_languages) {
+							thread_data.cond_var.notify_one();
+							thread_data.signaled = true;
+						}
+					}
 				}
 			}
 		} break;
