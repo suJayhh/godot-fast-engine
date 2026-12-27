@@ -66,6 +66,10 @@ subject to the following restrictions:
 
 #include <cfloat> // FLT_MAX
 
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h> // _mul128
+#endif
+
 //#define DEBUG_CONVEX_HULL
 //#define SHOW_ITERATIONS
 
@@ -421,11 +425,11 @@ public:
 		Vertex *next = nullptr;
 		Vertex *prev = nullptr;
 		Edge *edges = nullptr;
+		Point32 point;
+		int32_t copy = -1;
 		Face *first_nearby_face = nullptr;
 		Face *last_nearby_face = nullptr;
 		PointR128 point128;
-		Point32 point;
-		int32_t copy = -1;
 
 		Vertex() {
 		}
@@ -484,6 +488,7 @@ public:
 		Vertex *target = nullptr;
 		Face *face = nullptr;
 		int32_t copy = -1;
+		Point32 target_point; // Only valid while merging hulls, when it's always the same as `target->point`.
 
 		void link(Edge *n) {
 			CHULL_ASSERT(reverse->target == n->reverse->target);
@@ -819,6 +824,8 @@ ConvexHullInternal::Edge *ConvexHullInternal::new_edge_pair(Vertex *p_from, Vert
 	r->copy = merge_stamp;
 	e->target = p_to;
 	r->target = p_from;
+	e->target_point = p_to->point;
+	r->target_point = p_from->point;
 	e->face = nullptr;
 	r->face = nullptr;
 	used_edge_pairs++;
@@ -1151,42 +1158,82 @@ ConvexHullInternal::Orientation ConvexHullInternal::get_orientation(const Edge *
 	}
 }
 
+// Returns a number with the same sign as `a * b - c * d`.
+static _FORCE_INLINE_ int32_t compare_products(int64_t a, int64_t b, int64_t c, int64_t d) {
+#ifdef __SIZEOF_INT128__
+	// Prevent compiler warning, because we know what we are doing.
+	__extension__ typedef __int128 int128;
+	const int128 difference = (int128)a * b - (int128)c * d;
+	return difference < 0 ? -1 : (difference != 0 ? 1 : 0);
+#elif defined(_MSC_VER) && defined(_M_X64)
+	int64_t high0;
+	int64_t high1;
+	const uint64_t low0 = (uint64_t)_mul128(a, b, &high0);
+	const uint64_t low1 = (uint64_t)_mul128(c, d, &high1);
+	if (high0 != high1) {
+		return high0 < high1 ? -1 : 1;
+	}
+	return low0 < low1 ? -1 : (low0 != low1 ? 1 : 0);
+#else
+	const ConvexHullInternal::Int128 product0 = ConvexHullInternal::Int128::mul(a, b);
+	const ConvexHullInternal::Int128 product1 = ConvexHullInternal::Int128::mul(c, d);
+	return (product0 - product1).get_sign();
+#endif
+}
+
 ConvexHullInternal::Edge *ConvexHullInternal::find_max_angle(bool p_ccw, const Vertex *p_start, const Point32 &p_s, const Point64 &p_rxs, const Point64 &p_sxrxs, Rational64 &p_min_cot) {
 	Edge *min_edge = nullptr;
+	// This starts at infinity. The denominators are never negative.
+	int64_t min_numerator = 1;
+	int64_t min_denominator = 0;
 
 #ifdef DEBUG_CONVEX_HULL
 	printf("find max edge for %d\n", p_start->point.index);
 #endif
 	Edge *e = p_start->edges;
 	if (e) {
+		const Point32 start_point = p_start->point;
 		do {
 			if (e->copy > merge_stamp) {
-				Point32 t = *e->target - *p_start;
-				Rational64 cot(t.dot(p_sxrxs), t.dot(p_rxs));
+				CHULL_ASSERT(e->target_point == e->target->point);
+				const Point32 t = e->target_point - start_point;
+				int64_t numerator = t.dot(p_sxrxs);
+				int64_t denominator = t.dot(p_rxs);
+				const int64_t sign_mask = denominator >> 63;
+				numerator = (numerator ^ sign_mask) - sign_mask;
+				denominator = (denominator ^ sign_mask) - sign_mask;
 #ifdef DEBUG_CONVEX_HULL
+				const Rational64 cot(numerator, denominator);
 				printf("      Angle is %f (%d) for ", Math::atan(cot.to_scalar()), (int32_t)cot.is_nan());
 				e->print();
 #endif
-				if (cot.is_nan()) {
-					CHULL_ASSERT(p_ccw ? (t.dot(p_s) < 0) : (t.dot(p_s) > 0));
-				} else {
-					int32_t cmp;
-					if (min_edge == nullptr) {
-						p_min_cot = cot;
-						min_edge = e;
-					} else if ((cmp = cot.compare(p_min_cot)) < 0) {
-						p_min_cot = cot;
-						min_edge = e;
-					} else if ((cmp == 0) && (p_ccw == (get_orientation(min_edge, e, p_s, t) == ORIENTATION_COUNTER_CLOCKWISE))) {
+				int32_t cmp = compare_products(numerator, min_denominator, min_numerator, denominator);
+				if (unlikely(cmp == 0)) {
+					if (denominator == 0) {
+						if (numerator == 0) {
+							CHULL_ASSERT(p_ccw ? (t.dot(p_s) < 0) : (t.dot(p_s) > 0));
+							e = e->next;
+							continue;
+						}
+						// Both are infinite, but not necessarily with the same sign.
+						cmp = (numerator > 0 ? 1 : -1) - (min_numerator > 0 ? 1 : -1);
+					}
+					if (cmp == 0 && (min_edge == nullptr || p_ccw == (get_orientation(min_edge, e, p_s, t) == ORIENTATION_COUNTER_CLOCKWISE))) {
 						min_edge = e;
 					}
 				}
+				min_numerator = cmp < 0 ? numerator : min_numerator;
+				min_denominator = cmp < 0 ? denominator : min_denominator;
+				min_edge = cmp < 0 ? e : min_edge;
 #ifdef DEBUG_CONVEX_HULL
 				printf("\n");
 #endif
 			}
 			e = e->next;
 		} while (e != p_start->edges);
+	}
+	if (min_edge != nullptr) {
+		p_min_cot = Rational64(min_numerator, min_denominator);
 	}
 	return min_edge;
 }
@@ -1569,6 +1616,10 @@ void ConvexHullInternal::merge(IntermediateHull &p_h0, IntermediateHull &p_h1) {
 	}
 }
 
+static constexpr int32_t SORT_KEY_COORD_BITS = 15;
+static constexpr int32_t SORT_KEY_COORD_OFFSET = 1 << (SORT_KEY_COORD_BITS - 1);
+static constexpr int32_t SORT_KEY_INDEX_BITS = 64 - SORT_KEY_COORD_BITS * 3;
+
 struct PointComparator {
 	_FORCE_INLINE_ bool operator()(const ConvexHullInternal::Point32 &p, const ConvexHullInternal::Point32 &q) const {
 		return (p.y < q.y) || ((p.y == q.y) && ((p.x < q.x) || ((p.x == q.x) && (p.z < q.z))));
@@ -1614,6 +1665,7 @@ void ConvexHullInternal::compute(const Vector3 *p_coords, int32_t p_count) {
 
 	LocalVector<Point32> points;
 	points.resize(p_count);
+	uint32_t all_bits = 0;
 	for (int32_t i = 0; i < p_count; i++) {
 		Vector3 p = p_coords[i];
 		p = (p - center) * s;
@@ -1621,11 +1673,36 @@ void ConvexHullInternal::compute(const Vector3 *p_coords, int32_t p_count) {
 		points[i].y = (int32_t)p[max_axis];
 		points[i].z = (int32_t)p[min_axis];
 		points[i].index = i;
+		all_bits |= uint32_t(points[i].x + SORT_KEY_COORD_OFFSET) | uint32_t(points[i].y + SORT_KEY_COORD_OFFSET) | uint32_t(points[i].z + SORT_KEY_COORD_OFFSET);
 	}
 
-	points.sort_custom<PointComparator>();
+	if (likely(p_count <= (1 << SORT_KEY_INDEX_BITS) && (all_bits >> SORT_KEY_COORD_BITS) == 0)) {
+		// It's faster to sort integers. The coordinates are scaled, so they always fit in one if they are finite.
+		LocalVector<uint64_t> keys;
+		keys.resize(p_count);
+		for (int32_t i = 0; i < p_count; i++) {
+			const Point32 &p = points[i];
+			uint64_t key = uint32_t(p.y + SORT_KEY_COORD_OFFSET);
+			key = (key << SORT_KEY_COORD_BITS) | uint32_t(p.x + SORT_KEY_COORD_OFFSET);
+			key = (key << SORT_KEY_COORD_BITS) | uint32_t(p.z + SORT_KEY_COORD_OFFSET);
+			keys[i] = (key << SORT_KEY_INDEX_BITS) | uint32_t(i);
+		}
+		keys.sort();
+		constexpr uint32_t COORD_MASK = (1 << SORT_KEY_COORD_BITS) - 1;
+		for (int32_t i = 0; i < p_count; i++) {
+			const uint64_t key = keys[i];
+			Point32 &p = points[i];
+			p.y = int32_t((key >> (SORT_KEY_INDEX_BITS + SORT_KEY_COORD_BITS * 2)) & COORD_MASK) - SORT_KEY_COORD_OFFSET;
+			p.x = int32_t((key >> (SORT_KEY_INDEX_BITS + SORT_KEY_COORD_BITS)) & COORD_MASK) - SORT_KEY_COORD_OFFSET;
+			p.z = int32_t((key >> SORT_KEY_INDEX_BITS) & COORD_MASK) - SORT_KEY_COORD_OFFSET;
+			p.index = int32_t(key & ((1 << SORT_KEY_INDEX_BITS) - 1));
+		}
+	} else {
+		points.sort_custom<PointComparator>();
+	}
 
 	vertex_pool.reset(true);
+	vertex_pool.configure(CLAMP(p_count, 16, 4096));
 	original_vertices.resize(p_count);
 	for (int32_t i = 0; i < p_count; i++) {
 		Vertex *v = vertex_pool.alloc();
@@ -1638,6 +1715,7 @@ void ConvexHullInternal::compute(const Vector3 *p_coords, int32_t p_count) {
 	points.clear();
 
 	edge_pool.reset(true);
+	edge_pool.configure(p_count < 512 ? MAX(p_count, 4) * 8 : 4096);
 
 	used_edge_pairs = 0;
 	max_used_edge_pairs = 0;

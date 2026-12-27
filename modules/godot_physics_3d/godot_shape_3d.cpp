@@ -33,6 +33,8 @@
 #include "core/io/image.h"
 #include "core/math/convex_hull.h"
 #include "core/math/geometry_3d.h"
+#include "core/math/simd_config.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/sort_array.h"
 
 // GodotHeightMapShape3D is based on Bullet btHeightfieldTerrainShape.
@@ -1330,79 +1332,126 @@ Vector3 GodotConcavePolygonShape3D::get_support(const Vector3 &p_normal) const {
 	return vptr[vert_support_idx];
 }
 
-void GodotConcavePolygonShape3D::_cull_segment(int p_idx, _SegmentCullParams *p_params) const {
-	const BVH *params_bvh = &p_params->bvh[p_idx];
-
-	if (!params_bvh->aabb.intersects_segment(p_params->from, p_params->to)) {
-		return;
-	}
-
-	if (params_bvh->face_index >= 0) {
-		const Face *f = &p_params->faces[params_bvh->face_index];
-		GodotFaceShape3D *face = p_params->face;
-		face->normal = f->normal;
-		face->vertex[0] = p_params->vertices[f->indices[0]];
-		face->vertex[1] = p_params->vertices[f->indices[1]];
-		face->vertex[2] = p_params->vertices[f->indices[2]];
-
-		Vector3 res;
-		Vector3 normal;
-		int face_index = params_bvh->face_index;
-		if (face->intersect_segment(p_params->from, p_params->to, res, normal, face_index, true)) {
-			real_t d = p_params->dir.dot(res) - p_params->dir.dot(p_params->from);
-			if ((d > 0) && (d < p_params->min_d)) {
-				p_params->min_d = d;
-				p_params->result = res;
-				p_params->normal = normal;
-				p_params->face_index = face_index;
-				p_params->collisions++;
-			}
-		}
-	} else {
-		if (params_bvh->left >= 0) {
-			_cull_segment(params_bvh->left, p_params);
-		}
-		if (params_bvh->right >= 0) {
-			_cull_segment(params_bvh->right, p_params);
-		}
-	}
-}
-
 bool GodotConcavePolygonShape3D::intersect_segment(const Vector3 &p_begin, const Vector3 &p_end, Vector3 &r_result, Vector3 &r_normal, int &r_face_index, bool p_hit_back_faces) const {
 	if (faces.is_empty()) {
 		return false;
 	}
 
-	// unlock data
-	const Face *fr = faces.ptr();
-	const Vector3 *vr = vertices.ptr();
-	const BVH *br = bvh.ptr();
+	const Face *faces_ptr = faces.ptr();
+	const Vector3 *vertices_ptr = vertices.ptr();
+	const BVH *bvh_ptr = bvh.ptr();
+	const int32_t bvh_size = bvh.size();
 
 	GodotFaceShape3D face;
 	face.backface_collision = backface_collision && p_hit_back_faces;
 
-	_SegmentCullParams params;
-	params.from = p_begin;
-	params.to = p_end;
-	params.dir = (p_end - p_begin).normalized();
+	const Vector3 segment = p_end - p_begin;
+	const Vector3 dir = segment.normalized();
+	const real_t begin_distance = dir.dot(p_begin);
 
-	params.faces = fr;
-	params.vertices = vr;
-	params.bvh = br;
+	real_t min_d = 1e20;
+	bool collided = false;
 
-	params.face = &face;
+	// The nodes that start after the closest collision found so far can be skipped.
+	// This uses the position in the segment (from 0 to 1), with a margin that's much larger than the precision of the distances.
+	const real_t segment_length = segment.length();
+	const Vector3 max_coords = p_begin.abs().max(p_end.abs());
+	const real_t margin = (MAX(MAX(max_coords.x, max_coords.y), max_coords.z) + segment_length) * real_t(0.001);
+	real_t max_position = 1.0;
 
-	// cull
-	_cull_segment(0, &params);
+#ifdef MATH_SSE2
+	const __m128 seg_from = _mm_setr_ps(p_begin.x, p_begin.y, p_begin.z, 0);
+	const __m128 seg_to = _mm_setr_ps(p_end.x, p_end.y, p_end.z, 0);
+	const __m128 seg_min = _mm_min_ps(seg_from, seg_to);
+	const __m128 seg_max = _mm_max_ps(seg_from, seg_to);
+	const __m128 length = _mm_sub_ps(seg_to, seg_from);
+	const __m128 is_forward = _mm_cmplt_ps(seg_from, seg_to);
+	const __m128 has_length = _mm_cmpneq_ps(length, _mm_setzero_ps());
+	const __m128 one = _mm_set1_ps(1.0f);
+	const __m128 one_if_no_length = _mm_andnot_ps(has_length, one);
+#endif
 
-	if (params.collisions > 0) {
-		r_result = params.result;
-		r_normal = params.normal;
-		r_face_index = params.face_index;
-		return true;
-	} else {
-		return false;
+	int32_t i = 0;
+	while (i < bvh_size) {
+		const BVH &node = bvh_ptr[i];
+
+		// Same as `AABB::intersects_segment()`.
+		bool intersects = true;
+#ifdef MATH_SSE2
+		const __m128 node_min = _mm_loadu_ps(&node.min.x);
+		const __m128 node_max = _mm_loadu_ps(&node.max.x);
+		if (_mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(seg_min, node_max), _mm_cmplt_ps(seg_max, node_min))) & 7) {
+			intersects = false;
+		} else {
+			const __m128 near_side = _mm_or_ps(_mm_and_ps(is_forward, node_min), _mm_andnot_ps(is_forward, node_max));
+			const __m128 far_side = _mm_or_ps(_mm_and_ps(is_forward, node_max), _mm_andnot_ps(is_forward, node_min));
+			const __m128 near_position = _mm_and_ps(_mm_div_ps(_mm_sub_ps(near_side, seg_from), length), has_length);
+			const __m128 far_position = _mm_or_ps(_mm_and_ps(_mm_div_ps(_mm_sub_ps(far_side, seg_from), length), has_length), one_if_no_length);
+
+			__m128 start = _mm_max_ss(near_position, _mm_setzero_ps());
+			start = _mm_max_ss(start, _mm_shuffle_ps(near_position, near_position, _MM_SHUFFLE(1, 1, 1, 1)));
+			start = _mm_max_ss(start, _mm_shuffle_ps(near_position, near_position, _MM_SHUFFLE(2, 2, 2, 2)));
+			__m128 end = _mm_min_ss(far_position, one);
+			end = _mm_min_ss(end, _mm_shuffle_ps(far_position, far_position, _MM_SHUFFLE(1, 1, 1, 1)));
+			end = _mm_min_ss(end, _mm_shuffle_ps(far_position, far_position, _MM_SHUFFLE(2, 2, 2, 2)));
+
+			intersects = !_mm_comilt_ss(end, start) && _mm_cvtss_f32(start) <= max_position;
+		}
+#else
+		real_t start = 0;
+		real_t end = 1;
+		for (int j = 0; j < 3; j++) {
+			const real_t axis_from = p_begin[j];
+			const real_t axis_to = p_end[j];
+			if (MIN(axis_from, axis_to) > node.max[j] || MAX(axis_from, axis_to) < node.min[j]) {
+				intersects = false;
+				break;
+			}
+			const real_t length = axis_to - axis_from;
+			if (axis_from < axis_to) {
+				start = MAX(start, (node.min[j] - axis_from) / length);
+				end = MIN(end, (node.max[j] - axis_from) / length);
+			} else if (axis_from > axis_to) {
+				start = MAX(start, (node.max[j] - axis_from) / length);
+				end = MIN(end, (node.min[j] - axis_from) / length);
+			}
+		}
+		intersects = intersects && !(end < start) && start <= max_position;
+#endif
+
+		if (!intersects) {
+			i = node.skip_to;
+			continue;
+		}
+		i++;
+
+		if (node.face_index < 0) {
+			continue;
+		}
+
+		const Face &f = faces_ptr[node.face_index];
+		face.normal = f.normal;
+		face.vertex[0] = vertices_ptr[f.indices[0]];
+		face.vertex[1] = vertices_ptr[f.indices[1]];
+		face.vertex[2] = vertices_ptr[f.indices[2]];
+
+		Vector3 res;
+		Vector3 normal;
+		int face_index = node.face_index;
+		if (face.intersect_segment(p_begin, p_end, res, normal, face_index, true)) {
+			const real_t d = dir.dot(res) - begin_distance;
+			if ((d > 0) && (d < min_d)) {
+				min_d = d;
+				max_position = (d + margin) / segment_length;
+				r_result = res;
+				r_normal = normal;
+				r_face_index = face_index;
+				collided = true;
+			}
+		}
 	}
+
+	return collided;
 }
 
 bool GodotConcavePolygonShape3D::intersect_point(const Vector3 &p_point) const {
@@ -1413,68 +1462,53 @@ Vector3 GodotConcavePolygonShape3D::get_closest_point_to(const Vector3 &p_point)
 	return Vector3();
 }
 
-bool GodotConcavePolygonShape3D::_cull(int p_idx, _CullParams *p_params) const {
-	const BVH *params_bvh = &p_params->bvh[p_idx];
-
-	if (!p_params->aabb.intersects(params_bvh->aabb)) {
-		return false;
-	}
-
-	if (params_bvh->face_index >= 0) {
-		const Face *f = &p_params->faces[params_bvh->face_index];
-		GodotFaceShape3D *face = p_params->face;
-		face->normal = f->normal;
-		face->vertex[0] = p_params->vertices[f->indices[0]];
-		face->vertex[1] = p_params->vertices[f->indices[1]];
-		face->vertex[2] = p_params->vertices[f->indices[2]];
-		if (p_params->callback(p_params->userdata, face)) {
-			return true;
-		}
-	} else {
-		if (params_bvh->left >= 0) {
-			if (_cull(params_bvh->left, p_params)) {
-				return true;
-			}
-		}
-
-		if (params_bvh->right >= 0) {
-			if (_cull(params_bvh->right, p_params)) {
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-
 void GodotConcavePolygonShape3D::cull(const AABB &p_local_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const {
 	// make matrix local to concave
 	if (faces.is_empty()) {
 		return;
 	}
 
-	AABB local_aabb = p_local_aabb;
-
-	// unlock data
-	const Face *fr = faces.ptr();
-	const Vector3 *vr = vertices.ptr();
-	const BVH *br = bvh.ptr();
+	const Face *faces_ptr = faces.ptr();
+	const Vector3 *vertices_ptr = vertices.ptr();
+	const BVH *bvh_ptr = bvh.ptr();
+	const int32_t bvh_size = bvh.size();
 
 	GodotFaceShape3D face; // use this to send in the callback
 	face.backface_collision = backface_collision;
 	face.invert_backface_collision = p_invert_backface_collision;
 
-	_CullParams params;
-	params.aabb = local_aabb;
-	params.face = &face;
-	params.faces = fr;
-	params.vertices = vr;
-	params.bvh = br;
-	params.callback = p_callback;
-	params.userdata = p_userdata;
+	const Vector3 aabb_min = p_local_aabb.position;
+	const Vector3 aabb_max = p_local_aabb.position + p_local_aabb.size;
+#ifdef MATH_SSE2
+	const __m128 cull_min = _mm_setr_ps(aabb_min.x, aabb_min.y, aabb_min.z, 0);
+	const __m128 cull_max = _mm_setr_ps(aabb_max.x, aabb_max.y, aabb_max.z, 0);
+#endif
 
-	// cull
-	_cull(0, &params);
+	int32_t i = 0;
+	while (i < bvh_size) {
+		const BVH &node = bvh_ptr[i];
+
+		// Same as `AABB::intersects()`.
+#ifdef MATH_SSE2
+		const __m128 separated = _mm_or_ps(_mm_cmpge_ps(cull_min, _mm_loadu_ps(&node.max.x)), _mm_cmple_ps(cull_max, _mm_loadu_ps(&node.min.x)));
+		const bool intersects = (_mm_movemask_ps(separated) & 7) == 0;
+#else
+		const bool intersects = !(aabb_min.x >= node.max.x || aabb_max.x <= node.min.x || aabb_min.y >= node.max.y || aabb_max.y <= node.min.y || aabb_min.z >= node.max.z || aabb_max.z <= node.min.z);
+#endif
+
+		i = intersects ? i + 1 : node.skip_to;
+
+		if (intersects && node.face_index >= 0) {
+			const Face &f = faces_ptr[node.face_index];
+			face.normal = f.normal;
+			face.vertex[0] = vertices_ptr[f.indices[0]];
+			face.vertex[1] = vertices_ptr[f.indices[1]];
+			face.vertex[2] = vertices_ptr[f.indices[2]];
+			if (p_callback(p_userdata, &face)) {
+				return;
+			}
+		}
+	}
 }
 
 Vector3 GodotConcavePolygonShape3D::get_moment_of_inertia(real_t p_mass) const {
@@ -1487,111 +1521,50 @@ Vector3 GodotConcavePolygonShape3D::get_moment_of_inertia(real_t p_mass) const {
 			(p_mass / 3.0) * (extents.x * extents.x + extents.y * extents.y));
 }
 
-struct _Volume_BVH_Element {
-	AABB aabb;
-	Vector3 center;
-	int face_index = 0;
+struct GodotConcavePolygonShape3D::_BVHBuildParams {
+	struct Item {
+		real_t center = 0;
+		int32_t face_index = 0;
+
+		_FORCE_INLINE_ bool operator<(const Item &p_other) const { return center < p_other.center; }
+	};
+
+	const AABB *aabbs = nullptr;
+	const Vector3 *centers = nullptr;
+	Item *items = nullptr;
+	BVH *nodes = nullptr;
+	int32_t node_count = 0;
 };
 
-struct _Volume_BVH_CompareX {
-	_FORCE_INLINE_ bool operator()(const _Volume_BVH_Element &a, const _Volume_BVH_Element &b) const {
-		return a.center.x < b.center.x;
-	}
-};
+void GodotConcavePolygonShape3D::_build_bvh(_BVHBuildParams &p_params, uint32_t p_from, uint32_t p_size) {
+	_BVHBuildParams::Item *items = p_params.items + p_from;
+	BVH &node = p_params.nodes[p_params.node_count++];
 
-struct _Volume_BVH_CompareY {
-	_FORCE_INLINE_ bool operator()(const _Volume_BVH_Element &a, const _Volume_BVH_Element &b) const {
-		return a.center.y < b.center.y;
-	}
-};
-
-struct _Volume_BVH_CompareZ {
-	_FORCE_INLINE_ bool operator()(const _Volume_BVH_Element &a, const _Volume_BVH_Element &b) const {
-		return a.center.z < b.center.z;
-	}
-};
-
-struct _Volume_BVH {
-	AABB aabb;
-	_Volume_BVH *left = nullptr;
-	_Volume_BVH *right = nullptr;
-
-	int face_index = 0;
-};
-
-_Volume_BVH *_volume_build_bvh(_Volume_BVH_Element *p_elements, int p_size, int &count) {
-	_Volume_BVH *bvh = memnew(_Volume_BVH);
-
+	AABB aabb = p_params.aabbs[items[0].face_index];
 	if (p_size == 1) {
-		//leaf
-		bvh->aabb = p_elements[0].aabb;
-		bvh->left = nullptr;
-		bvh->right = nullptr;
-		bvh->face_index = p_elements->face_index;
-		count++;
-		return bvh;
+		// Leaf.
+		node.face_index = items[0].face_index;
 	} else {
-		bvh->face_index = -1;
-	}
-
-	AABB aabb;
-	for (int i = 0; i < p_size; i++) {
-		if (i == 0) {
-			aabb = p_elements[i].aabb;
-		} else {
-			aabb.merge_with(p_elements[i].aabb);
+		for (uint32_t i = 1; i < p_size; i++) {
+			aabb.merge_with(p_params.aabbs[items[i].face_index]);
 		}
-	}
-	bvh->aabb = aabb;
-	switch (aabb.get_longest_axis_index()) {
-		case 0: {
-			SortArray<_Volume_BVH_Element, _Volume_BVH_CompareX> sort_x;
-			sort_x.sort(p_elements, p_size);
 
-		} break;
-		case 1: {
-			SortArray<_Volume_BVH_Element, _Volume_BVH_CompareY> sort_y;
-			sort_y.sort(p_elements, p_size);
-		} break;
-		case 2: {
-			SortArray<_Volume_BVH_Element, _Volume_BVH_CompareZ> sort_z;
-			sort_z.sort(p_elements, p_size);
-		} break;
+		const int axis = aabb.get_longest_axis_index();
+		for (uint32_t i = 0; i < p_size; i++) {
+			items[i].center = p_params.centers[items[i].face_index][axis];
+		}
+		SortArray<_BVHBuildParams::Item> sorter;
+		sorter.sort(items, p_size);
+
+		const uint32_t split = p_size / 2;
+		_build_bvh(p_params, p_from, split);
+		_build_bvh(p_params, p_from + split, p_size - split);
+		node.face_index = -1;
 	}
 
-	int split = p_size / 2;
-	bvh->left = _volume_build_bvh(p_elements, split, count);
-	bvh->right = _volume_build_bvh(&p_elements[split], p_size - split, count);
-
-	//printf("branch at %p - %i: %i\n",bvh,count,bvh->face_index);
-	count++;
-	return bvh;
-}
-
-void GodotConcavePolygonShape3D::_fill_bvh(_Volume_BVH *p_bvh_tree, BVH *p_bvh_array, int &p_idx) {
-	int idx = p_idx;
-
-	p_bvh_array[idx].aabb = p_bvh_tree->aabb;
-	p_bvh_array[idx].face_index = p_bvh_tree->face_index;
-	//printf("%p - %i: %i(%p)  -- %p:%p\n",%p_bvh_array[idx],p_idx,p_bvh_array[i]->face_index,&p_bvh_tree->face_index,p_bvh_tree->left,p_bvh_tree->right);
-
-	if (p_bvh_tree->left) {
-		p_bvh_array[idx].left = ++p_idx;
-		_fill_bvh(p_bvh_tree->left, p_bvh_array, p_idx);
-
-	} else {
-		p_bvh_array[p_idx].left = -1;
-	}
-
-	if (p_bvh_tree->right) {
-		p_bvh_array[idx].right = ++p_idx;
-		_fill_bvh(p_bvh_tree->right, p_bvh_array, p_idx);
-
-	} else {
-		p_bvh_array[p_idx].right = -1;
-	}
-
-	memdelete(p_bvh_tree);
+	node.min = aabb.position;
+	node.max = aabb.position + aabb.size;
+	node.skip_to = p_params.node_count;
 }
 
 void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_backface_collision) {
@@ -1605,10 +1578,12 @@ void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_b
 
 	const Vector3 *facesr = p_faces.ptr();
 
-	Vector<_Volume_BVH_Element> bvh_array;
-	bvh_array.resize(src_face_count);
-
-	_Volume_BVH_Element *bvh_arrayw = bvh_array.ptrw();
+	LocalVector<AABB> face_aabbs;
+	face_aabbs.resize(src_face_count);
+	LocalVector<Vector3> face_centers;
+	face_centers.resize(src_face_count);
+	LocalVector<_BVHBuildParams::Item> bvh_items;
+	bvh_items.resize(src_face_count);
 
 	faces.resize(src_face_count);
 	Face *facesw = faces.ptrw();
@@ -1622,9 +1597,9 @@ void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_b
 	for (int i = 0; i < src_face_count; i++) {
 		Face3 face(facesr[i * 3 + 0], facesr[i * 3 + 1], facesr[i * 3 + 2]);
 
-		bvh_arrayw[i].aabb = face.get_aabb();
-		bvh_arrayw[i].center = bvh_arrayw[i].aabb.get_center();
-		bvh_arrayw[i].face_index = i;
+		face_aabbs[i] = face.get_aabb();
+		face_centers[i] = face_aabbs[i].get_center();
+		bvh_items[i].face_index = i;
 		facesw[i].indices[0] = i * 3 + 0;
 		facesw[i].indices[1] = i * 3 + 1;
 		facesw[i].indices[2] = i * 3 + 2;
@@ -1633,21 +1608,20 @@ void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_b
 		verticesw[i * 3 + 1] = face.vertex[1];
 		verticesw[i * 3 + 2] = face.vertex[2];
 		if (i == 0) {
-			_aabb = bvh_arrayw[i].aabb;
+			_aabb = face_aabbs[i];
 		} else {
-			_aabb.merge_with(bvh_arrayw[i].aabb);
+			_aabb.merge_with(face_aabbs[i]);
 		}
 	}
 
-	int count = 0;
-	_Volume_BVH *bvh_tree = _volume_build_bvh(bvh_arrayw, src_face_count, count);
+	bvh.resize(src_face_count * 2 - 1);
 
-	bvh.resize(count + 1);
-
-	BVH *bvh_arrayw2 = bvh.ptrw();
-
-	int idx = 0;
-	_fill_bvh(bvh_tree, bvh_arrayw2, idx);
+	_BVHBuildParams params;
+	params.aabbs = face_aabbs.ptr();
+	params.centers = face_centers.ptr();
+	params.items = bvh_items.ptr();
+	params.nodes = bvh.ptrw();
+	_build_bvh(params, 0, src_face_count);
 
 	backface_collision = p_backface_collision;
 
