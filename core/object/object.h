@@ -43,6 +43,8 @@
 #include "core/templates/safe_refcount.h"
 #include "core/variant/variant.h"
 
+#include <atomic>
+
 #define ADD_SIGNAL(m_signal) get_gdtype_static_mutable().add_signal(m_signal)
 #define ADD_PROPERTY(m_property, m_setter, m_getter) ::ClassDB::add_property(get_class_static(), m_property, StringName(m_setter), StringName(m_getter))
 #define ADD_PROPERTYI(m_property, m_setter, m_getter, m_index) ::ClassDB::add_property(get_class_static(), m_property, StringName(m_setter), StringName(m_getter), m_index)
@@ -421,6 +423,17 @@ private:
 	};
 	mutable Mutex *signal_mutex = nullptr;
 	HashMap<StringName, SignalData> signal_map;
+	// Has a bit for each signal in `signal_map`, that others can share. Most of the emitted signals have never been connected,
+	// and this is enough to tell without having to lock the mutex.
+	std::atomic<uint64_t> signal_filter = 0;
+
+	_FORCE_INLINE_ static uint64_t _get_signal_filter_bit(const StringName &p_name) {
+		// Equal names always have the same address.
+		return uint64_t(1) << ((uint64_t(uintptr_t(p_name.data_unique_pointer())) * 0x9E3779B97F4A7C15) >> 58);
+	}
+	_FORCE_INLINE_ bool _is_signal_unused(const StringName &p_name) const {
+		return !(signal_filter.load(std::memory_order_relaxed) & _get_signal_filter_bit(p_name));
+	}
 	List<Connection> connections;
 #ifdef DEBUG_ENABLED
 	SafeRefCount _lock_index;
@@ -773,6 +786,11 @@ public:
 
 	template <typename... VarArgs>
 	Error emit_signal(const StringName &p_name, VarArgs... p_args) {
+#ifndef DEBUG_ENABLED // It also checks whether the signal exists.
+		if (_is_signal_unused(p_name)) {
+			return _block_signals ? ERR_CANT_ACQUIRE_RESOURCE : ERR_UNAVAILABLE;
+		}
+#endif
 		Variant args[sizeof...(p_args) + 1] = { p_args..., Variant() }; // +1 makes sure zero sized arrays are also supported.
 		const Variant *argptrs[sizeof...(p_args) + 1];
 		for (uint32_t i = 0; i < sizeof...(p_args); i++) {

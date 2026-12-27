@@ -548,6 +548,58 @@ public:
 	int order_script = -1;
 };
 
+TEST_CASE("[Object] Signals reach their connections no matter what was emitted or connected before") {
+	constexpr int SIGNAL_COUNT = 200; // More than there are bits to remember them with.
+	Object object;
+	Object other;
+
+	int received[SIGNAL_COUNT] = {};
+	int total = 0;
+	const auto emit_all = [&]() {
+		for (int i = 0; i < SIGNAL_COUNT; i++) {
+			object.emit_signal(vformat("signal_%d", i), i);
+		}
+	};
+	struct Receiver : public Object {
+		int *received = nullptr;
+		int *total = nullptr;
+		void receive(int p_index) {
+			received[p_index]++;
+			(*total)++;
+		}
+	} receiver;
+	receiver.received = received;
+	receiver.total = &total;
+
+	for (int i = 0; i < SIGNAL_COUNT; i++) {
+		object.add_user_signal(MethodInfo(vformat("signal_%d", i), PropertyInfo(Variant::INT, "index")));
+	}
+	emit_all();
+	CHECK(total == 0);
+
+	for (int i = 0; i < SIGNAL_COUNT; i++) {
+		CHECK(object.connect(vformat("signal_%d", i), callable_mp(&receiver, &Receiver::receive)) == OK);
+		emit_all();
+		CHECK(received[i] == 1);
+		CHECK(total == i + 1);
+		object.disconnect(vformat("signal_%d", i), callable_mp(&receiver, &Receiver::receive));
+	}
+	emit_all();
+	CHECK(total == SIGNAL_COUNT);
+
+	// A built-in signal, that's emitted before anything is connected to it.
+	SIGNAL_WATCH(&other, "script_changed");
+	SIGNAL_CHECK_FALSE("script_changed");
+	other.emit_signal(CoreStringName(script_changed));
+	SIGNAL_CHECK("script_changed", { {} });
+	SIGNAL_UNWATCH(&other, "script_changed");
+	other.emit_signal(CoreStringName(script_changed));
+	SIGNAL_CHECK_FALSE("script_changed");
+
+	other.set_block_signals(true);
+	CHECK(other.emit_signal(CoreStringName(script_changed)) == ERR_CANT_ACQUIRE_RESOURCE);
+}
+
 TEST_CASE("[Object] Notification order") { // GH-52325
 	NotificationObjectSubclass *object = memnew(NotificationObjectSubclass);
 

@@ -1103,6 +1103,7 @@ void Object::add_user_signal(const MethodInfo &p_signal) {
 	SignalData s;
 	s.user = p_signal;
 	signal_map[p_signal.name] = s;
+	signal_filter.fetch_or(_get_signal_filter_bit(p_signal.name), std::memory_order_relaxed);
 }
 
 bool Object::_has_user_signal(const StringName &p_name) const {
@@ -1170,6 +1171,20 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 		return ERR_CANT_ACQUIRE_RESOURCE; //no emit, signals blocked
 	}
 
+#ifdef DEBUG_ENABLED
+	const auto signal_exists = [this, &p_name]() {
+		//check in script
+		return get_gdtype().get_signal_map(false).has(p_name) || !script_instance || script_instance->get_script()->has_script_signal(p_name);
+	};
+#endif
+
+	if (_is_signal_unused(p_name)) {
+#ifdef DEBUG_ENABLED
+		ERR_FAIL_COND_V_MSG(!signal_exists(), ERR_UNAVAILABLE, vformat("Can't emit non-existing signal \"%s\".", p_name));
+#endif
+		return ERR_UNAVAILABLE;
+	}
+
 	constexpr int MAX_SLOTS_ON_STACK = 5;
 	// Don't default initialize the Callable objects on the stack, just reserve the space - we'll memnew_placement() them later.
 	alignas(Callable) uint8_t slot_callable_stack[sizeof(Callable) * MAX_SLOTS_ON_STACK];
@@ -1185,9 +1200,7 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 		SignalData *s = signal_map.getptr(p_name);
 		if (!s || (s->slot_map.is_empty() && get_gdtype().get_signal_map(false).has(p_name))) {
 #ifdef DEBUG_ENABLED
-			bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_name);
-			//check in script
-			ERR_FAIL_COND_V_MSG(!signal_is_valid && script_instance && !script_instance->get_script()->has_script_signal(p_name), ERR_UNAVAILABLE, vformat("Can't emit non-existing signal \"%s\".", p_name));
+			ERR_FAIL_COND_V_MSG(!signal_exists(), ERR_UNAVAILABLE, vformat("Can't emit non-existing signal \"%s\".", p_name));
 #endif
 			//not connected? just return
 			return ERR_UNAVAILABLE;
@@ -1560,6 +1573,7 @@ Error Object::connect(const StringName &p_signal, const Callable &p_callable, ui
 		ERR_FAIL_COND_V_MSG(!signal_is_valid, ERR_INVALID_PARAMETER, vformat("In Object of type '%s': Attempt to connect nonexistent signal '%s' to callable '%s'.", String(get_class()), p_signal, p_callable));
 
 		s = &signal_map.insert(p_signal, SignalData())->value;
+		signal_filter.fetch_or(_get_signal_filter_bit(p_signal), std::memory_order_relaxed);
 	}
 
 	//compare with the base callable, so binds can be ignored
