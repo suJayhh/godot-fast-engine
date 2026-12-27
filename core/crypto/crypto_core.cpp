@@ -44,6 +44,11 @@
 #include <mbedtls/compat-2.x.h>
 #endif
 
+#if defined(__SSSE3__) || (defined(_MSC_VER) && defined(_M_X64))
+#define BASE64_SSSE3
+#include <tmmintrin.h>
+#endif
+
 // RandomGenerator
 CryptoCore::RandomGenerator::RandomGenerator() {
 	entropy = memalloc(sizeof(mbedtls_entropy_context));
@@ -231,7 +236,56 @@ Error CryptoCore::b64_encode(uint8_t *r_dst, size_t p_dst_len, size_t *r_len, co
 	return ret ? FAILED : OK;
 }
 
+#ifdef BASE64_SSSE3
+// Decodes groups of 16 digits, up to the first one that has anything else, and returns how many groups that were.
+// Like the function of Mbed TLS, it doesn't use lookup tables nor branches that depend on the value of the digits.
+static size_t _b64_decode_groups(uint8_t *r_dst, size_t p_dst_len, const uint8_t *p_src, size_t p_src_len) {
+	size_t groups = 0;
+	// Each group gives 12 bytes, but 16 are written.
+	while (p_src_len - groups * 16 >= 16 && p_dst_len - groups * 12 >= 16) {
+		const __m128i digits = _mm_loadu_si128((const __m128i *)(p_src + groups * 16));
+		const __m128i is_upper = _mm_and_si128(_mm_cmpgt_epi8(digits, _mm_set1_epi8('A' - 1)), _mm_cmplt_epi8(digits, _mm_set1_epi8('Z' + 1)));
+		const __m128i is_lower = _mm_and_si128(_mm_cmpgt_epi8(digits, _mm_set1_epi8('a' - 1)), _mm_cmplt_epi8(digits, _mm_set1_epi8('z' + 1)));
+		const __m128i is_number = _mm_and_si128(_mm_cmpgt_epi8(digits, _mm_set1_epi8('0' - 1)), _mm_cmplt_epi8(digits, _mm_set1_epi8('9' + 1)));
+		const __m128i is_plus = _mm_cmpeq_epi8(digits, _mm_set1_epi8('+'));
+		const __m128i is_slash = _mm_cmpeq_epi8(digits, _mm_set1_epi8('/'));
+
+		const __m128i is_digit = _mm_or_si128(_mm_or_si128(_mm_or_si128(is_upper, is_lower), is_number), _mm_or_si128(is_plus, is_slash));
+		if (_mm_movemask_epi8(is_digit) != 0xffff) {
+			break;
+		}
+
+		__m128i offsets = _mm_and_si128(is_upper, _mm_set1_epi8(0 - 'A'));
+		offsets = _mm_or_si128(offsets, _mm_and_si128(is_lower, _mm_set1_epi8(26 - 'a')));
+		offsets = _mm_or_si128(offsets, _mm_and_si128(is_number, _mm_set1_epi8(52 - '0')));
+		offsets = _mm_or_si128(offsets, _mm_and_si128(is_plus, _mm_set1_epi8(62 - '+')));
+		offsets = _mm_or_si128(offsets, _mm_and_si128(is_slash, _mm_set1_epi8(63 - '/')));
+		const __m128i values = _mm_add_epi8(digits, offsets);
+
+		// Join the 6 bits of each digit, first in pairs and then in groups of 4, and remove the unused bytes.
+		const __m128i pairs = _mm_maddubs_epi16(values, _mm_set1_epi32(0x01400140));
+		const __m128i quads = _mm_madd_epi16(pairs, _mm_set1_epi32(0x00011000));
+		const __m128i bytes = _mm_shuffle_epi8(quads, _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1));
+		_mm_storeu_si128((__m128i *)(r_dst + groups * 12), bytes);
+		groups++;
+	}
+	return groups;
+}
+#endif
+
 Error CryptoCore::b64_decode(uint8_t *r_dst, size_t p_dst_len, size_t *r_len, const uint8_t *p_src, size_t p_src_len) {
+#ifdef BASE64_SSSE3
+	if (r_dst) {
+		// Whatever is left, including the padding, line breaks and errors, is up to Mbed TLS.
+		const size_t groups = _b64_decode_groups(r_dst, p_dst_len, p_src, p_src_len);
+		size_t left_len = 0;
+		const int ret = mbedtls_base64_decode(r_dst + groups * 12, p_dst_len - groups * 12, &left_len, p_src + groups * 16, p_src_len - groups * 16);
+		if (ret == 0 || ret == MBEDTLS_ERR_BASE64_BUFFER_TOO_SMALL) {
+			*r_len = groups * 12 + left_len;
+		}
+		return ret ? FAILED : OK;
+	}
+#endif
 	int ret = mbedtls_base64_decode(r_dst, p_dst_len, r_len, p_src, p_src_len);
 	return ret ? FAILED : OK;
 }
