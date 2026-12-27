@@ -551,6 +551,77 @@ JPH_INLINE void MeshShape::WalkTreePerTriangle(const SubShapeIDCreator &inSubSha
 	WalkTree(visitor);
 }
 
+template <class Visitor>
+JPH_INLINE void MeshShape::WalkTreePerTriangleInBox(const SubShapeIDCreator &inSubShapeIDCreator2, Visitor &ioVisitor) const
+{
+	struct ChainedVisitor
+	{
+		JPH_INLINE			ChainedVisitor(Visitor &ioVisitor, const SubShapeIDCreator &inSubShapeIDCreator2, uint inTriangleBlockIDBits) :
+			mVisitor(ioVisitor),
+			mSubShapeIDCreator2(inSubShapeIDCreator2),
+			mTriangleBlockIDBits(inTriangleBlockIDBits),
+			mTriangleScale(ioVisitor.GetTriangleScale()),
+			mTriangleBox(ioVisitor.GetTriangleBox())
+		{
+		}
+
+		JPH_INLINE bool		ShouldAbort() const
+		{
+			return mVisitor.ShouldAbort();
+		}
+
+		JPH_INLINE bool		ShouldVisitNode(int inStackTop) const
+		{
+			return mVisitor.ShouldVisitNode(inStackTop);
+		}
+
+		JPH_INLINE int		VisitNodes(Vec4Arg inBoundsMinX, Vec4Arg inBoundsMinY, Vec4Arg inBoundsMinZ, Vec4Arg inBoundsMaxX, Vec4Arg inBoundsMaxY, Vec4Arg inBoundsMaxZ, UVec4 &ioProperties, int inStackTop)
+		{
+			return mVisitor.VisitNodes(inBoundsMinX, inBoundsMinY, inBoundsMinZ, inBoundsMaxX, inBoundsMaxY, inBoundsMaxZ, ioProperties, inStackTop);
+		}
+
+		JPH_INLINE void		VisitTriangles(const TriangleCodec::DecodingContext &ioContext, const void *inTriangles, int inNumTriangles, uint32 inTriangleBlockID)
+		{
+			// Create ID for triangle block
+			SubShapeIDCreator block_sub_shape_id = mSubShapeIDCreator2.PushID(inTriangleBlockID, mTriangleBlockIDBits);
+
+			// Decode the vertices of the triangles that could collide
+			JPH_ASSERT(inNumTriangles <= MaxTrianglesPerLeaf);
+			Vec3 vertices[MaxTrianglesPerLeaf * 3];
+			uint32 overlapping = ioContext.UnpackOverlapping(inTriangles, inNumTriangles, mTriangleScale, mTriangleBox, vertices);
+
+			while (overlapping != 0)
+			{
+				uint triangle_idx = CountTrailingZeros(overlapping);
+				overlapping &= overlapping - 1;
+
+				// Determine active edges
+				uint8 flags = TriangleCodec::DecodingContext::sGetFlags(inTriangles, triangle_idx);
+				uint8 active_edges = (flags >> FLAGS_ACTIVE_EGDE_SHIFT) & FLAGS_ACTIVE_EDGE_MASK;
+
+				// Create ID for triangle
+				SubShapeIDCreator triangle_sub_shape_id = block_sub_shape_id.PushID(triangle_idx, NumTriangleBits);
+
+				const Vec3 *v = vertices + triangle_idx * 3;
+				mVisitor.VisitTriangle(v[0], v[1], v[2], active_edges, triangle_sub_shape_id.GetID());
+
+				// Check if we should early out now
+				if (mVisitor.ShouldAbort())
+					break;
+			}
+		}
+
+		Visitor &			mVisitor;
+		SubShapeIDCreator	mSubShapeIDCreator2;
+		uint				mTriangleBlockIDBits;
+		Vec3				mTriangleScale;
+		AABox				mTriangleBox;
+	};
+
+	ChainedVisitor visitor(ioVisitor, inSubShapeIDCreator2, NodeCodec::DecodingContext::sTriangleBlockIDBits(sGetNodeHeader(mTree)));
+	WalkTree(visitor);
+}
+
 #ifdef JPH_DEBUG_RENDERER
 void MeshShape::Draw(DebugRenderer *inRenderer, RMat44Arg inCenterOfMassTransform, Vec3Arg inScale, ColorArg inColor, bool inUseMaterialColors, bool inDrawWireframe) const
 {
@@ -1155,6 +1226,24 @@ void MeshShape::sCollideConvexVsMesh(const Shape *inShape1, const Shape *inShape
 			return CountAndSortTrues(collides, ioProperties);
 		}
 
+		JPH_INLINE Vec3	GetTriangleScale() const
+		{
+			return mScale2;
+		}
+
+		JPH_INLINE AABox GetTriangleBox() const
+		{
+			// A custom shape can support a scale differently in its bounds than in its support function, so only rely on the bounds when there is no scale.
+			if (mScale1 != Vec3::sOne())
+				return AABox(Vec3::sReplicate(-FLT_MAX), Vec3::sReplicate(FLT_MAX));
+
+			// Use a margin that is a lot bigger than the collision tolerance and any rounding errors, so that a triangle is only skipped if Collide() would not find a collision
+			AABox box = mBoundsOf1InSpaceOf2;
+			float largest = max(box.mMin.Abs().ReduceMax(), box.mMax.Abs().ReduceMax());
+			box.ExpandBy(Vec3::sReplicate(1.0e-3f + 10.0f * mCollideShapeSettings.mCollisionTolerance + 1.0e-5f * largest));
+			return box;
+		}
+
 		JPH_INLINE void	VisitTriangle(Vec3Arg inV0, Vec3Arg inV1, Vec3Arg inV2, uint8 inActiveEdges, SubShapeID inSubShapeID2)
 		{
 			Collide(inV0, inV1, inV2, inActiveEdges, inSubShapeID2);
@@ -1162,7 +1251,7 @@ void MeshShape::sCollideConvexVsMesh(const Shape *inShape1, const Shape *inShape
 	};
 
 	Visitor visitor(shape1, inScale1, inScale2, inCenterOfMassTransform1, inCenterOfMassTransform2, inSubShapeIDCreator1.GetID(), inCollideShapeSettings, ioCollector);
-	shape2->WalkTreePerTriangle(inSubShapeIDCreator2, visitor);
+	shape2->WalkTreePerTriangleInBox(inSubShapeIDCreator2, visitor);
 }
 
 void MeshShape::sCollideSphereVsMesh(const Shape *inShape1, const Shape *inShape2, Vec3Arg inScale1, Vec3Arg inScale2, Mat44Arg inCenterOfMassTransform1, Mat44Arg inCenterOfMassTransform2, const SubShapeIDCreator &inSubShapeIDCreator1, const SubShapeIDCreator &inSubShapeIDCreator2, const CollideShapeSettings &inCollideShapeSettings, CollideShapeCollector &ioCollector, [[maybe_unused]] const ShapeFilter &inShapeFilter)

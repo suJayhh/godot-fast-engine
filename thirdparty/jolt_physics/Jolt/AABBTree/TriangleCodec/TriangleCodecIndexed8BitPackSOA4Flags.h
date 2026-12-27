@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <Jolt/Geometry/AABox.h>
 #include <Jolt/Geometry/RayTriangle.h>
 
 JPH_NAMESPACE_BEGIN
@@ -378,6 +379,14 @@ public:
 			Unpack(inVertices, iv3, outX3, outY3, outZ3);
 		}
 
+		/// Private helper function to test on one axis if 4 triangles are completely outside of a range
+		JPH_INLINE static UVec4		sSeparated(Vec4Arg inV1, Vec4Arg inV2, Vec4Arg inV3, Vec4Arg inMin, Vec4Arg inMax)
+		{
+			Vec4 tri_min = Vec4::sMin(Vec4::sMin(inV1, inV2), inV3);
+			Vec4 tri_max = Vec4::sMax(Vec4::sMax(inV1, inV2), inV3);
+			return UVec4::sOr(Vec4::sGreater(tri_min, inMax), Vec4::sLess(tri_max, inMin));
+		}
+
 	public:
 		JPH_INLINE explicit			DecodingContext(const TriangleHeader *inHeader) :
 			mOffsetX(Vec4::sReplicate(inHeader->mOffset.x)),
@@ -422,6 +431,64 @@ public:
 				++t;
 			}
 			while (t < end);
+		}
+
+		/// Unpacks triangles in the format t1v1,t1v2,t1v3, t2v1,t2v2,t2v3, ... but only those whose bounding box, after scaling, overlaps with a box
+		/// @param inTriangleStart Start of the triangle data
+		/// @param inNumTriangles Number of triangles in the block
+		/// @param inScale Scale to apply to the triangles before testing them, the returned triangles are not scaled
+		/// @param inBox The box to test against
+		/// @param outTriangles The vertices of the overlapping triangles, those of other triangles are not written
+		/// @return A mask in which bit i is set if triangle i overlaps with the box
+		JPH_INLINE uint32			UnpackOverlapping(const void *inTriangleStart, uint32 inNumTriangles, Vec3Arg inScale, const AABox &inBox, Vec3 *outTriangles) const
+		{
+			JPH_ASSERT(inNumTriangles > 0);
+			const TriangleBlockHeader *header = reinterpret_cast<const TriangleBlockHeader *>(inTriangleStart);
+			const VertexData *vertices = header->GetVertexData();
+			const TriangleBlock *t = header->GetTriangleBlock();
+
+			Vec4 scale_x = inScale.SplatX(), scale_y = inScale.SplatY(), scale_z = inScale.SplatZ();
+			Vec4 box_min_x = inBox.mMin.SplatX(), box_min_y = inBox.mMin.SplatY(), box_min_z = inBox.mMin.SplatZ();
+			Vec4 box_max_x = inBox.mMax.SplatX(), box_max_y = inBox.mMax.SplatY(), box_max_z = inBox.mMax.SplatZ();
+
+			uint32 overlapping = 0;
+
+			for (uint32 start = 0; start < inNumTriangles; start += 4, ++t)
+			{
+				// Unpack the vertices for 4 triangles
+				Vec4 v1x, v1y, v1z, v2x, v2y, v2z, v3x, v3y, v3z;
+				Unpack(t, vertices, v1x, v1y, v1z, v2x, v2y, v2z, v3x, v3y, v3z);
+
+				// Test the bounding boxes of the 4 triangles
+				UVec4 separated = sSeparated(v1x * scale_x, v2x * scale_x, v3x * scale_x, box_min_x, box_max_x);
+				separated = UVec4::sOr(separated, sSeparated(v1y * scale_y, v2y * scale_y, v3y * scale_y, box_min_y, box_max_y));
+				separated = UVec4::sOr(separated, sSeparated(v1z * scale_z, v2z * scale_z, v3z * scale_z, box_min_z, box_max_z));
+
+				// The last block can contain less than 4 triangles
+				uint32 num_left = inNumTriangles - start;
+				uint32 mask = ~uint32(separated.GetTrues()) & (num_left < 4? (1 << num_left) - 1 : 0b1111);
+				if (mask == 0)
+					continue;
+
+				overlapping |= mask << start;
+
+				// Transpose it so we get normal vectors
+				Mat44 v1 = Mat44(v1x, v1y, v1z, Vec4::sZero()).Transposed();
+				Mat44 v2 = Mat44(v2x, v2y, v2z, Vec4::sZero()).Transposed();
+				Mat44 v3 = Mat44(v3x, v3y, v3z, Vec4::sZero()).Transposed();
+
+				// Store triangle data
+				for (uint32 i = 0; i < 4; ++i)
+					if (mask & (1 << i))
+					{
+						Vec3 *triangle = outTriangles + (start + i) * 3;
+						triangle[0] = v1.GetColumn3(i);
+						triangle[1] = v2.GetColumn3(i);
+						triangle[2] = v3.GetColumn3(i);
+					}
+			}
+
+			return overlapping;
 		}
 
 		/// Tests a ray against the packed triangles
