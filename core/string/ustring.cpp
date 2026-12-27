@@ -5642,7 +5642,7 @@ String String::property_name_encode() const {
 
 // Changes made to the set of invalid characters must also be reflected in the String documentation.
 
-static const char32_t invalid_node_name_characters[] = { '.', ':', '@', '/', '\"', UNIQUE_NODE_PREFIX[0], 0 };
+static constexpr char32_t invalid_node_name_characters[] = { '.', ':', '@', '/', '\"', UNIQUE_NODE_PREFIX[0], 0 };
 
 String String::get_invalid_node_name_characters(bool p_allow_internal) {
 	// Do not use this function for critical validation.
@@ -5663,22 +5663,33 @@ String String::get_invalid_node_name_characters(bool p_allow_internal) {
 	return r;
 }
 
-static _FORCE_INLINE_ bool _is_invalid_node_name_char(char32_t p_char) {
-	const char32_t *c = invalid_node_name_characters;
-	if (p_char > '@') {
-		return false; // None of them are after this.
-	}
-	while (*c) {
-		if (p_char == *c) {
-			return true;
+// One bit for each of the 64 characters starting from this one.
+static constexpr uint64_t _get_invalid_node_name_chars_mask(char32_t p_first) {
+	uint64_t mask = 0;
+	for (const char32_t *c = invalid_node_name_characters; *c; c++) {
+		if (*c >= p_first && *c < p_first + 64) {
+			mask |= uint64_t(1) << (*c - p_first);
 		}
-		c++;
 	}
-	return false;
+	return mask;
+}
+
+static constexpr bool _are_invalid_node_name_chars_ascii() {
+	for (const char32_t *c = invalid_node_name_characters; *c; c++) {
+		if (*c >= 128) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static _FORCE_INLINE_ bool _is_invalid_node_name_char(char32_t p_char) {
+	static_assert(_are_invalid_node_name_chars_ascii());
+	constexpr uint64_t masks[2] = { _get_invalid_node_name_chars_mask(0), _get_invalid_node_name_chars_mask(64) };
+	return p_char < 128 && ((masks[p_char >> 6] >> (p_char & 63)) & 1);
 }
 
 String String::validate_node_name() const {
-	static_assert(UNIQUE_NODE_PREFIX[0] <= '@');
 	// This is a critical validation in node addition, so it must be optimized.
 	const char32_t *cn = ptr();
 	if (cn == nullptr) {
