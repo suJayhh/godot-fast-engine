@@ -49,6 +49,25 @@ struct DictionaryPrivate {
 	Variant *typed_fallback = nullptr; // Allows a typed dictionary to return dummy values when attempting an invalid access.
 };
 
+// Validates a key or a value, which is only copied when validating it could convert it.
+struct ValidatedVariant {
+	const Variant *variant = nullptr;
+	Variant converted;
+	bool valid = true;
+
+	_FORCE_INLINE_ const Variant &operator*() const { return *variant; }
+
+	_FORCE_INLINE_ ValidatedVariant(const ContainerTypeValidate &p_type, const Variant &p_variant, const char *p_operation) {
+		if (likely(p_type.type == Variant::NIL || (p_type.type == p_variant.get_type() && p_type.type != Variant::OBJECT))) {
+			variant = &p_variant;
+		} else {
+			converted = p_variant;
+			valid = p_type.validate(converted, p_operation);
+			variant = &converted;
+		}
+	}
+};
+
 Dictionary::ConstIterator Dictionary::begin() const {
 	return _p->variant_map.begin();
 }
@@ -94,23 +113,23 @@ Variant Dictionary::get_value_at_index(int p_index) const {
 // WARNING: This operator does not validate the value type. For scripting/extensions this is
 // done in `variant_setget.cpp`. Consider using `set()` if the data might be invalid.
 Variant &Dictionary::operator[](const Variant &p_key) {
-	Variant key = p_key;
-	if (unlikely(!_p->typed_key.validate(key, "use `operator[]`"))) {
+	const ValidatedVariant key(_p->typed_key, p_key, "use `operator[]`");
+	if (unlikely(!key.valid)) {
 		if (unlikely(!_p->typed_fallback)) {
 			_p->typed_fallback = memnew(Variant);
 		}
 		VariantInternal::initialize(_p->typed_fallback, _p->typed_value.type);
 		return *_p->typed_fallback;
 	} else if (unlikely(_p->read_only)) {
-		if (likely(_p->variant_map.has(key))) {
-			*_p->read_only = _p->variant_map[key];
+		if (likely(_p->variant_map.has(*key))) {
+			*_p->read_only = _p->variant_map[*key];
 		} else {
 			VariantInternal::initialize(_p->read_only, _p->typed_value.type);
 		}
 		return *_p->read_only;
 	} else {
 		const uint32_t old_size = _p->variant_map.size();
-		Variant &value = _p->variant_map[key];
+		Variant &value = _p->variant_map[*key];
 		if (_p->variant_map.size() > old_size) {
 			VariantInternal::initialize(&value, _p->typed_value.type);
 		}
@@ -119,8 +138,8 @@ Variant &Dictionary::operator[](const Variant &p_key) {
 }
 
 const Variant &Dictionary::operator[](const Variant &p_key) const {
-	Variant key = p_key;
-	if (unlikely(!_p->typed_key.validate(key, "use `operator[]`"))) {
+	const ValidatedVariant key(_p->typed_key, p_key, "use `operator[]`");
+	if (unlikely(!key.valid)) {
 		if (unlikely(!_p->typed_fallback)) {
 			_p->typed_fallback = memnew(Variant);
 		}
@@ -128,18 +147,18 @@ const Variant &Dictionary::operator[](const Variant &p_key) const {
 		return *_p->typed_fallback;
 	} else {
 		static Variant empty;
-		const Variant *value = _p->variant_map.getptr(key);
-		ERR_FAIL_COND_V_MSG(!value, empty, vformat(R"(Bug: Dictionary::operator[] used when there was no value for the given key "%s". Please report.)", key));
+		const Variant *value = _p->variant_map.getptr(*key);
+		ERR_FAIL_COND_V_MSG(!value, empty, vformat(R"(Bug: Dictionary::operator[] used when there was no value for the given key "%s". Please report.)", *key));
 		return *value;
 	}
 }
 
 const Variant *Dictionary::getptr(const Variant &p_key) const {
-	Variant key = p_key;
-	if (unlikely(!_p->typed_key.validate(key, "getptr"))) {
+	const ValidatedVariant key(_p->typed_key, p_key, "getptr");
+	if (unlikely(!key.valid)) {
 		return nullptr;
 	}
-	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::ConstIterator E(_p->variant_map.find(key));
+	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::ConstIterator E(_p->variant_map.find(*key));
 	if (!E) {
 		return nullptr;
 	}
@@ -148,11 +167,11 @@ const Variant *Dictionary::getptr(const Variant &p_key) const {
 
 // WARNING: This method does not validate the value type.
 Variant *Dictionary::getptr(const Variant &p_key) {
-	Variant key = p_key;
-	if (unlikely(!_p->typed_key.validate(key, "getptr"))) {
+	const ValidatedVariant key(_p->typed_key, p_key, "getptr");
+	if (unlikely(!key.valid)) {
 		return nullptr;
 	}
-	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::Iterator E(_p->variant_map.find(key));
+	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::Iterator E(_p->variant_map.find(*key));
 	if (!E) {
 		return nullptr;
 	}
@@ -165,9 +184,9 @@ Variant *Dictionary::getptr(const Variant &p_key) {
 }
 
 Variant Dictionary::get_valid(const Variant &p_key) const {
-	Variant key = p_key;
-	ERR_FAIL_COND_V(!_p->typed_key.validate(key, "get_valid"), Variant());
-	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::ConstIterator E(_p->variant_map.find(key));
+	const ValidatedVariant key(_p->typed_key, p_key, "get_valid");
+	ERR_FAIL_COND_V(!key.valid, Variant());
+	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::ConstIterator E(_p->variant_map.find(*key));
 
 	if (!E) {
 		return Variant();
@@ -176,9 +195,9 @@ Variant Dictionary::get_valid(const Variant &p_key) const {
 }
 
 Variant Dictionary::get(const Variant &p_key, const Variant &p_default) const {
-	Variant key = p_key;
-	ERR_FAIL_COND_V(!_p->typed_key.validate(key, "get"), p_default);
-	const Variant *result = getptr(key);
+	const ValidatedVariant key(_p->typed_key, p_key, "get");
+	ERR_FAIL_COND_V(!key.valid, p_default);
+	const Variant *result = _p->variant_map.getptr(*key);
 	if (!result) {
 		return p_default;
 	}
@@ -187,13 +206,13 @@ Variant Dictionary::get(const Variant &p_key, const Variant &p_default) const {
 }
 
 Variant Dictionary::get_or_add(const Variant &p_key, const Variant &p_default) {
-	Variant key = p_key;
-	ERR_FAIL_COND_V(!_p->typed_key.validate(key, "get"), p_default);
-	const Variant *result = getptr(key);
+	const ValidatedVariant key(_p->typed_key, p_key, "get");
+	ERR_FAIL_COND_V(!key.valid, p_default);
+	const Variant *result = _p->variant_map.getptr(*key);
 	if (!result) {
 		Variant value = p_default;
 		ERR_FAIL_COND_V(!_p->typed_value.validate(value, "add"), value);
-		operator[](key) = value;
+		operator[](*key) = value;
 		return value;
 	}
 	return *result;
@@ -201,11 +220,11 @@ Variant Dictionary::get_or_add(const Variant &p_key, const Variant &p_default) {
 
 bool Dictionary::set(const Variant &p_key, const Variant &p_value) {
 	ERR_FAIL_COND_V_MSG(_p->read_only, false, "Dictionary is in read-only state.");
-	Variant key = p_key;
-	ERR_FAIL_COND_V(!_p->typed_key.validate(key, "set"), false);
+	const ValidatedVariant key(_p->typed_key, p_key, "set");
+	ERR_FAIL_COND_V(!key.valid, false);
 	Variant value = p_value;
 	ERR_FAIL_COND_V(!_p->typed_value.validate(value, "set"), false);
-	_p->variant_map[key] = value;
+	_p->variant_map[*key] = std::move(value);
 	return true;
 }
 
@@ -218,16 +237,16 @@ bool Dictionary::is_empty() const {
 }
 
 bool Dictionary::has(const Variant &p_key) const {
-	Variant key = p_key;
-	ERR_FAIL_COND_V(!_p->typed_key.validate(key, "use 'has'"), false);
-	return _p->variant_map.has(key);
+	const ValidatedVariant key(_p->typed_key, p_key, "use 'has'");
+	ERR_FAIL_COND_V(!key.valid, false);
+	return _p->variant_map.has(*key);
 }
 
 bool Dictionary::has_all(const Array &p_keys) const {
 	for (int i = 0; i < p_keys.size(); i++) {
-		Variant key = p_keys[i];
-		ERR_FAIL_COND_V(!_p->typed_key.validate(key, "use 'has_all'"), false);
-		if (!_p->variant_map.has(key)) {
+		const ValidatedVariant key(_p->typed_key, p_keys[i], "use 'has_all'");
+		ERR_FAIL_COND_V(!key.valid, false);
+		if (!_p->variant_map.has(*key)) {
 			return false;
 		}
 	}
@@ -235,10 +254,10 @@ bool Dictionary::has_all(const Array &p_keys) const {
 }
 
 Variant Dictionary::find_key(const Variant &p_value) const {
-	Variant value = p_value;
-	ERR_FAIL_COND_V(!_p->typed_value.validate(value, "find_key"), Variant());
+	const ValidatedVariant value(_p->typed_value, p_value, "find_key");
+	ERR_FAIL_COND_V(!value.valid, Variant());
 	for (const KeyValue<Variant, Variant> &E : _p->variant_map) {
-		if (E.value == value) {
+		if (E.value == *value) {
 			return E.key;
 		}
 	}
@@ -246,10 +265,10 @@ Variant Dictionary::find_key(const Variant &p_value) const {
 }
 
 bool Dictionary::erase(const Variant &p_key) {
-	Variant key = p_key;
-	ERR_FAIL_COND_V(!_p->typed_key.validate(key, "erase"), false);
+	const ValidatedVariant key(_p->typed_key, p_key, "erase");
+	ERR_FAIL_COND_V(!key.valid, false);
 	ERR_FAIL_COND_V_MSG(_p->read_only, false, "Dictionary is in read-only state.");
-	return _p->variant_map.erase(key);
+	return _p->variant_map.erase(*key);
 }
 
 bool Dictionary::operator==(const Dictionary &p_dictionary) const {
