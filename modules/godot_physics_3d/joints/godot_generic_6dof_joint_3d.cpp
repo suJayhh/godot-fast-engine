@@ -153,23 +153,16 @@ real_t GodotG6DOFRotationalLimitMotor3D::solveAngularLimits(
 real_t GodotG6DOFTranslationalLimitMotor3D::solveLinearAxis(
 		real_t timeStep,
 		real_t jacDiagABInv,
-		GodotBody3D *body1, const Vector3 &pointInA,
-		GodotBody3D *body2, const Vector3 &pointInB,
+		GodotJointBodyVelocity &body1, const Vector3 &pointInA,
+		GodotJointBodyVelocity &body2, const Vector3 &pointInB,
 		bool p_body1_dynamic, bool p_body2_dynamic,
 		int limit_index,
-		const Vector3 &axis_normal_on_a,
-		const Vector3 &anchorPos) {
+		const Vector3 &axis_normal_on_a) {
 	///find relative velocity
-	//    Vector3 rel_pos1 = pointInA - body1->get_transform().origin;
-	//    Vector3 rel_pos2 = pointInB - body2->get_transform().origin;
-	Vector3 rel_pos1 = anchorPos - body1->get_transform().origin;
-	Vector3 rel_pos2 = anchorPos - body2->get_transform().origin;
+	const SIMDVector3 axis(axis_normal_on_a);
+	const SIMDVector3 vel = body1.get() - body2.get();
 
-	Vector3 vel1 = body1->get_velocity_in_local_point(rel_pos1);
-	Vector3 vel2 = body2->get_velocity_in_local_point(rel_pos2);
-	Vector3 vel = vel1 - vel2;
-
-	real_t rel_vel = axis_normal_on_a.dot(vel);
+	real_t rel_vel = axis.dot(vel);
 
 	/// apply displacement correction
 
@@ -206,12 +199,12 @@ real_t GodotG6DOFTranslationalLimitMotor3D::solveLinearAxis(
 	m_accumulatedImpulse[limit_index] = sum > hi ? real_t(0.) : (sum < lo ? real_t(0.) : sum);
 	normalImpulse = m_accumulatedImpulse[limit_index] - oldNormalImpulse;
 
-	Vector3 impulse_vector = axis_normal_on_a * normalImpulse;
+	const SIMDVector3 impulse_vector = axis * normalImpulse;
 	if (p_body1_dynamic) {
-		body1->apply_impulse(impulse_vector, rel_pos1);
+		body1.apply_impulse(impulse_vector);
 	}
 	if (p_body2_dynamic) {
-		body2->apply_impulse(-impulse_vector, rel_pos2);
+		body2.apply_impulse(-impulse_vector);
 	}
 	return normalImpulse;
 }
@@ -384,6 +377,9 @@ void GodotGeneric6DOFJoint3D::solve(real_t p_timestep) {
 	Vector3 pointInA = m_calculatedTransformA.origin;
 	Vector3 pointInB = m_calculatedTransformB.origin;
 
+	GodotJointBodyVelocity velocity_A(A, m_AnchorPos - A->get_transform().origin);
+	GodotJointBodyVelocity velocity_B(B, m_AnchorPos - B->get_transform().origin);
+
 	real_t jacDiagABInv;
 	Vector3 linear_axis;
 	for (i = 0; i < 3; i++) {
@@ -399,11 +395,18 @@ void GodotGeneric6DOFJoint3D::solve(real_t p_timestep) {
 			m_linearLimits.solveLinearAxis(
 					m_timeStep,
 					jacDiagABInv,
-					A, pointInA,
-					B, pointInB,
+					velocity_A, pointInA,
+					velocity_B, pointInB,
 					dynamic_A, dynamic_B,
-					i, linear_axis, m_AnchorPos);
+					i, linear_axis);
 		}
+	}
+
+	if (dynamic_A) {
+		velocity_A.store(A);
+	}
+	if (dynamic_B) {
+		velocity_B.store(B);
 	}
 
 	// angular

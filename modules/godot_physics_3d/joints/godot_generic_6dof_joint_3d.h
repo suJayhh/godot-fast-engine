@@ -130,12 +130,11 @@ public:
 	real_t solveLinearAxis(
 			real_t timeStep,
 			real_t jacDiagABInv,
-			GodotBody3D *body1, const Vector3 &pointInA,
-			GodotBody3D *body2, const Vector3 &pointInB,
+			GodotJointBodyVelocity &body1, const Vector3 &pointInA,
+			GodotJointBodyVelocity &body2, const Vector3 &pointInB,
 			bool p_body1_dynamic, bool p_body2_dynamic,
 			int limit_index,
-			const Vector3 &axis_normal_on_a,
-			const Vector3 &anchorPos);
+			const Vector3 &axis_normal_on_a);
 };
 
 class GodotGeneric6DOFJoint3D : public GodotJoint3D {

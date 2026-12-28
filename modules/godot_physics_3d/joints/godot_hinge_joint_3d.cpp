@@ -225,12 +225,10 @@ void GodotHingeJoint3D::solve(real_t p_step) {
 
 	//linear part
 	if (!m_angularOnly) {
-		Vector3 rel_pos1 = pivotAInW - A->get_transform().origin;
-		Vector3 rel_pos2 = pivotBInW - B->get_transform().origin;
+		GodotJointBodyVelocity velocity_A(A, pivotAInW - A->get_transform().origin);
+		GodotJointBodyVelocity velocity_B(B, pivotBInW - B->get_transform().origin);
 
-		Vector3 vel1 = A->get_velocity_in_local_point(rel_pos1);
-		Vector3 vel2 = B->get_velocity_in_local_point(rel_pos2);
-		Vector3 vel = vel1 - vel2;
+		Vector3 vel = velocity_A.get() - velocity_B.get();
 
 		for (int i = 0; i < 3; i++) {
 			const Vector3 &normal = m_jac[i].m_linearJointAxis;
@@ -242,13 +240,20 @@ void GodotHingeJoint3D::solve(real_t p_step) {
 			real_t depth = -(pivotAInW - pivotBInW).dot(normal); //this is the error projected on the normal
 			real_t impulse = depth * tau / p_step * jacDiagABInv - rel_vel * jacDiagABInv;
 			m_appliedImpulse += impulse;
-			Vector3 impulse_vector = normal * impulse;
+			const SIMDVector3 impulse_vector = SIMDVector3(normal) * impulse;
 			if (dynamic_A) {
-				A->apply_impulse(impulse_vector, pivotAInW - A->get_transform().origin);
+				velocity_A.apply_impulse(impulse_vector);
 			}
 			if (dynamic_B) {
-				B->apply_impulse(-impulse_vector, pivotBInW - B->get_transform().origin);
+				velocity_B.apply_impulse(-impulse_vector);
 			}
+		}
+
+		if (dynamic_A) {
+			velocity_A.store(A);
+		}
+		if (dynamic_B) {
+			velocity_B.store(B);
 		}
 	}
 
