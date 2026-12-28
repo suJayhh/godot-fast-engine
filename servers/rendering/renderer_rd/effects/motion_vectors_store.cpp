@@ -41,10 +41,11 @@ MotionVectorsStore::MotionVectorsStore() {
 	motion_shader.initialize(modes);
 	shader_version = motion_shader.version_create();
 
-	pipeline = RD::get_singleton()->compute_pipeline_create(motion_shader.version_get_shader(shader_version, 0));
+	pipeline.create_compute_pipeline(motion_shader.version_get_shader(shader_version, 0));
 }
 
 MotionVectorsStore::~MotionVectorsStore() {
+	pipeline.free();
 	motion_shader.version_free(shader_version);
 }
 
@@ -79,7 +80,7 @@ void MotionVectorsStore::process(Ref<RenderSceneBuffersRD> p_render_buffers,
 	ERR_FAIL_COND(shader.is_null());
 
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipeline);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipeline.get_rid());
 
 	for (uint32_t v = 0; v < view_count; v++) {
 		RID velocity = p_render_buffers->get_velocity_buffer(false, v);

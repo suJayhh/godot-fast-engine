@@ -41,10 +41,11 @@ TAA::TAA() {
 	taa_modes.push_back("\n#define MODE_TAA_RESOLVE");
 	taa_shader.initialize(taa_modes);
 	shader_version = taa_shader.version_create();
-	pipeline = RD::get_singleton()->compute_pipeline_create(taa_shader.version_get_shader(shader_version, 0));
+	pipeline.create_compute_pipeline(taa_shader.version_get_shader(shader_version, 0));
 }
 
 TAA::~TAA() {
+	pipeline.free();
 	taa_shader.version_free(shader_version);
 }
 
@@ -72,7 +73,7 @@ void TAA::resolve(RID p_frame, RID p_temp, RID p_depth, RID p_velocity, RID p_pr
 	push_constant.variance_dynamic = CLAMP(base_variance * variance_scale, base_variance_min, base_variance_max); // Variance dynamically scales based on resolution
 
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipeline);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipeline.get_rid());
 
 	RD::Uniform u_frame_source(RD::UNIFORM_TYPE_IMAGE, 0, { p_frame });
 	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, { default_sampler, p_depth });
