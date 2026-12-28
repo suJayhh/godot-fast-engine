@@ -1917,66 +1917,6 @@ void TileMapLayer::_update_cells_callback(bool p_force_cleanup) {
 	GDVIRTUAL_CALL(_update_cells, dirty_cell_positions, forced_cleanup);
 }
 
-TileSet::TerrainsPattern TileMapLayer::_get_best_terrain_pattern_for_constraints(int p_terrain_set, const Vector2i &p_position, const RBSet<TerrainConstraint> &p_constraints, TileSet::TerrainsPattern p_current_pattern) const {
-	if (tile_set.is_null()) {
-		return TileSet::TerrainsPattern();
-	}
-	// Returns all tiles compatible with the given constraints.
-	RBMap<TileSet::TerrainsPattern, int> terrain_pattern_score;
-	RBSet<TileSet::TerrainsPattern> pattern_set = tile_set->get_terrains_pattern_set(p_terrain_set);
-	ERR_FAIL_COND_V(pattern_set.is_empty(), TileSet::TerrainsPattern());
-	for (TileSet::TerrainsPattern &terrain_pattern : pattern_set) {
-		int score = 0;
-
-		// Check the center bit constraint.
-		TerrainConstraint terrain_constraint = TerrainConstraint(tile_set, p_position, terrain_pattern.get_terrain());
-		const RBSet<TerrainConstraint>::Element *in_set_constraint_element = p_constraints.find(terrain_constraint);
-		if (in_set_constraint_element) {
-			if (in_set_constraint_element->get().get_terrain() != terrain_constraint.get_terrain()) {
-				score += in_set_constraint_element->get().get_priority();
-			}
-		} else if (p_current_pattern.get_terrain() != terrain_pattern.get_terrain()) {
-			continue; // Ignore a pattern that cannot keep bits without constraints unmodified.
-		}
-
-		// Check the surrounding bits
-		bool invalid_pattern = false;
-		for (int i = 0; i < TileSet::CELL_NEIGHBOR_MAX; i++) {
-			TileSet::CellNeighbor bit = TileSet::CellNeighbor(i);
-			if (tile_set->is_valid_terrain_peering_bit(p_terrain_set, bit)) {
-				// Check if the bit is compatible with the constraints.
-				TerrainConstraint terrain_bit_constraint = TerrainConstraint(tile_set, p_position, bit, terrain_pattern.get_terrain_peering_bit(bit));
-				in_set_constraint_element = p_constraints.find(terrain_bit_constraint);
-				if (in_set_constraint_element) {
-					if (in_set_constraint_element->get().get_terrain() != terrain_bit_constraint.get_terrain()) {
-						score += in_set_constraint_element->get().get_priority();
-					}
-				} else if (p_current_pattern.get_terrain_peering_bit(bit) != terrain_pattern.get_terrain_peering_bit(bit)) {
-					invalid_pattern = true; // Ignore a pattern that cannot keep bits without constraints unmodified.
-					break;
-				}
-			}
-		}
-		if (invalid_pattern) {
-			continue;
-		}
-
-		terrain_pattern_score[terrain_pattern] = score;
-	}
-
-	// Compute the minimum score.
-	TileSet::TerrainsPattern min_score_pattern = p_current_pattern;
-	int min_score = INT32_MAX;
-	for (KeyValue<TileSet::TerrainsPattern, int> E : terrain_pattern_score) {
-		if (E.value < min_score) {
-			min_score_pattern = E.key;
-			min_score = E.value;
-		}
-	}
-
-	return min_score_pattern;
-}
-
 RBSet<TerrainConstraint> TileMapLayer::_get_terrain_constraints_from_added_pattern(const Vector2i &p_position, int p_terrain_set, TileSet::TerrainsPattern p_terrains_pattern) const {
 	if (tile_set.is_null()) {
 		return RBSet<TerrainConstraint>();
@@ -1997,91 +1937,83 @@ RBSet<TerrainConstraint> TileMapLayer::_get_terrain_constraints_from_added_patte
 	return output;
 }
 
-RBSet<TerrainConstraint> TileMapLayer::_get_terrain_constraints_from_painted_cells_list(const RBSet<Vector2i> &p_painted, int p_terrain_set, bool p_ignore_empty_terrains) const {
-	if (tile_set.is_null()) {
-		return RBSet<TerrainConstraint>();
+// The data of the tile in a cell, if it's part of the terrain set.
+TileData *TileMapLayer::_get_terrain_tile_data(const Vector2i &p_coords, int p_terrain_set) const {
+	const TileMapCell cell = get_cell(p_coords);
+	if (cell.source_id == TileSet::INVALID_SOURCE) {
+		return nullptr;
 	}
-
-	ERR_FAIL_INDEX_V(p_terrain_set, tile_set->get_terrain_sets_count(), RBSet<TerrainConstraint>());
-
-	// Build a set of dummy constraints to get the constrained points.
-	RBSet<TerrainConstraint> dummy_constraints;
-	for (const Vector2i &E : p_painted) {
-		for (int i = 0; i < TileSet::CELL_NEIGHBOR_MAX; i++) { // Iterates over neighbor bits.
-			TileSet::CellNeighbor bit = TileSet::CellNeighbor(i);
-			if (tile_set->is_valid_terrain_peering_bit(p_terrain_set, bit)) {
-				dummy_constraints.insert(TerrainConstraint(tile_set, E, bit, -1));
-			}
-		}
+	TileSetAtlasSource *atlas_source = Object::cast_to<TileSetAtlasSource>(*tile_set->get_source(cell.source_id));
+	if (!atlas_source) {
+		return nullptr;
 	}
+	TileData *tile_data = atlas_source->get_tile_data(cell.get_atlas_coords(), cell.alternative_tile);
+	return (tile_data && tile_data->get_terrain_set() == p_terrain_set) ? tile_data : nullptr;
+}
+
+void TileMapLayer::_add_terrain_constraints_from_painted_cells(const HashSet<Vector2i> &p_painted, int p_terrain_set, bool p_ignore_empty_terrains, TerrainConstraintMap &r_constraints) const {
+	ERR_FAIL_INDEX(p_terrain_set, tile_set->get_terrain_sets_count());
 
 	// For each constrained point, we get all overlapping tiles, and select the most adequate terrain for it.
-	RBSet<TerrainConstraint> constraints;
-	for (const TerrainConstraint &E_constraint : dummy_constraints) {
-		HashMap<int, int> terrain_count;
+	for (const Vector2i &E : p_painted) {
+		for (int i = 0; i < TileSet::CELL_NEIGHBOR_MAX; i++) { // Iterates over neighbor bits.
+			const TileSet::CellNeighbor bit = TileSet::CellNeighbor(i);
+			if (!tile_set->is_valid_terrain_peering_bit(p_terrain_set, bit)) {
+				continue;
+			}
+			TerrainConstraint c = TerrainConstraint(tile_set, E, bit, -1);
+			if (r_constraints.has(c)) {
+				continue;
+			}
 
-		// Count the number of occurrences per terrain.
-		HashMap<Vector2i, TileSet::CellNeighbor> overlapping_terrain_bits = E_constraint.get_overlapping_coords_and_peering_bits();
-		for (const KeyValue<Vector2i, TileSet::CellNeighbor> &E_overlapping : overlapping_terrain_bits) {
-			TileData *neighbor_tile_data = nullptr;
-			TileMapCell neighbor_cell = get_cell(E_overlapping.key);
-			if (neighbor_cell.source_id != TileSet::INVALID_SOURCE) {
-				Ref<TileSetSource> source = tile_set->get_source(neighbor_cell.source_id);
-				Ref<TileSetAtlasSource> atlas_source = source;
-				if (atlas_source.is_valid()) {
-					TileData *tile_data = atlas_source->get_tile_data(neighbor_cell.get_atlas_coords(), neighbor_cell.alternative_tile);
-					if (tile_data && tile_data->get_terrain_set() == p_terrain_set) {
-						neighbor_tile_data = tile_data;
+			// Count the number of occurrences per terrain.
+			const TerrainConstraint::OverlappingBits overlapping_bits = c.get_overlapping_coords_and_peering_bits();
+			int terrains[4];
+			int counts[4];
+			int terrain_count = 0;
+			for (int j = 0; j < overlapping_bits.count; j++) {
+				const TileData *neighbor_tile_data = _get_terrain_tile_data(overlapping_bits.bits[j].coords, p_terrain_set);
+				const int terrain = neighbor_tile_data ? neighbor_tile_data->get_terrain_peering_bit(overlapping_bits.bits[j].bit) : -1;
+				if (!p_ignore_empty_terrains || terrain >= 0) {
+					int k = 0;
+					while (k < terrain_count && terrains[k] != terrain) {
+						k++;
 					}
+					if (k == terrain_count) {
+						terrains[k] = terrain;
+						counts[k] = 0;
+						terrain_count++;
+					}
+					counts[k]++;
 				}
 			}
 
-			int terrain = neighbor_tile_data ? neighbor_tile_data->get_terrain_peering_bit(TileSet::CellNeighbor(E_overlapping.value)) : -1;
-			if (!p_ignore_empty_terrains || terrain >= 0) {
-				if (!terrain_count.has(terrain)) {
-					terrain_count[terrain] = 0;
+			// Get the terrain with the max number of occurrences.
+			int max = 0;
+			int max_terrain = -1;
+			for (int j = 0; j < terrain_count; j++) {
+				if (counts[j] > max) {
+					max = counts[j];
+					max_terrain = terrains[j];
 				}
-				terrain_count[terrain] += 1;
 			}
-		}
 
-		// Get the terrain with the max number of occurrences.
-		int max = 0;
-		int max_terrain = -1;
-		for (const KeyValue<int, int> &E_terrain_count : terrain_count) {
-			if (E_terrain_count.value > max) {
-				max = E_terrain_count.value;
-				max_terrain = E_terrain_count.key;
+			// Set the adequate terrain.
+			if (max > 0) {
+				c.set_terrain(max_terrain);
+				r_constraints.insert(c);
 			}
-		}
-
-		// Set the adequate terrain.
-		if (max > 0) {
-			TerrainConstraint c = E_constraint;
-			c.set_terrain(max_terrain);
-			constraints.insert(c);
 		}
 	}
 
 	// Add the centers as constraints.
-	for (Vector2i E_coords : p_painted) {
-		TileData *tile_data = nullptr;
-		TileMapCell cell = get_cell(E_coords);
-		if (cell.source_id != TileSet::INVALID_SOURCE) {
-			Ref<TileSetSource> source = tile_set->get_source(cell.source_id);
-			Ref<TileSetAtlasSource> atlas_source = source;
-			if (atlas_source.is_valid()) {
-				tile_data = atlas_source->get_tile_data(cell.get_atlas_coords(), cell.alternative_tile);
-			}
-		}
-
-		int terrain = (tile_data && tile_data->get_terrain_set() == p_terrain_set) ? tile_data->get_terrain() : -1;
+	for (const Vector2i &E_coords : p_painted) {
+		const TileData *tile_data = _get_terrain_tile_data(E_coords, p_terrain_set);
+		const int terrain = tile_data ? tile_data->get_terrain() : -1;
 		if (!p_ignore_empty_terrains || terrain >= 0) {
-			constraints.insert(TerrainConstraint(tile_set, E_coords, terrain));
+			r_constraints.insert(TerrainConstraint(tile_set, E_coords, terrain));
 		}
 	}
-
-	return constraints;
 }
 
 void TileMapLayer::_tile_set_changed() {
@@ -2455,44 +2387,95 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_constrain
 		return HashMap<Vector2i, TileSet::TerrainsPattern>();
 	}
 
-	// Copy the constraints set.
-	RBSet<TerrainConstraint> constraints(p_constraints);
+	TerrainConstraintMap constraints;
+	for (const TerrainConstraint &E_constraint : p_constraints) {
+		constraints.insert(E_constraint);
+	}
+	return _terrain_fill_constraints(p_to_replace, p_terrain_set, constraints);
+}
 
-	// Output map.
+HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::_terrain_fill_constraints(const Vector<Vector2i> &p_to_replace, int p_terrain_set, TerrainConstraintMap &r_constraints) const {
 	HashMap<Vector2i, TileSet::TerrainsPattern> output;
 
-	// Add all positions to a set.
-	for (int i = 0; i < p_to_replace.size(); i++) {
-		const Vector2i &coords = p_to_replace[i];
+	const LocalVector<TileSet::TerrainsPattern> &patterns = tile_set->get_terrains_patterns(p_terrain_set);
+	const TileSet::TerrainsPattern empty_pattern = TileSet::TerrainsPattern(*tile_set, p_terrain_set);
 
-		// Select the best pattern for the given constraints.
-		TileSet::TerrainsPattern current_pattern = TileSet::TerrainsPattern(*tile_set, p_terrain_set);
-		TileMapCell cell = get_cell(coords);
-		if (cell.source_id != TileSet::INVALID_SOURCE) {
-			TileSetSource *source = *tile_set->get_source(cell.source_id);
-			TileSetAtlasSource *atlas_source = Object::cast_to<TileSetAtlasSource>(source);
-			if (atlas_source) {
-				// Get tile data.
-				TileData *tile_data = atlas_source->get_tile_data(cell.get_atlas_coords(), cell.alternative_tile);
-				if (tile_data && tile_data->get_terrain_set() == p_terrain_set) {
-					current_pattern = tile_data->get_terrains_pattern();
+	// The constraints for the terrains of a cell, or its current terrains where there's none.
+	struct CellConstraint {
+		TileSet::CellNeighbor bit = TileSet::CELL_NEIGHBOR_MAX;
+		TerrainConstraint constraint;
+		int terrain = -1;
+		int priority = 0;
+		bool constrained = false;
+
+		void update(const TerrainConstraintMap &p_all, const TerrainConstraint &p_constraint) {
+			constraint = p_constraint;
+			const TerrainConstraintMap::Value *value = p_all.getptr(p_constraint);
+			constrained = value != nullptr;
+			terrain = value ? value->terrain : p_constraint.get_terrain();
+			priority = value ? value->priority : 0;
+		}
+	};
+	CellConstraint center;
+	CellConstraint bits[TileSet::CELL_NEIGHBOR_MAX];
+	int bit_count = 0;
+	for (int i = 0; i < TileSet::CELL_NEIGHBOR_MAX; i++) {
+		if (tile_set->is_valid_terrain_peering_bit(p_terrain_set, TileSet::CellNeighbor(i))) {
+			bits[bit_count++].bit = TileSet::CellNeighbor(i);
+		}
+	}
+
+	for (const Vector2i &coords : p_to_replace) {
+		// Get the current pattern.
+		const TileData *tile_data = _get_terrain_tile_data(coords, p_terrain_set);
+		const TileSet::TerrainsPattern current_pattern = tile_data ? tile_data->get_terrains_pattern() : empty_pattern;
+
+		center.update(r_constraints, TerrainConstraint(tile_set, coords, current_pattern.get_terrain()));
+		for (int i = 0; i < bit_count; i++) {
+			bits[i].update(r_constraints, TerrainConstraint(tile_set, coords, bits[i].bit, current_pattern.get_terrain_peering_bit(bits[i].bit)));
+		}
+
+		// Select the best pattern for the given constraints, which is the first one with the lowest score.
+		const TileSet::TerrainsPattern *best_pattern = patterns.is_empty() ? &empty_pattern : &current_pattern;
+		int best_score = INT32_MAX;
+		for (const TileSet::TerrainsPattern &pattern : patterns) {
+			int score = 0;
+
+			// Check the center bit constraint.
+			if (pattern.get_terrain() != center.terrain) {
+				if (!center.constrained) {
+					continue; // Ignore a pattern that cannot keep bits without constraints unmodified.
+				}
+				score += center.priority;
+			}
+
+			// Check the surrounding bits.
+			bool ignore_pattern = score >= best_score;
+			for (int i = 0; i < bit_count && !ignore_pattern; i++) {
+				if (pattern.get_terrain_peering_bit(bits[i].bit) != bits[i].terrain) {
+					score += bits[i].priority;
+					// Also ignore a pattern that cannot keep bits without constraints unmodified.
+					ignore_pattern = !bits[i].constrained || score >= best_score;
 				}
 			}
-		}
-		TileSet::TerrainsPattern pattern = _get_best_terrain_pattern_for_constraints(p_terrain_set, coords, constraints, current_pattern);
 
-		// Update the constraint set with the new ones.
-		RBSet<TerrainConstraint> new_constraints = _get_terrain_constraints_from_added_pattern(coords, p_terrain_set, pattern);
-		for (const TerrainConstraint &E_constraint : new_constraints) {
-			if (constraints.has(E_constraint)) {
-				constraints.erase(E_constraint);
+			if (!ignore_pattern) {
+				best_pattern = &pattern;
+				best_score = score;
 			}
-			TerrainConstraint c = E_constraint;
-			c.set_priority(5);
-			constraints.insert(c);
 		}
 
-		output[coords] = pattern;
+		// Update the constraints with the new ones.
+		center.constraint.set_terrain(best_pattern->get_terrain());
+		center.constraint.set_priority(5);
+		r_constraints.set(center.constraint);
+		for (int i = 0; i < bit_count; i++) {
+			bits[i].constraint.set_terrain(best_pattern->get_terrain_peering_bit(bits[i].bit));
+			bits[i].constraint.set_priority(5);
+			r_constraints.set(bits[i].constraint);
+		}
+
+		output[coords] = *best_pattern;
 	}
 	return output;
 }
@@ -2504,8 +2487,8 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_connect(c
 
 	// Build list and set of tiles that can be modified (painted and their surroundings).
 	Vector<Vector2i> can_modify_list;
-	RBSet<Vector2i> can_modify_set;
-	RBSet<Vector2i> painted_set;
+	HashSet<Vector2i> can_modify_set;
+	HashSet<Vector2i> painted_set;
 	for (int i = p_coords_array.size() - 1; i >= 0; i--) {
 		const Vector2i &coords = p_coords_array[i];
 		can_modify_list.push_back(coords);
@@ -2527,24 +2510,15 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_connect(c
 	}
 
 	// Build a set, out of the possibly modified tiles, of the one with a center bit that is set (or will be) to the painted terrain.
-	RBSet<Vector2i> cells_with_terrain_center_bit;
-	for (Vector2i coords : can_modify_set) {
+	HashSet<Vector2i> cells_with_terrain_center_bit;
+	for (const Vector2i &coords : can_modify_set) {
 		bool connect = false;
 		if (painted_set.has(coords)) {
 			connect = true;
 		} else {
 			// Get the center bit of the cell.
-			TileData *tile_data = nullptr;
-			TileMapCell cell = get_cell(coords);
-			if (cell.source_id != TileSet::INVALID_SOURCE) {
-				Ref<TileSetSource> source = tile_set->get_source(cell.source_id);
-				Ref<TileSetAtlasSource> atlas_source = source;
-				if (atlas_source.is_valid()) {
-					tile_data = atlas_source->get_tile_data(cell.get_atlas_coords(), cell.alternative_tile);
-				}
-			}
-
-			if (tile_data && tile_data->get_terrain_set() == p_terrain_set && tile_data->get_terrain() == p_terrain) {
+			const TileData *tile_data = _get_terrain_tile_data(coords, p_terrain_set);
+			if (tile_data && tile_data->get_terrain() == p_terrain) {
 				connect = true;
 			}
 		}
@@ -2553,7 +2527,7 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_connect(c
 		}
 	}
 
-	RBSet<TerrainConstraint> constraints;
+	TerrainConstraintMap constraints;
 
 	// Add new constraints from the path drawn.
 	for (Vector2i coords : p_coords_array) {
@@ -2576,10 +2550,10 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_connect(c
 					}
 				} else {
 					// Corner peering bits: add the constraint if all tiles on the constraint has the same center bit.
-					HashMap<Vector2i, TileSet::CellNeighbor> overlapping_terrain_bits = c.get_overlapping_coords_and_peering_bits();
+					const TerrainConstraint::OverlappingBits overlapping_bits = c.get_overlapping_coords_and_peering_bits();
 					bool valid = true;
-					for (KeyValue<Vector2i, TileSet::CellNeighbor> kv : overlapping_terrain_bits) {
-						if (!cells_with_terrain_center_bit.has(kv.key)) {
+					for (int k = 0; k < overlapping_bits.count; k++) {
+						if (!cells_with_terrain_center_bit.has(overlapping_bits.bits[k].coords)) {
 							valid = false;
 							break;
 						}
@@ -2593,12 +2567,10 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_connect(c
 	}
 
 	// Fills in the constraint list from existing tiles.
-	for (TerrainConstraint c : _get_terrain_constraints_from_painted_cells_list(painted_set, p_terrain_set, p_ignore_empty_terrains)) {
-		constraints.insert(c);
-	}
+	_add_terrain_constraints_from_painted_cells(painted_set, p_terrain_set, p_ignore_empty_terrains, constraints);
 
 	// Fill the terrains.
-	return terrain_fill_constraints(can_modify_list, p_terrain_set, constraints);
+	return _terrain_fill_constraints(can_modify_list, p_terrain_set, constraints);
 }
 
 HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_path(const Vector<Vector2i> &p_coords_array, int p_terrain_set, int p_terrain, bool p_ignore_empty_terrains) const {
@@ -2626,8 +2598,8 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_path(cons
 
 	// Build list and set of tiles that can be modified (painted and their surroundings).
 	Vector<Vector2i> can_modify_list;
-	RBSet<Vector2i> can_modify_set;
-	RBSet<Vector2i> painted_set;
+	HashSet<Vector2i> can_modify_set;
+	HashSet<Vector2i> painted_set;
 	for (int i = p_coords_array.size() - 1; i >= 0; i--) {
 		const Vector2i &coords = p_coords_array[i];
 		can_modify_list.push_back(coords);
@@ -2648,7 +2620,7 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_path(cons
 		}
 	}
 
-	RBSet<TerrainConstraint> constraints;
+	TerrainConstraintMap constraints;
 
 	// Add new constraints from the path drawn.
 	for (Vector2i coords : p_coords_array) {
@@ -2665,12 +2637,10 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_path(cons
 	}
 
 	// Fills in the constraint list from existing tiles.
-	for (TerrainConstraint c : _get_terrain_constraints_from_painted_cells_list(painted_set, p_terrain_set, p_ignore_empty_terrains)) {
-		constraints.insert(c);
-	}
+	_add_terrain_constraints_from_painted_cells(painted_set, p_terrain_set, p_ignore_empty_terrains, constraints);
 
 	// Fill the terrains.
-	return terrain_fill_constraints(can_modify_list, p_terrain_set, constraints);
+	return _terrain_fill_constraints(can_modify_list, p_terrain_set, constraints);
 }
 
 HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_pattern(const Vector<Vector2i> &p_coords_array, int p_terrain_set, TileSet::TerrainsPattern p_terrains_pattern, bool p_ignore_empty_terrains) const {
@@ -2680,8 +2650,8 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_pattern(c
 
 	// Build list and set of tiles that can be modified (painted and their surroundings).
 	Vector<Vector2i> can_modify_list;
-	RBSet<Vector2i> can_modify_set;
-	RBSet<Vector2i> painted_set;
+	HashSet<Vector2i> can_modify_set;
+	HashSet<Vector2i> painted_set;
 	for (int i = p_coords_array.size() - 1; i >= 0; i--) {
 		const Vector2i &coords = p_coords_array[i];
 		can_modify_list.push_back(coords);
@@ -2703,7 +2673,7 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_pattern(c
 	}
 
 	// Add constraint by the new ones.
-	RBSet<TerrainConstraint> constraints;
+	TerrainConstraintMap constraints;
 
 	// Add new constraints from the path drawn.
 	for (Vector2i coords : p_coords_array) {
@@ -2716,12 +2686,10 @@ HashMap<Vector2i, TileSet::TerrainsPattern> TileMapLayer::terrain_fill_pattern(c
 	}
 
 	// Fills in the constraint list from modified tiles border.
-	for (TerrainConstraint c : _get_terrain_constraints_from_painted_cells_list(painted_set, p_terrain_set, p_ignore_empty_terrains)) {
-		constraints.insert(c);
-	}
+	_add_terrain_constraints_from_painted_cells(painted_set, p_terrain_set, p_ignore_empty_terrains, constraints);
 
 	// Fill the terrains.
-	return terrain_fill_constraints(can_modify_list, p_terrain_set, constraints);
+	return _terrain_fill_constraints(can_modify_list, p_terrain_set, constraints);
 }
 
 TileMapCell TileMapLayer::get_cell(const Vector2i &p_coords) const {
@@ -3104,6 +3072,24 @@ void TileMapLayer::set_pattern(const Vector2i &p_position, const Ref<TileMapPatt
 	}
 }
 
+void TileMapLayer::_set_cells_to_terrain_patterns(const HashMap<Vector2i, TileSet::TerrainsPattern> &p_patterns, const HashSet<Vector2i> &p_painted, int p_terrain_set) {
+	const TileSet::TerrainsPattern empty_pattern = TileSet::TerrainsPattern(*tile_set, p_terrain_set);
+	for (const KeyValue<Vector2i, TileSet::TerrainsPattern> &kv : p_patterns) {
+		if (p_painted.has(kv.key)) {
+			// Paint a random tile with the correct terrain for the painted path.
+			TileMapCell c = tile_set->get_random_tile_from_terrains_pattern(p_terrain_set, kv.value);
+			set_cell(kv.key, c.source_id, c.get_atlas_coords(), c.alternative_tile);
+		} else {
+			// Avoids updating the painted path from the output if the new pattern is the same as before.
+			const TileData *tile_data = _get_terrain_tile_data(kv.key, p_terrain_set);
+			if ((tile_data ? tile_data->get_terrains_pattern() : empty_pattern) != kv.value) {
+				TileMapCell c = tile_set->get_random_tile_from_terrains_pattern(p_terrain_set, kv.value);
+				set_cell(kv.key, c.source_id, c.get_atlas_coords(), c.alternative_tile);
+			}
+		}
+	}
+}
+
 void TileMapLayer::set_cells_terrain_connect(TypedArray<Vector2i> p_cells, int p_terrain_set, int p_terrain, bool p_ignore_empty_terrains) {
 	ERR_FAIL_COND(tile_set.is_null());
 	ERR_FAIL_INDEX(p_terrain_set, tile_set->get_terrain_sets_count());
@@ -3114,33 +3100,8 @@ void TileMapLayer::set_cells_terrain_connect(TypedArray<Vector2i> p_cells, int p
 		cells_vector.push_back(p_cells[i]);
 		painted_set.insert(p_cells[i]);
 	}
-	HashMap<Vector2i, TileSet::TerrainsPattern> terrain_fill_output = terrain_fill_connect(cells_vector, p_terrain_set, p_terrain, p_ignore_empty_terrains);
-	for (const KeyValue<Vector2i, TileSet::TerrainsPattern> &kv : terrain_fill_output) {
-		if (painted_set.has(kv.key)) {
-			// Paint a random tile with the correct terrain for the painted path.
-			TileMapCell c = tile_set->get_random_tile_from_terrains_pattern(p_terrain_set, kv.value);
-			set_cell(kv.key, c.source_id, c.get_atlas_coords(), c.alternative_tile);
-		} else {
-			// Avoids updating the painted path from the output if the new pattern is the same as before.
-			TileSet::TerrainsPattern in_map_terrain_pattern = TileSet::TerrainsPattern(*tile_set, p_terrain_set);
-			TileMapCell cell = get_cell(kv.key);
-			if (cell.source_id != TileSet::INVALID_SOURCE) {
-				TileSetSource *source = *tile_set->get_source(cell.source_id);
-				TileSetAtlasSource *atlas_source = Object::cast_to<TileSetAtlasSource>(source);
-				if (atlas_source) {
-					// Get tile data.
-					TileData *tile_data = atlas_source->get_tile_data(cell.get_atlas_coords(), cell.alternative_tile);
-					if (tile_data && tile_data->get_terrain_set() == p_terrain_set) {
-						in_map_terrain_pattern = tile_data->get_terrains_pattern();
-					}
-				}
-			}
-			if (in_map_terrain_pattern != kv.value) {
-				TileMapCell c = tile_set->get_random_tile_from_terrains_pattern(p_terrain_set, kv.value);
-				set_cell(kv.key, c.source_id, c.get_atlas_coords(), c.alternative_tile);
-			}
-		}
-	}
+	const HashMap<Vector2i, TileSet::TerrainsPattern> terrain_fill_output = terrain_fill_connect(cells_vector, p_terrain_set, p_terrain, p_ignore_empty_terrains);
+	_set_cells_to_terrain_patterns(terrain_fill_output, painted_set, p_terrain_set);
 }
 
 void TileMapLayer::set_cells_terrain_path(TypedArray<Vector2i> p_path, int p_terrain_set, int p_terrain, bool p_ignore_empty_terrains) {
@@ -3154,33 +3115,8 @@ void TileMapLayer::set_cells_terrain_path(TypedArray<Vector2i> p_path, int p_ter
 		painted_set.insert(p_path[i]);
 	}
 
-	HashMap<Vector2i, TileSet::TerrainsPattern> terrain_fill_output = terrain_fill_path(vector_path, p_terrain_set, p_terrain, p_ignore_empty_terrains);
-	for (const KeyValue<Vector2i, TileSet::TerrainsPattern> &kv : terrain_fill_output) {
-		if (painted_set.has(kv.key)) {
-			// Paint a random tile with the correct terrain for the painted path.
-			TileMapCell c = tile_set->get_random_tile_from_terrains_pattern(p_terrain_set, kv.value);
-			set_cell(kv.key, c.source_id, c.get_atlas_coords(), c.alternative_tile);
-		} else {
-			// Avoids updating the painted path from the output if the new pattern is the same as before.
-			TileSet::TerrainsPattern in_map_terrain_pattern = TileSet::TerrainsPattern(*tile_set, p_terrain_set);
-			TileMapCell cell = get_cell(kv.key);
-			if (cell.source_id != TileSet::INVALID_SOURCE) {
-				TileSetSource *source = *tile_set->get_source(cell.source_id);
-				TileSetAtlasSource *atlas_source = Object::cast_to<TileSetAtlasSource>(source);
-				if (atlas_source) {
-					// Get tile data.
-					TileData *tile_data = atlas_source->get_tile_data(cell.get_atlas_coords(), cell.alternative_tile);
-					if (tile_data && tile_data->get_terrain_set() == p_terrain_set) {
-						in_map_terrain_pattern = tile_data->get_terrains_pattern();
-					}
-				}
-			}
-			if (in_map_terrain_pattern != kv.value) {
-				TileMapCell c = tile_set->get_random_tile_from_terrains_pattern(p_terrain_set, kv.value);
-				set_cell(kv.key, c.source_id, c.get_atlas_coords(), c.alternative_tile);
-			}
-		}
-	}
+	const HashMap<Vector2i, TileSet::TerrainsPattern> terrain_fill_output = terrain_fill_path(vector_path, p_terrain_set, p_terrain, p_ignore_empty_terrains);
+	_set_cells_to_terrain_patterns(terrain_fill_output, painted_set, p_terrain_set);
 }
 
 #ifndef PHYSICS_2D_DISABLED
@@ -3682,10 +3618,10 @@ TileMapLayer::~TileMapLayer() {
 	_internal_update(true);
 }
 
-HashMap<Vector2i, TileSet::CellNeighbor> TerrainConstraint::get_overlapping_coords_and_peering_bits() const {
-	ERR_FAIL_COND_V(is_center_bit(), (HashMap<Vector2i, TileSet::CellNeighbor>()));
-	ERR_FAIL_COND_V(tile_set.is_null(), (HashMap<Vector2i, TileSet::CellNeighbor>()));
-	HashMap<Vector2i, TileSet::CellNeighbor> output;
+TerrainConstraint::OverlappingBits TerrainConstraint::get_overlapping_coords_and_peering_bits() const {
+	ERR_FAIL_COND_V(is_center_bit(), OverlappingBits());
+	ERR_FAIL_NULL_V(tile_set, OverlappingBits());
+	OverlappingBits output;
 
 	TileSet::TileShape shape = tile_set->get_tile_shape();
 	if (shape == TileSet::TILE_SHAPE_SQUARE) {
@@ -3788,18 +3724,18 @@ HashMap<Vector2i, TileSet::CellNeighbor> TerrainConstraint::get_overlapping_coor
 	return output;
 }
 
-TerrainConstraint::TerrainConstraint(Ref<TileSet> p_tile_set, const Vector2i &p_position, int p_terrain) {
+TerrainConstraint::TerrainConstraint(const Ref<TileSet> &p_tile_set, const Vector2i &p_position, int p_terrain) {
 	ERR_FAIL_COND(p_tile_set.is_null());
-	tile_set = p_tile_set;
+	tile_set = p_tile_set.ptr();
 	bit = 0;
 	base_cell_coords = p_position;
 	terrain = p_terrain;
 }
 
-TerrainConstraint::TerrainConstraint(Ref<TileSet> p_tile_set, const Vector2i &p_position, const TileSet::CellNeighbor &p_bit, int p_terrain) {
+TerrainConstraint::TerrainConstraint(const Ref<TileSet> &p_tile_set, const Vector2i &p_position, const TileSet::CellNeighbor &p_bit, int p_terrain) {
 	// The way we build the constraint make it easy to detect conflicting constraints.
 	ERR_FAIL_COND(p_tile_set.is_null());
-	tile_set = p_tile_set;
+	tile_set = p_tile_set.ptr();
 
 	TileSet::TileShape shape = tile_set->get_tile_shape();
 	if (shape == TileSet::TILE_SHAPE_SQUARE) {

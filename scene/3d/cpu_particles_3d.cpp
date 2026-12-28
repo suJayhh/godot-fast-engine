@@ -771,6 +771,23 @@ static Basis _get_hue_rotation_matrix(real_t p_angle) {
 	return hue_rot_mat;
 }
 
+// The same as `Basis::orthonormalize()`, but faster for particles that aren't rotated.
+static _FORCE_INLINE_ void _orthonormalize_particle(Basis &r_basis) {
+	static constexpr real_t zeros[6] = {};
+	const real_t others[6] = { r_basis.rows[0].y, r_basis.rows[0].z, r_basis.rows[1].x, r_basis.rows[1].z, r_basis.rows[2].x, r_basis.rows[2].y };
+	const real_t x = r_basis.rows[0].x;
+	const real_t y = r_basis.rows[1].y;
+	const real_t z = r_basis.rows[2].z;
+	constexpr real_t min_scale = 1e-10;
+	constexpr real_t max_scale = 1e10;
+	// The zeros are compared by their bits, because negative ones would be kept.
+	if (memcmp(others, zeros, sizeof(zeros)) == 0 && x > min_scale && y > min_scale && z > min_scale && x < max_scale && y < max_scale && z < max_scale) {
+		r_basis = Basis();
+	} else {
+		r_basis.orthonormalize();
+	}
+}
+
 void CPUParticles3D::_particles_process(double p_delta) {
 	p_delta *= speed_scale;
 
@@ -1277,7 +1294,7 @@ void CPUParticles3D::_particles_process(double p_delta) {
 					p.transform.basis.set_column(0, p.transform.basis.get_column(1).cross(p.transform.basis.get_column(2)).normalized());
 				}
 			} else {
-				p.transform.basis.orthonormalize();
+				_orthonormalize_particle(p.transform.basis);
 			}
 
 			//turn particle by rotation in Y
@@ -1287,7 +1304,7 @@ void CPUParticles3D::_particles_process(double p_delta) {
 			}
 		}
 
-		p.transform.basis = p.transform.basis.orthonormalized();
+		_orthonormalize_particle(p.transform.basis);
 		//scale by scale
 
 		Vector3 base_scale = tex_scale * Math::lerp(parameters_min[PARAM_SCALE], parameters_max[PARAM_SCALE], p.scale_rand);

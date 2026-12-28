@@ -288,10 +288,14 @@ public:
 		}
 
 		void set_terrain(int p_terrain);
-		int get_terrain() const;
+		_FORCE_INLINE_ int get_terrain() const { return terrain; }
 
 		void set_terrain_peering_bit(TileSet::CellNeighbor p_peering_bit, int p_terrain);
-		int get_terrain_peering_bit(TileSet::CellNeighbor p_peering_bit) const;
+		_FORCE_INLINE_ int get_terrain_peering_bit(TileSet::CellNeighbor p_peering_bit) const {
+			ERR_FAIL_COND_V(p_peering_bit == TileSet::CELL_NEIGHBOR_MAX, -1);
+			ERR_FAIL_COND_V(!is_valid_bit[p_peering_bit], -1);
+			return bits[p_peering_bit];
+		}
 
 		void from_array(Array p_terrains);
 		Array as_array() const;
@@ -357,8 +361,10 @@ private:
 	bool terrain_bits_meshes_dirty = true;
 
 	LocalVector<RBMap<TileSet::TerrainsPattern, RBSet<TileMapCell>>> per_terrain_pattern_tiles; // Cached data.
+	LocalVector<LocalVector<TileSet::TerrainsPattern>> per_terrain_patterns; // The keys of the maps above, in order. Empty if they have to be updated.
 	bool terrains_cache_dirty = true;
 	void _update_terrains_cache();
+	const RBSet<TileMapCell> &_get_tiles_for_terrains_pattern(int p_terrain_set, const TerrainsPattern &p_terrain_tile_pattern);
 
 	// Navigation
 	struct NavigationLayer {
@@ -540,6 +546,8 @@ public:
 
 	// Terrains.
 	RBSet<TerrainsPattern> get_terrains_pattern_set(int p_terrain_set);
+	// The same patterns in the same order. Valid until the terrains change or a tile is looked up for a pattern.
+	const LocalVector<TerrainsPattern> &get_terrains_patterns(int p_terrain_set);
 	RBSet<TileMapCell> get_tiles_for_terrains_pattern(int p_terrain_set, TerrainsPattern p_terrain_tile_pattern);
 	TileMapCell get_random_tile_from_terrains_pattern(int p_terrain_set, TerrainsPattern p_terrain_tile_pattern);
 

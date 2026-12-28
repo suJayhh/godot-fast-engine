@@ -400,8 +400,14 @@ Vector<AudioFrame> AudioStreamPlayer3D::_update_panning() {
 	Ref<World3D> world_3d = get_world_3d();
 	ERR_FAIL_COND_V(world_3d.is_null(), output_volume_vector);
 
-	HashSet<Camera3D *> cameras(world_3d->get_cameras());
-	cameras.insert(get_viewport()->get_camera_3d());
+	const HashSet<Camera3D *> *cameras = &world_3d->get_cameras();
+	HashSet<Camera3D *> cameras_with_viewport;
+	Camera3D *viewport_camera = get_viewport()->get_camera_3d();
+	if (viewport_camera && !cameras->has(viewport_camera)) {
+		cameras_with_viewport = *cameras;
+		cameras_with_viewport.insert(viewport_camera);
+		cameras = &cameras_with_viewport;
+	}
 
 #ifndef PHYSICS_3D_DISABLED
 	PhysicsDirectSpaceState3D *space_state = PhysicsServer3D::get_singleton()->space_get_direct_state(world_3d->get_space());
@@ -422,7 +428,7 @@ Vector<AudioFrame> AudioStreamPlayer3D::_update_panning() {
 
 	bool has_any_listener_in_range = false;
 	linear_attenuation = 0;
-	for (Camera3D *camera : cameras) {
+	for (Camera3D *camera : *cameras) {
 		if (!camera) {
 			continue;
 		}

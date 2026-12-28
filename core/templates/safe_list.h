@@ -132,7 +132,7 @@ public:
 	}
 
 	Iterator find(T p_value) {
-		for (Iterator it = begin(); it != end(); ++it) {
+		for (Iterator it = begin(); it != nullptr; ++it) {
 			if (*it == p_value) {
 				return it;
 			}
@@ -162,14 +162,19 @@ public:
 		}
 		// First, remove the node from the list.
 		while (true) {
+			// The first node doesn't have a node before it to look for.
+			SafeListNode *first = p_iterator.cursor;
+			if (head.compare_exchange_strong(/* expected= */ first, /* new= */ p_iterator.cursor->next.load())) {
+				break;
+			}
 			Iterator prev = begin();
 			SafeListNode *expected_head = prev.cursor;
-			for (; prev != end(); ++prev) {
-				if (prev.cursor && prev.cursor->next == p_iterator.cursor) {
+			for (; prev != nullptr; ++prev) {
+				if (prev.cursor->next == p_iterator.cursor) {
 					break;
 				}
 			}
-			if (prev != end()) {
+			if (prev != nullptr) {
 				// There exists a node before this.
 				prev.cursor->next.store(p_iterator.cursor->next.load());
 				// Done.
