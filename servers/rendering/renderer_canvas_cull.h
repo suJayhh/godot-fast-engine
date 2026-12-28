@@ -252,6 +252,15 @@ private:
 
 	Vector<int> _triangulate_polygon(const Vector<Point2> &p_points);
 
+	// Memory for the vertices of polylines, reused to not allocate it for each of them.
+	static constexpr int POLYLINE_BUFFERS_MAX_POINTS = 4096;
+	struct PolylineBuffers {
+		// The line itself, and the antialiased borders on the left and on the right.
+		PackedVector2Array points[3];
+		PackedColorArray colors[3];
+	};
+	PolylineBuffers polyline_buffers;
+
 public:
 	void render_canvas(RID p_render_target, Canvas *p_canvas, const Transform2D &p_transform, RendererCanvasRender::Light *p_lights, RendererCanvasRender::Light *p_directional_lights, const Rect2 &p_clip_rect, RSE::CanvasItemTextureFilter p_default_filter, RSE::CanvasItemTextureRepeat p_default_repeat, bool p_snap_2d_transforms_to_pixel, bool p_snap_2d_vertices_to_pixel, uint32_t p_canvas_cull_mask, RenderingServerTypes::RenderInfo *r_render_info = nullptr);
 

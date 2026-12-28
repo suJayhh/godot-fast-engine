@@ -949,34 +949,24 @@ void RendererCanvasCull::canvas_item_add_line(RID p_item, const Point2 &p_from, 
 	}
 }
 
-static Vector2 compute_polyline_segment_dir(const Vector<Point2> &p_points, int p_index, const Vector2 &p_prev_segment_dir) {
-	int point_count = p_points.size();
-
-	bool is_last_point = (p_index == point_count - 1);
-
-	Vector2 segment_dir;
-
+static _FORCE_INLINE_ Vector2 compute_polyline_segment_dir(const Point2 *p_points, int p_point_count, int p_index, const Vector2 &p_prev_segment_dir) {
+	const bool is_last_point = (p_index == p_point_count - 1);
 	if (is_last_point) {
-		segment_dir = p_prev_segment_dir;
-	} else {
-		segment_dir = (p_points[p_index + 1] - p_points[p_index]).normalized();
-
-		if (segment_dir.is_zero_approx()) {
-			segment_dir = p_prev_segment_dir;
-		}
+		return p_prev_segment_dir;
 	}
 
-	return segment_dir;
+	const Vector2 segment_dir = (p_points[p_index + 1] - p_points[p_index]).normalized();
+	return segment_dir.is_zero_approx() ? p_prev_segment_dir : segment_dir;
 }
 
-static Vector2 compute_polyline_edge_offset_clamped(const Vector2 &p_segment_dir, const Vector2 &p_prev_segment_dir) {
+static _FORCE_INLINE_ Vector2 compute_polyline_edge_offset_clamped(const Vector2 &p_segment_dir, const Vector2 &p_prev_segment_dir) {
 	Vector2 bisector;
 	float length = 1.0f;
 
 	bisector = (p_prev_segment_dir * p_segment_dir.length() - p_segment_dir * p_prev_segment_dir.length()).normalized();
 
-	float angle = std::atan2(bisector.cross(p_prev_segment_dir), bisector.dot(p_prev_segment_dir));
-	float sin_angle = std::sin(angle);
+	// Both of them are normalized, or zero.
+	float sin_angle = bisector.cross(p_prev_segment_dir);
 
 	if (!Math::is_zero_approx(sin_angle) && !p_segment_dir.is_equal_approx(p_prev_segment_dir)) {
 		length = 1.0f / sin_angle;
@@ -1039,13 +1029,17 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 
 	int polyline_point_count = point_count * 2;
 
-	bool loop = p_points[0].is_equal_approx(p_points[point_count - 1]);
+	const Point2 *src_points_ptr = p_points.ptr();
+	const Color *src_colors_ptr = p_colors.ptr();
+	const int src_color_count = p_colors.size();
+
+	bool loop = src_points_ptr[0].is_equal_approx(src_points_ptr[point_count - 1]);
 	Vector2 first_segment_dir;
 	Vector2 last_segment_dir;
 
 	// Search for first non-zero vector between two segments.
 	for (int i = 1; i < point_count; i++) {
-		first_segment_dir = (p_points[i] - p_points[i - 1]).normalized();
+		first_segment_dir = (src_points_ptr[i] - src_points_ptr[i - 1]).normalized();
 
 		if (!first_segment_dir.is_zero_approx()) {
 			break;
@@ -1054,19 +1048,19 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 
 	// Search for last non-zero vector between two segments.
 	for (int i = point_count - 1; i >= 1; i--) {
-		last_segment_dir = (p_points[i] - p_points[i - 1]).normalized();
+		last_segment_dir = (src_points_ptr[i] - src_points_ptr[i - 1]).normalized();
 
 		if (!last_segment_dir.is_zero_approx()) {
 			break;
 		}
 	}
 
-	PackedColorArray colors;
-	PackedVector2Array points;
+	PackedColorArray &colors = polyline_buffers.colors[0];
+	PackedVector2Array &points = polyline_buffers.points[0];
 
 	// Additional 2+2 vertices to antialias begin+end of the middle triangle strip.
-	colors.resize(polyline_point_count + ((p_antialiased && !loop) ? 4 : 0));
-	points.resize(polyline_point_count + ((p_antialiased && !loop) ? 4 : 0));
+	colors.resize_uninitialized(polyline_point_count + ((p_antialiased && !loop) ? 4 : 0));
+	points.resize_uninitialized(polyline_point_count + ((p_antialiased && !loop) ? 4 : 0));
 
 	Vector2 *points_ptr = points.ptrw();
 	Color *colors_ptr = colors.ptrw();
@@ -1084,19 +1078,19 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 		Item::CommandPolygon *pline_right = canvas_item->alloc_command<Item::CommandPolygon>();
 		ERR_FAIL_NULL(pline_right);
 
-		PackedColorArray colors_left;
-		PackedVector2Array points_left;
+		PackedColorArray &colors_left = polyline_buffers.colors[1];
+		PackedVector2Array &points_left = polyline_buffers.points[1];
 
-		PackedColorArray colors_right;
-		PackedVector2Array points_right;
+		PackedColorArray &colors_right = polyline_buffers.colors[2];
+		PackedVector2Array &points_right = polyline_buffers.points[2];
 
 		// 2+2 additional vertices for begin+end corners.
 		// 1 additional vertex to swap the orientation of the triangles within the end corner's quad.
-		colors_left.resize(polyline_point_count + (loop ? 0 : 5));
-		points_left.resize(polyline_point_count + (loop ? 0 : 5));
+		colors_left.resize_uninitialized(polyline_point_count + (loop ? 0 : 5));
+		points_left.resize_uninitialized(polyline_point_count + (loop ? 0 : 5));
 
-		colors_right.resize(polyline_point_count + (loop ? 0 : 5));
-		points_right.resize(polyline_point_count + (loop ? 0 : 5));
+		colors_right.resize_uninitialized(polyline_point_count + (loop ? 0 : 5));
+		points_right.resize_uninitialized(polyline_point_count + (loop ? 0 : 5));
 
 		Color *colors_left_ptr = colors_left.ptrw();
 		Vector2 *points_left_ptr = points_left.ptrw();
@@ -1109,7 +1103,7 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 			bool is_first_point = (i == 0);
 			bool is_last_point = (i == point_count - 1);
 
-			Vector2 segment_dir = compute_polyline_segment_dir(p_points, i, prev_segment_dir);
+			Vector2 segment_dir = compute_polyline_segment_dir(src_points_ptr, point_count, i, prev_segment_dir);
 			if (is_first_point && loop) {
 				prev_segment_dir = last_segment_dir;
 			} else if (is_last_point && loop) {
@@ -1127,7 +1121,7 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 
 			Vector2 edge_offset = base_edge_offset * (p_width * 0.5f);
 			Vector2 border = base_edge_offset * border_size;
-			Vector2 pos = p_points[i];
+			Vector2 pos = src_points_ptr[i];
 
 			int j = i * 2 + (loop ? 0 : 2);
 
@@ -1140,8 +1134,8 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 			points_right_ptr[j + 0] = pos - edge_offset;
 			points_right_ptr[j + 1] = pos - edge_offset - border;
 
-			if (i < p_colors.size()) {
-				color = p_colors[i];
+			if (i < src_color_count) {
+				color = src_colors_ptr[i];
 				color2 = Color(color.r, color.g, color.b, 0);
 			}
 
@@ -1222,7 +1216,7 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 			bool is_first_point = (i == 0);
 			bool is_last_point = (i == point_count - 1);
 
-			Vector2 segment_dir = compute_polyline_segment_dir(p_points, i, prev_segment_dir);
+			Vector2 segment_dir = compute_polyline_segment_dir(src_points_ptr, point_count, i, prev_segment_dir);
 			if (is_first_point && loop) {
 				prev_segment_dir = last_segment_dir;
 			} else if (is_last_point && loop) {
@@ -1239,13 +1233,13 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 			}
 
 			Vector2 edge_offset = base_edge_offset * (p_width * 0.5f);
-			Vector2 pos = p_points[i];
+			Vector2 pos = src_points_ptr[i];
 
 			points_ptr[i * 2 + 0] = pos + edge_offset;
 			points_ptr[i * 2 + 1] = pos - edge_offset;
 
-			if (i < p_colors.size()) {
-				color = p_colors[i];
+			if (i < src_color_count) {
+				color = src_colors_ptr[i];
 			}
 
 			colors_ptr[i * 2 + 0] = color;
@@ -1257,6 +1251,10 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 
 	pline->primitive = RSE::PRIMITIVE_TRIANGLE_STRIP;
 	pline->polygon.create(indices, points, colors);
+
+	if (unlikely(point_count > POLYLINE_BUFFERS_MAX_POINTS)) {
+		polyline_buffers = PolylineBuffers();
+	}
 }
 
 void RendererCanvasCull::canvas_item_add_multiline(RID p_item, const Vector<Point2> &p_points, const Vector<Color> &p_colors, float p_width, bool p_antialiased) {
