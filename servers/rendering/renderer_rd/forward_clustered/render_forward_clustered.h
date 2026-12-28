@@ -457,6 +457,7 @@ private:
 
 	struct RenderElementInfo {
 		enum { MAX_REPEATS = (1 << 20) - 1 };
+		static constexpr uint32_t LIGHTING_FLAGS_MASK = 0xF << 8; // The flags that follow the LOD index.
 		union {
 			struct {
 				uint32_t lod_index : 8;
