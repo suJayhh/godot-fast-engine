@@ -5054,6 +5054,10 @@ static _FORCE_INLINE_ char32_t _get_c_escaped_multiline(char32_t p_char) {
 	return (p_char == '\\' || p_char == '"') ? p_char : 0;
 }
 
+static _FORCE_INLINE_ char32_t _get_json_escaped(char32_t p_char) {
+	return (p_char == '\a' || p_char == '\'') ? 0 : _get_c_escaped(p_char);
+}
+
 template <char32_t (*GetEscaped)(char32_t)>
 static String _escape(const String &p_string) {
 	const int len = p_string.length();
@@ -5092,17 +5096,7 @@ String String::c_escape_multiline() const {
 }
 
 String String::json_escape() const {
-	String escaped = *this;
-	escaped = escaped.replace("\\", "\\\\");
-	escaped = escaped.replace("\b", "\\b");
-	escaped = escaped.replace("\f", "\\f");
-	escaped = escaped.replace("\n", "\\n");
-	escaped = escaped.replace("\r", "\\r");
-	escaped = escaped.replace("\t", "\\t");
-	escaped = escaped.replace("\v", "\\v");
-	escaped = escaped.replace("\"", "\\\"");
-
-	return escaped;
+	return _escape<_get_json_escaped>(*this);
 }
 
 String String::xml_escape(bool p_escape_quotes) const {
