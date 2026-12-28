@@ -310,23 +310,19 @@ struct GodotFaceShape3D;
 struct GodotConcavePolygonShape3D : public GodotConcaveShape3D {
 	// always a trimesh
 
-	struct Face {
-		Vector3 normal;
-		int indices[3] = {};
-	};
-
-	Vector<Vector3> vertices;
+	Vector<Vector3> vertices; // 3 for each face.
 
 	// The nodes are stored in the order in which they're visited, so there's no need for a stack or recursion:
 	// If a node has to be visited then the next one is its first child (or what follows, for the leaves), otherwise its children are skipped.
 	struct BVH {
 		Vector3 min;
-		int32_t skip_to = 0; // Index of the first node after all the children of this one.
 		Vector3 max;
-		int32_t face_index = -1; // Only valid in the leaves.
+		// Index of the first node after all the children of this one, or `~face_index` (always negative) in the leaves.
+		// SSE2 loads it together with `max`, so it has to be after it.
+		int32_t skip_to_or_face = 0;
 	};
 
-	// The faces and the nodes can be built by another thread. These don't belong to the shape,
+	// The normals and the nodes can be built by another thread. These don't belong to the shape,
 	// so it can be freed or changed without having to wait.
 	struct Tree;
 	Tree *tree = nullptr;
