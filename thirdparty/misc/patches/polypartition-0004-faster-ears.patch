@@ -1,0 +1,36 @@
+diff --git a/thirdparty/misc/polypartition.cpp b/thirdparty/misc/polypartition.cpp
+index 71eeaa19..c877ab45 100644
+--- a/thirdparty/misc/polypartition.cpp
++++ b/thirdparty/misc/polypartition.cpp
+@@ -409,20 +409,22 @@ void TPPLPartition::UpdateVertex(PartitionVertex *v, PartitionVertex *vertices,
+ 
+   if (v->isConvex) {
+     v->isEar = true;
++    // Same as calling IsInside() for each vertex, but the edges are only calculated once.
++    const TPPLPoint p1 = v1->p, p2 = v->p, p3 = v3->p;
++    const TPPLPoint edge1 = p2 - p1, edge2 = p3 - p2, edge3 = p1 - p3;
+     for (i = 0; i < numvertices; i++) {
+-      if ((vertices[i].p.x == v->p.x) && (vertices[i].p.y == v->p.y)) {
++      const TPPLPoint &p = vertices[i].p;
++      const tppl_float side1 = edge1.y * (p.x - p1.x) - edge1.x * (p.y - p1.y);
++      const tppl_float side2 = edge2.y * (p.x - p2.x) - edge2.x * (p.y - p2.y);
++      const tppl_float side3 = edge3.y * (p.x - p3.x) - edge3.x * (p.y - p3.y);
++      if ((side1 > 0) | (side2 > 0) | (side3 > 0)) {
+         continue;
+       }
+-      if ((vertices[i].p.x == v1->p.x) && (vertices[i].p.y == v1->p.y)) {
++      if ((p.x == p1.x && p.y == p1.y) || (p.x == p2.x && p.y == p2.y) || (p.x == p3.x && p.y == p3.y)) {
+         continue;
+       }
+-      if ((vertices[i].p.x == v3->p.x) && (vertices[i].p.y == v3->p.y)) {
+-        continue;
+-      }
+-      if (IsInside(v1->p, v->p, v3->p, vertices[i].p)) {
+-        v->isEar = false;
+-        break;
+-      }
++      v->isEar = false;
++      break;
+     }
+   } else {
+     v->isEar = false;
