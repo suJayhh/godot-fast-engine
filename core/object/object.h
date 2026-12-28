@@ -430,7 +430,7 @@ public:
 	bool _is_queued_for_deletion : 1; // Set to true by SceneTree::queue_delete().
 
 private:
-	bool _locks_signals : 1; // Set after the initialization, see `_uses_signal_mutex()`.
+	bool _locks_signals = false; // Set after the initialization, see `_uses_signal_mutex()`. Not a bit, since other threads read it while the ones above change.
 
 	struct SignalData {
 		struct Slot {
