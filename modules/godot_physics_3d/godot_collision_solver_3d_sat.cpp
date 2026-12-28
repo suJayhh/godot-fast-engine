@@ -697,6 +697,12 @@ public:
 		shape->Shape::project_range(p_normal, *transform, r_min, r_max);
 	}
 
+#ifdef MATH_SSE2
+	static constexpr bool can_project_x4() { return false; }
+
+	_FORCE_INLINE_ void project_range_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {}
+#endif
+
 	_FORCE_INLINE_ ShapeProjector(const Shape *p_shape, const Transform3D &p_transform) :
 			shape(p_shape), transform(&p_transform) {}
 };
@@ -713,6 +719,18 @@ public:
 		r_min = distance - radius * scale;
 		r_max = distance + radius * scale;
 	}
+
+#ifdef MATH_SSE2
+	static constexpr bool can_project_x4() { return true; }
+
+	_FORCE_INLINE_ void project_range_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+		const __m128 distance = p_normals.dot(Vector3x4(transform->origin));
+		const Vector3x4 local_normals = Basisx4(transform->basis).xform_inv(p_normals);
+		const __m128 length = _mm_mul_ps(_mm_set1_ps(radius), _mm_sqrt_ps(local_normals.dot(local_normals)));
+		r_min = _mm_sub_ps(distance, length);
+		r_max = _mm_add_ps(distance, length);
+	}
+#endif
 
 	_FORCE_INLINE_ ShapeProjector(const GodotSphereShape3D *p_shape, const Transform3D &p_transform) :
 			radius(p_shape -> get_radius()), transform(&p_transform) {}
@@ -731,8 +749,84 @@ public:
 		r_max = distance + length;
 	}
 
+#ifdef MATH_SSE2
+	static constexpr bool can_project_x4() { return true; }
+
+	_FORCE_INLINE_ void project_range_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+		const __m128 sign_mask = _mm_set1_ps(-0.0f);
+		const Vector3x4 local_normals = Basisx4(transform->basis).xform_inv(p_normals);
+		const Vector3x4 local_normals_abs(_mm_andnot_ps(sign_mask, local_normals.x), _mm_andnot_ps(sign_mask, local_normals.y), _mm_andnot_ps(sign_mask, local_normals.z));
+		const __m128 length = local_normals_abs.dot(Vector3x4(half_extents));
+		const __m128 distance = p_normals.dot(Vector3x4(transform->origin));
+		r_min = _mm_sub_ps(distance, length);
+		r_max = _mm_add_ps(distance, length);
+	}
+#endif
+
 	_FORCE_INLINE_ ShapeProjector(const GodotBoxShape3D *p_shape, const Transform3D &p_transform) :
 			half_extents(p_shape -> get_half_extents()), transform(&p_transform) {}
+};
+
+template <>
+class ShapeProjector<GodotCylinderShape3D> {
+	const real_t radius;
+	const real_t height;
+	const Vector3 cylinder_axis;
+	const Transform3D *transform = nullptr;
+
+public:
+	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
+		const real_t axis_dot = cylinder_axis.dot(p_normal);
+
+		const real_t scale = transform->basis.xform_inv(p_normal).length();
+		const real_t scaled_radius = radius * scale;
+		const real_t scaled_height = height * scale;
+
+		real_t length;
+		if (Math::abs(axis_dot) > 1.0) {
+			length = scaled_height * 0.5;
+		} else {
+			length = Math::abs(axis_dot * scaled_height * 0.5) + scaled_radius * Math::sqrt(1.0 - axis_dot * axis_dot);
+		}
+
+		const real_t distance = p_normal.dot(transform->origin);
+		r_min = distance - length;
+		r_max = distance + length;
+	}
+
+#ifdef MATH_SSE2
+	static constexpr bool can_project_x4() { return true; }
+
+	_FORCE_INLINE_ void project_range_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+		const __m128 sign_mask = _mm_set1_ps(-0.0f);
+		const __m128 axis_dot = Vector3x4(cylinder_axis).dot(p_normals);
+		const Vector3x4 local_normals = Basisx4(transform->basis).xform_inv(p_normals);
+		const __m128 scale = _mm_sqrt_ps(local_normals.dot(local_normals));
+		const __m128 scaled_radius = _mm_mul_ps(_mm_set1_ps(radius), scale);
+		const __m128 scaled_height = _mm_mul_ps(_mm_set1_ps(height), scale);
+
+		// This part is calculated as `double`, like for a single axis.
+		const __m128 axis_dot_squared = _mm_mul_ps(axis_dot, axis_dot);
+		const __m128 axis_height = _mm_andnot_ps(sign_mask, _mm_mul_ps(axis_dot, scaled_height));
+		const auto get_length = [](__m128 p_axis_height, __m128 p_radius, __m128 p_axis_dot_squared) {
+			const __m128d side = _mm_mul_pd(_mm_cvtps_pd(p_radius), _mm_sqrt_pd(_mm_sub_pd(_mm_set1_pd(1.0), _mm_cvtps_pd(p_axis_dot_squared))));
+			return _mm_cvtpd_ps(_mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(p_axis_height), _mm_set1_pd(0.5)), side));
+		};
+		__m128 length = _mm_movelh_ps(
+				get_length(axis_height, scaled_radius, axis_dot_squared),
+				get_length(_mm_movehl_ps(axis_height, axis_height), _mm_movehl_ps(scaled_radius, scaled_radius), _mm_movehl_ps(axis_dot_squared, axis_dot_squared)));
+
+		const __m128 is_parallel = _mm_cmpgt_ps(_mm_andnot_ps(sign_mask, axis_dot), _mm_set1_ps(1.0f));
+		length = _mm_or_ps(_mm_andnot_ps(is_parallel, length), _mm_and_ps(is_parallel, _mm_mul_ps(scaled_height, _mm_set1_ps(0.5f))));
+
+		const __m128 distance = p_normals.dot(Vector3x4(transform->origin));
+		r_min = _mm_sub_ps(distance, length);
+		r_max = _mm_add_ps(distance, length);
+	}
+#endif
+
+	_FORCE_INLINE_ ShapeProjector(const GodotCylinderShape3D *p_shape, const Transform3D &p_transform) :
+			radius(p_shape -> get_radius()), height(p_shape->get_height()), cylinder_axis(p_transform.basis.get_column(1).normalized()), transform(&p_transform) {}
 };
 
 template <>
@@ -962,11 +1056,13 @@ public:
 			max_B += margin_B;
 		}
 
-		min_B -= (max_A - min_A) * 0.5;
-		max_B += (max_A - min_A) * 0.5;
+		const real_t half_A = (max_A - min_A) * (real_t)0.5;
+		min_B -= half_A;
+		max_B += half_A;
 
-		min_B -= (min_A + max_A) * 0.5;
-		max_B -= (min_A + max_A) * 0.5;
+		const real_t center_A = (min_A + max_A) * (real_t)0.5;
+		min_B -= center_A;
+		max_B -= center_A;
 
 		if (min_B > 0.0 || max_B < 0.0) {
 			separator_axis = axis;
@@ -1148,6 +1244,105 @@ public:
 		callback = p_callback;
 		margin_A = p_margin_A;
 		margin_B = p_margin_B;
+	}
+};
+
+// Collects the axes to test 4 of them at once, for the pairs that have simple axes.
+template <typename ShapeA, typename ShapeB, bool withMargin = false>
+class QueuedSeparatorAxisTest : public SeparatorAxisTest<ShapeA, ShapeB, withMargin> {
+	using Base = SeparatorAxisTest<ShapeA, ShapeB, withMargin>;
+
+	Vector3 facing_normal;
+
+#ifdef MATH_SSE2
+	alignas(16) real_t queued_x[4];
+	alignas(16) real_t queued_y[4];
+	alignas(16) real_t queued_z[4];
+	uint32_t queued_axis_count = 0;
+	uint32_t queued_normalized_mask = 0;
+	uint32_t queued_facing_mask = 0;
+
+	bool _test_queued_axes() {
+		const Vector3x4 queued(_mm_load_ps(queued_x), _mm_load_ps(queued_y), _mm_load_ps(queued_z));
+		const auto get_mask = [](uint32_t p_bits) {
+			const __m128i bits = _mm_setr_epi32(1, 2, 4, 8);
+			return _mm_castsi128_ps(_mm_cmpeq_epi32(_mm_and_si128(_mm_set1_epi32(p_bits), bits), bits));
+		};
+
+		Vector3x4 axes = queued.normalized();
+		if (queued_normalized_mask) {
+			const __m128 mask = get_mask(queued_normalized_mask);
+			axes.x = _mm_or_ps(_mm_and_ps(mask, queued.x), _mm_andnot_ps(mask, axes.x));
+			axes.y = _mm_or_ps(_mm_and_ps(mask, queued.y), _mm_andnot_ps(mask, axes.y));
+			axes.z = _mm_or_ps(_mm_and_ps(mask, queued.z), _mm_andnot_ps(mask, axes.z));
+		}
+		if (queued_facing_mask) {
+			const __m128 is_away = _mm_cmplt_ps(axes.dot(Vector3x4(facing_normal)), _mm_setzero_ps());
+			axes = axes ^ _mm_and_ps(_mm_and_ps(is_away, get_mask(queued_facing_mask)), _mm_set1_ps(-0.0f));
+		}
+
+		queued_axis_count = 0;
+		queued_normalized_mask = 0;
+		queued_facing_mask = 0;
+
+		typename Base::TestedAxes tested;
+		if (!this->test_axes(axes, tested)) {
+			return false;
+		}
+		this->add_tested_axes(&tested, 1);
+		return true;
+	}
+#endif
+
+public:
+	using Base::Base;
+
+	enum AxisFlags {
+		AXIS_NORMALIZED = 1, // It's already normalized.
+		AXIS_FACING = 2, // Flip it when it points away from the normal that was set with `set_facing_normal()`.
+	};
+
+	_FORCE_INLINE_ void set_facing_normal(const Vector3 &p_normal) {
+		facing_normal = p_normal;
+	}
+
+	// Normalizes and tests an axis, possibly later together with others. They are added in the same order.
+	// Once this was used, `test_queued_axes()` is needed before anything else.
+	_FORCE_INLINE_ bool queue_axis(const Vector3 &p_axis, uint32_t p_flags = 0) {
+#ifdef MATH_SSE2
+		if (likely(this->can_test_axes())) {
+			queued_x[queued_axis_count] = p_axis.x;
+			queued_y[queued_axis_count] = p_axis.y;
+			queued_z[queued_axis_count] = p_axis.z;
+			queued_normalized_mask |= uint32_t((p_flags & AXIS_NORMALIZED) != 0) << queued_axis_count;
+			queued_facing_mask |= uint32_t((p_flags & AXIS_FACING) != 0) << queued_axis_count;
+			queued_axis_count++;
+			return queued_axis_count < 4 || _test_queued_axes();
+		}
+#endif
+		Vector3 axis = (p_flags & AXIS_NORMALIZED) ? p_axis : p_axis.normalized();
+		if ((p_flags & AXIS_FACING) && axis.dot(facing_normal) < 0.0) {
+			axis *= -1.0;
+		}
+		return this->test_axis(axis);
+	}
+
+	_FORCE_INLINE_ bool test_queued_axes() {
+#ifdef MATH_SSE2
+		if (queued_axis_count > 0) {
+			// Repeat the last one, this doesn't change anything.
+			const uint32_t last = queued_axis_count - 1;
+			for (uint32_t i = queued_axis_count; i < 4; i++) {
+				queued_x[i] = queued_x[last];
+				queued_y[i] = queued_y[last];
+				queued_z[i] = queued_z[last];
+				queued_normalized_mask |= ((queued_normalized_mask >> last) & 1) << i;
+				queued_facing_mask |= ((queued_facing_mask >> last) & 1) << i;
+			}
+			return _test_queued_axes();
+		}
+#endif
+		return true;
 	}
 };
 
@@ -1342,7 +1537,7 @@ static void _collision_sphere_convex_polygon(const GodotShape3D *p_a, const Tran
 	const GodotSphereShape3D *sphere_A = static_cast<const GodotSphereShape3D *>(p_a);
 	const GodotConvexPolygonShape3D *convex_polygon_B = static_cast<const GodotConvexPolygonShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotSphereShape3D, GodotConvexPolygonShape3D, withMargin> separator(sphere_A, p_transform_a, convex_polygon_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotSphereShape3D, GodotConvexPolygonShape3D, withMargin> separator(sphere_A, p_transform_a, convex_polygon_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	if (!separator.test_previous_axis()) {
 		return;
@@ -1362,9 +1557,9 @@ static void _collision_sphere_convex_polygon(const GodotShape3D *p_a, const Tran
 
 	// faces of B
 	for (int i = 0; i < face_count; i++) {
-		Vector3 axis = b_xform_normal.xform(faces[i].plane.normal).normalized();
+		Vector3 axis = b_xform_normal.xform(faces[i].plane.normal);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1378,9 +1573,9 @@ static void _collision_sphere_convex_polygon(const GodotShape3D *p_a, const Tran
 		Vector3 n1 = v2 - v1;
 		Vector3 n2 = v2 - v3;
 
-		Vector3 axis = n1.cross(n2).cross(n1).normalized();
+		Vector3 axis = n1.cross(n2).cross(n1);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1390,11 +1585,15 @@ static void _collision_sphere_convex_polygon(const GodotShape3D *p_a, const Tran
 		Vector3 v1 = p_transform_b.xform(vertices[i]);
 		Vector3 v2 = p_transform_a.origin;
 
-		Vector3 axis = (v2 - v1).normalized();
+		Vector3 axis = (v2 - v1);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -1405,7 +1604,7 @@ static void _collision_sphere_face(const GodotShape3D *p_a, const Transform3D &p
 	const GodotSphereShape3D *sphere_A = static_cast<const GodotSphereShape3D *>(p_a);
 	const GodotFaceShape3D *face_B = static_cast<const GodotFaceShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotSphereShape3D, GodotFaceShape3D, withMargin> separator(sphere_A, p_transform_a, face_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotSphereShape3D, GodotFaceShape3D, withMargin> separator(sphere_A, p_transform_a, face_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	Vector3 vertex[3] = {
 		p_transform_b.xform(face_B->vertex[0]),
@@ -1419,6 +1618,8 @@ static void _collision_sphere_face(const GodotShape3D *p_a, const Transform3D &p
 		return;
 	}
 
+	separator.set_facing_normal(normal);
+
 	// edges and points of B
 	for (int i = 0; i < 3; i++) {
 		Vector3 n1 = vertex[i] - p_transform_a.origin;
@@ -1426,20 +1627,21 @@ static void _collision_sphere_face(const GodotShape3D *p_a, const Transform3D &p
 			n1 *= -1.0;
 		}
 
-		if (!separator.test_axis(n1.normalized())) {
+		if (!separator.queue_axis(n1)) {
 			return;
 		}
 
 		Vector3 n2 = vertex[(i + 1) % 3] - vertex[i];
 
-		Vector3 axis = n1.cross(n2).cross(n2).normalized();
-		if (axis.dot(normal) < 0.0) {
-			axis *= -1.0;
-		}
+		Vector3 axis = n1.cross(n2).cross(n2);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis, separator.AXIS_FACING)) {
 			return;
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	if (!face_B->backface_collision) {
@@ -1461,7 +1663,7 @@ static void _collision_box_box(const GodotShape3D *p_a, const Transform3D &p_tra
 	const GodotBoxShape3D *box_A = static_cast<const GodotBoxShape3D *>(p_a);
 	const GodotBoxShape3D *box_B = static_cast<const GodotBoxShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotBoxShape3D, GodotBoxShape3D, withMargin> separator(box_A, p_transform_a, box_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotBoxShape3D, GodotBoxShape3D, withMargin> separator(box_A, p_transform_a, box_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	if (!separator.test_previous_axis()) {
 		return;
@@ -1470,9 +1672,9 @@ static void _collision_box_box(const GodotShape3D *p_a, const Transform3D &p_tra
 	// test faces of A
 
 	for (int i = 0; i < 3; i++) {
-		Vector3 axis = p_transform_a.basis.get_column(i).normalized();
+		Vector3 axis = p_transform_a.basis.get_column(i);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1480,9 +1682,9 @@ static void _collision_box_box(const GodotShape3D *p_a, const Transform3D &p_tra
 	// test faces of B
 
 	for (int i = 0; i < 3; i++) {
-		Vector3 axis = p_transform_b.basis.get_column(i).normalized();
+		Vector3 axis = p_transform_b.basis.get_column(i);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1495,9 +1697,8 @@ static void _collision_box_box(const GodotShape3D *p_a, const Transform3D &p_tra
 			if (Math::is_zero_approx(axis.length_squared())) {
 				continue;
 			}
-			axis.normalize();
 
-			if (!separator.test_axis(axis)) {
+			if (!separator.queue_axis(axis)) {
 				return;
 			}
 		}
@@ -1528,7 +1729,7 @@ static void _collision_box_box(const GodotShape3D *p_a, const Transform3D &p_tra
 
 		Vector3 axis_ab = (support_a - support_b);
 
-		if (!separator.test_axis(axis_ab.normalized())) {
+		if (!separator.queue_axis(axis_ab)) {
 			return;
 		}
 
@@ -1538,17 +1739,21 @@ static void _collision_box_box(const GodotShape3D *p_a, const Transform3D &p_tra
 			//a ->b
 			Vector3 axis_a = p_transform_a.basis.get_column(i);
 
-			if (!separator.test_axis(axis_ab.cross(axis_a).cross(axis_a).normalized())) {
+			if (!separator.queue_axis(axis_ab.cross(axis_a).cross(axis_a))) {
 				return;
 			}
 
 			//b ->a
 			Vector3 axis_b = p_transform_b.basis.get_column(i);
 
-			if (!separator.test_axis(axis_ab.cross(axis_b).cross(axis_b).normalized())) {
+			if (!separator.queue_axis(axis_ab.cross(axis_b).cross(axis_b))) {
 				return;
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -1559,7 +1764,7 @@ static void _collision_box_capsule(const GodotShape3D *p_a, const Transform3D &p
 	const GodotBoxShape3D *box_A = static_cast<const GodotBoxShape3D *>(p_a);
 	const GodotCapsuleShape3D *capsule_B = static_cast<const GodotCapsuleShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotBoxShape3D, GodotCapsuleShape3D, withMargin> separator(box_A, p_transform_a, capsule_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotBoxShape3D, GodotCapsuleShape3D, withMargin> separator(box_A, p_transform_a, capsule_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	if (!separator.test_previous_axis()) {
 		return;
@@ -1567,9 +1772,9 @@ static void _collision_box_capsule(const GodotShape3D *p_a, const Transform3D &p
 
 	// faces of A
 	for (int i = 0; i < 3; i++) {
-		Vector3 axis = p_transform_a.basis.get_column(i).normalized();
+		Vector3 axis = p_transform_a.basis.get_column(i);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1586,7 +1791,7 @@ static void _collision_box_capsule(const GodotShape3D *p_a, const Transform3D &p
 			continue;
 		}
 
-		if (!separator.test_axis(axis.normalized())) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1607,9 +1812,9 @@ static void _collision_box_capsule(const GodotShape3D *p_a, const Transform3D &p
 				}
 
 				//Vector3 axis = (point - cyl_axis * cyl_axis.dot(point)).normalized();
-				Vector3 axis = Plane(cyl_axis).project(point).normalized();
+				Vector3 axis = Plane(cyl_axis).project(point);
 
-				if (!separator.test_axis(axis)) {
+				if (!separator.queue_axis(axis)) {
 					return;
 				}
 			}
@@ -1634,19 +1839,23 @@ static void _collision_box_capsule(const GodotShape3D *p_a, const Transform3D &p
 		// use point to test axis
 		Vector3 point_axis = (sphere_pos - cpoint).normalized();
 
-		if (!separator.test_axis(point_axis)) {
+		if (!separator.queue_axis(point_axis, separator.AXIS_NORMALIZED)) {
 			return;
 		}
 
 		// test edges of A
 
 		for (int j = 0; j < 3; j++) {
-			Vector3 axis = point_axis.cross(p_transform_a.basis.get_column(j)).cross(p_transform_a.basis.get_column(j)).normalized();
+			Vector3 axis = point_axis.cross(p_transform_a.basis.get_column(j)).cross(p_transform_a.basis.get_column(j));
 
-			if (!separator.test_axis(axis)) {
+			if (!separator.queue_axis(axis)) {
 				return;
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -1657,7 +1866,7 @@ static void _collision_box_cylinder(const GodotShape3D *p_a, const Transform3D &
 	const GodotBoxShape3D *box_A = static_cast<const GodotBoxShape3D *>(p_a);
 	const GodotCylinderShape3D *cylinder_B = static_cast<const GodotCylinderShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotBoxShape3D, GodotCylinderShape3D, withMargin> separator(box_A, p_transform_a, cylinder_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotBoxShape3D, GodotCylinderShape3D, withMargin> separator(box_A, p_transform_a, cylinder_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	if (!separator.test_previous_axis()) {
 		return;
@@ -1665,9 +1874,9 @@ static void _collision_box_cylinder(const GodotShape3D *p_a, const Transform3D &
 
 	// Faces of A.
 	for (int i = 0; i < 3; i++) {
-		Vector3 axis = p_transform_a.basis.get_column(i).normalized();
+		Vector3 axis = p_transform_a.basis.get_column(i);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1676,7 +1885,7 @@ static void _collision_box_cylinder(const GodotShape3D *p_a, const Transform3D &
 
 	// Cylinder end caps.
 	{
-		if (!separator.test_axis(cyl_axis)) {
+		if (!separator.queue_axis(cyl_axis, separator.AXIS_NORMALIZED)) {
 			return;
 		}
 	}
@@ -1689,7 +1898,7 @@ static void _collision_box_cylinder(const GodotShape3D *p_a, const Transform3D &
 			continue;
 		}
 
-		if (!separator.test_axis(axis.normalized())) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1716,9 +1925,9 @@ static void _collision_box_cylinder(const GodotShape3D *p_a, const Transform3D &
 	// Points of A, cylinder lateral surface.
 	for (int i = 0; i < 8; i++) {
 		const Vector3 &point = vertices_A[i];
-		Vector3 axis = Plane(cyl_axis).project(point).normalized();
+		Vector3 axis = Plane(cyl_axis).project(point);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1756,10 +1965,14 @@ static void _collision_box_cylinder(const GodotShape3D *p_a, const Transform3D &
 			// Axis is orthogonal both to tangent and edge direction.
 			Vector3 axis = tangent.cross(edge_dir);
 
-			if (!separator.test_axis(axis.normalized())) {
+			if (!separator.queue_axis(axis)) {
 				return;
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -1770,7 +1983,7 @@ static void _collision_box_convex_polygon(const GodotShape3D *p_a, const Transfo
 	const GodotBoxShape3D *box_A = static_cast<const GodotBoxShape3D *>(p_a);
 	const GodotConvexPolygonShape3D *convex_polygon_B = static_cast<const GodotConvexPolygonShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotBoxShape3D, GodotConvexPolygonShape3D, withMargin> separator(box_A, p_transform_a, convex_polygon_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotBoxShape3D, GodotConvexPolygonShape3D, withMargin> separator(box_A, p_transform_a, convex_polygon_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	if (!separator.test_previous_axis()) {
 		return;
@@ -1787,9 +2000,9 @@ static void _collision_box_convex_polygon(const GodotShape3D *p_a, const Transfo
 
 	// faces of A
 	for (int i = 0; i < 3; i++) {
-		Vector3 axis = p_transform_a.basis.get_column(i).normalized();
+		Vector3 axis = p_transform_a.basis.get_column(i);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1799,9 +2012,9 @@ static void _collision_box_convex_polygon(const GodotShape3D *p_a, const Transfo
 
 	// faces of B
 	for (int i = 0; i < face_count; i++) {
-		Vector3 axis = b_xform_normal.xform(faces[i].plane.normal).normalized();
+		Vector3 axis = b_xform_normal.xform(faces[i].plane.normal);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -1813,9 +2026,9 @@ static void _collision_box_convex_polygon(const GodotShape3D *p_a, const Transfo
 		for (int j = 0; j < edge_count; j++) {
 			Vector3 e2 = p_transform_b.basis.xform(vertices[edges[j].vertex_a]) - p_transform_b.basis.xform(vertices[edges[j].vertex_b]);
 
-			Vector3 axis = e1.cross(e2).normalized();
+			Vector3 axis = e1.cross(e2);
 
-			if (!separator.test_axis(axis)) {
+			if (!separator.queue_axis(axis)) {
 				return;
 			}
 		}
@@ -1837,7 +2050,7 @@ static void _collision_box_convex_polygon(const GodotShape3D *p_a, const Transfo
 
 			Vector3 axis_ab = support_a - vtxb;
 
-			if (!separator.test_axis(axis_ab.normalized())) {
+			if (!separator.queue_axis(axis_ab)) {
 				return;
 			}
 
@@ -1847,7 +2060,7 @@ static void _collision_box_convex_polygon(const GodotShape3D *p_a, const Transfo
 				//a ->b
 				Vector3 axis_a = p_transform_a.basis.get_column(i);
 
-				if (!separator.test_axis(axis_ab.cross(axis_a).cross(axis_a).normalized())) {
+				if (!separator.queue_axis(axis_ab.cross(axis_a).cross(axis_a))) {
 					return;
 				}
 			}
@@ -1871,13 +2084,17 @@ static void _collision_box_convex_polygon(const GodotShape3D *p_a, const Transfo
 						Vector3 p2 = p_transform_b.xform(vertices[edges[e].vertex_b]);
 						Vector3 n = (p2 - p1);
 
-						if (!separator.test_axis((point - p2).cross(n).cross(n).normalized())) {
+						if (!separator.queue_axis((point - p2).cross(n).cross(n))) {
 							return;
 						}
 					}
 				}
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -1888,7 +2105,7 @@ static void _collision_box_face(const GodotShape3D *p_a, const Transform3D &p_tr
 	const GodotBoxShape3D *box_A = static_cast<const GodotBoxShape3D *>(p_a);
 	const GodotFaceShape3D *face_B = static_cast<const GodotFaceShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotBoxShape3D, GodotFaceShape3D, withMargin> separator(box_A, p_transform_a, face_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotBoxShape3D, GodotFaceShape3D, withMargin> separator(box_A, p_transform_a, face_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	Vector3 vertex[3] = {
 		p_transform_b.xform(face_B->vertex[0]),
@@ -1902,14 +2119,13 @@ static void _collision_box_face(const GodotShape3D *p_a, const Transform3D &p_tr
 		return;
 	}
 
+	separator.set_facing_normal(normal);
+
 	// faces of A
 	for (int i = 0; i < 3; i++) {
-		Vector3 axis = p_transform_a.basis.get_column(i).normalized();
-		if (axis.dot(normal) < 0.0) {
-			axis *= -1.0;
-		}
+		Vector3 axis = p_transform_a.basis.get_column(i);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis, separator.AXIS_FACING)) {
 			return;
 		}
 	}
@@ -1920,12 +2136,9 @@ static void _collision_box_face(const GodotShape3D *p_a, const Transform3D &p_tr
 		Vector3 e = vertex[i] - vertex[(i + 1) % 3];
 
 		for (int j = 0; j < 3; j++) {
-			Vector3 axis = e.cross(p_transform_a.basis.get_column(j)).normalized();
-			if (axis.dot(normal) < 0.0) {
-				axis *= -1.0;
-			}
+			Vector3 axis = e.cross(p_transform_a.basis.get_column(j));
 
-			if (!separator.test_axis(axis)) {
+			if (!separator.queue_axis(axis, separator.AXIS_FACING)) {
 				return;
 			}
 		}
@@ -1949,7 +2162,7 @@ static void _collision_box_face(const GodotShape3D *p_a, const Transform3D &p_tr
 				axis_ab *= -1.0;
 			}
 
-			if (!separator.test_axis(axis_ab.normalized())) {
+			if (!separator.queue_axis(axis_ab)) {
 				return;
 			}
 
@@ -1959,12 +2172,9 @@ static void _collision_box_face(const GodotShape3D *p_a, const Transform3D &p_tr
 				//a ->b
 				Vector3 axis_a = p_transform_a.basis.get_column(i);
 
-				Vector3 axis = axis_ab.cross(axis_a).cross(axis_a).normalized();
-				if (axis.dot(normal) < 0.0) {
-					axis *= -1.0;
-				}
+				Vector3 axis = axis_ab.cross(axis_a).cross(axis_a);
 
-				if (!separator.test_axis(axis)) {
+				if (!separator.queue_axis(axis, separator.AXIS_FACING)) {
 					return;
 				}
 			}
@@ -1989,18 +2199,19 @@ static void _collision_box_face(const GodotShape3D *p_a, const Transform3D &p_tr
 
 						Vector3 n = (p2 - p1);
 
-						Vector3 axis = (point - p2).cross(n).cross(n).normalized();
-						if (axis.dot(normal) < 0.0) {
-							axis *= -1.0;
-						}
+						Vector3 axis = (point - p2).cross(n).cross(n);
 
-						if (!separator.test_axis(axis)) {
+						if (!separator.queue_axis(axis, separator.AXIS_FACING)) {
 							return;
 						}
 					}
 				}
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	if (!face_B->backface_collision) {
@@ -2364,7 +2575,7 @@ static void _collision_cylinder_cylinder(const GodotShape3D *p_a, const Transfor
 	const GodotCylinderShape3D *cylinder_A = static_cast<const GodotCylinderShape3D *>(p_a);
 	const GodotCylinderShape3D *cylinder_B = static_cast<const GodotCylinderShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotCylinderShape3D, GodotCylinderShape3D, withMargin> separator(cylinder_A, p_transform_a, cylinder_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotCylinderShape3D, GodotCylinderShape3D, withMargin> separator(cylinder_A, p_transform_a, cylinder_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	Vector3 cylinder_A_axis = p_transform_a.basis.get_column(1);
 	Vector3 cylinder_B_axis = p_transform_b.basis.get_column(1);
@@ -2374,24 +2585,28 @@ static void _collision_cylinder_cylinder(const GodotShape3D *p_a, const Transfor
 	}
 
 	// Cylinder A end caps.
-	if (!separator.test_axis(cylinder_A_axis.normalized())) {
+	if (!separator.queue_axis(cylinder_A_axis)) {
 		return;
 	}
 
 	// Cylinder B end caps.
-	if (!separator.test_axis(cylinder_B_axis.normalized())) {
+	if (!separator.queue_axis(cylinder_B_axis)) {
 		return;
 	}
 
 	Vector3 cylinder_diff = p_transform_b.origin - p_transform_a.origin;
 
 	// Cylinder A lateral surface.
-	if (!separator.test_axis(cylinder_A_axis.cross(cylinder_diff).cross(cylinder_A_axis).normalized())) {
+	if (!separator.queue_axis(cylinder_A_axis.cross(cylinder_diff).cross(cylinder_A_axis))) {
 		return;
 	}
 
 	// Cylinder B lateral surface.
-	if (!separator.test_axis(cylinder_B_axis.cross(cylinder_diff).cross(cylinder_B_axis).normalized())) {
+	if (!separator.queue_axis(cylinder_B_axis.cross(cylinder_diff).cross(cylinder_B_axis))) {
+		return;
+	}
+
+	if (!separator.test_queued_axes()) {
 		return;
 	}
 
@@ -2405,8 +2620,10 @@ static void _collision_cylinder_cylinder(const GodotShape3D *p_a, const Transfor
 
 	GodotCollisionSolver3D::CallbackResult callback = SeparatorAxisTest<GodotCylinderShape3D, GodotCylinderShape3D, withMargin>::test_contact_points;
 
+	SeparatorAxisTest<GodotCylinderShape3D, GodotCylinderShape3D, withMargin> *separator_ptr = &separator;
+
 	// Fallback to generic algorithm to find the best separating axis.
-	if (!fallback_collision_solver(p_a, p_transform_a, p_b, p_transform_b, callback, &separator, false, p_margin_a, p_margin_b)) {
+	if (!fallback_collision_solver(p_a, p_transform_a, p_b, p_transform_b, callback, separator_ptr, false, p_margin_a, p_margin_b)) {
 		return;
 	}
 
@@ -2435,7 +2652,7 @@ static void _collision_cylinder_face(const GodotShape3D *p_a, const Transform3D 
 	const GodotCylinderShape3D *cylinder_A = static_cast<const GodotCylinderShape3D *>(p_a);
 	const GodotFaceShape3D *face_B = static_cast<const GodotFaceShape3D *>(p_b);
 
-	SeparatorAxisTest<GodotCylinderShape3D, GodotFaceShape3D, withMargin> separator(cylinder_A, p_transform_a, face_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
+	QueuedSeparatorAxisTest<GodotCylinderShape3D, GodotFaceShape3D, withMargin> separator(cylinder_A, p_transform_a, face_B, p_transform_b, p_collector, p_margin_a, p_margin_b);
 
 	if (!separator.test_previous_axis()) {
 		return;
@@ -2454,13 +2671,15 @@ static void _collision_cylinder_face(const GodotShape3D *p_a, const Transform3D 
 		return;
 	}
 
+	separator.set_facing_normal(normal);
+
 	Vector3 cyl_axis = p_transform_a.basis.get_column(1).normalized();
 	if (cyl_axis.dot(normal) < 0.0) {
 		cyl_axis *= -1.0;
 	}
 
 	// Cylinder end caps.
-	if (!separator.test_axis(cyl_axis)) {
+	if (!separator.queue_axis(cyl_axis, separator.AXIS_NORMALIZED)) {
 		return;
 	}
 
@@ -2476,7 +2695,7 @@ static void _collision_cylinder_face(const GodotShape3D *p_a, const Transform3D 
 			axis *= -1.0;
 		}
 
-		if (!separator.test_axis(axis.normalized())) {
+		if (!separator.queue_axis(axis)) {
 			return;
 		}
 	}
@@ -2484,12 +2703,9 @@ static void _collision_cylinder_face(const GodotShape3D *p_a, const Transform3D 
 	// Points of B, cylinder lateral surface.
 	for (int i = 0; i < 3; i++) {
 		const Vector3 point = vertex[i] - p_transform_a.origin;
-		Vector3 axis = Plane(cyl_axis).project(point).normalized();
-		if (axis.dot(normal) < 0.0) {
-			axis *= -1.0;
-		}
+		Vector3 axis = Plane(cyl_axis).project(point);
 
-		if (!separator.test_axis(axis)) {
+		if (!separator.queue_axis(axis, separator.AXIS_FACING)) {
 			return;
 		}
 	}
@@ -2526,10 +2742,14 @@ static void _collision_cylinder_face(const GodotShape3D *p_a, const Transform3D 
 				axis *= -1.0;
 			}
 
-			if (!separator.test_axis(axis.normalized())) {
+			if (!separator.queue_axis(axis)) {
 				return;
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	if (!face_B->backface_collision) {
