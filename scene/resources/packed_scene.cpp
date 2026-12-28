@@ -60,7 +60,7 @@ bool SceneState::can_instantiate() const {
 }
 
 static Array _sanitize_node_pinned_properties(Node *p_node) {
-	Array pinned = p_node->get_meta("_edit_pinned_properties_", Array());
+	Array pinned = p_node->get_meta(SNAME("_edit_pinned_properties_"), Array());
 	if (pinned.is_empty()) {
 		return Array();
 	}
@@ -75,7 +75,7 @@ static Array _sanitize_node_pinned_properties(Node *p_node) {
 		}
 	} while (i < pinned.size());
 	if (pinned.is_empty()) {
-		p_node->remove_meta("_edit_pinned_properties_");
+		p_node->remove_meta(SNAME("_edit_pinned_properties_"));
 	}
 	return pinned;
 }
@@ -578,7 +578,7 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
 			if (p_edit_state == GEN_EDIT_STATE_MAIN) {
 				_sanitize_node_pinned_properties(node);
 			} else {
-				node->remove_meta("_edit_pinned_properties_");
+				node->remove_meta(SNAME("_edit_pinned_properties_"));
 			}
 		}
 
