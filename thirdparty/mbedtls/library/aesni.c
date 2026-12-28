@@ -843,6 +843,198 @@ int mbedtls_aesni_setkey_enc(unsigned char *rk,
     return 0;
 }
 
+#if defined(MBEDTLS_AESNI_HAVE_BLOCKS)
+
+#include <wmmintrin.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define AESNI_BLOCKS_TARGET __attribute__((target("aes,sse2")))
+#define AESNI_BLOCKS_INLINE static inline __attribute__((always_inline, target("aes,sse2")))
+#else
+#define AESNI_BLOCKS_TARGET
+#define AESNI_BLOCKS_INLINE static __forceinline
+#endif
+
+#define AESNI_EACH_BLOCK(m_operation)                                                        \
+    m_operation(0)                                                                           \
+    if (count > 1) { m_operation(1) m_operation(2) m_operation(3) }                          \
+    if (count > 4) { m_operation(4) m_operation(5) m_operation(6) m_operation(7) }
+
+/* `count` can be 1, 4 or 8. It's always a constant, so everything for the other blocks is removed. */
+AESNI_BLOCKS_INLINE void aesni_crypt_blocks(const mbedtls_aes_context *ctx, int mode, int count,
+                                            __m128i blocks[8])
+{
+    const __m128i *rk = (const __m128i *) (ctx->buf + ctx->rk_offset);
+    const __m128i *last_rk = rk + ctx->nr;
+    __m128i key = _mm_loadu_si128(rk);
+
+#define AESNI_LOAD(i) __m128i b##i = _mm_xor_si128(blocks[i], key);
+#define AESNI_ENCRYPT(i) b##i = _mm_aesenc_si128(b##i, key);
+#define AESNI_ENCRYPT_LAST(i) blocks[i] = _mm_aesenclast_si128(b##i, key);
+#define AESNI_DECRYPT(i) b##i = _mm_aesdec_si128(b##i, key);
+#define AESNI_DECRYPT_LAST(i) blocks[i] = _mm_aesdeclast_si128(b##i, key);
+
+    AESNI_LOAD(0) AESNI_LOAD(1) AESNI_LOAD(2) AESNI_LOAD(3)
+    AESNI_LOAD(4) AESNI_LOAD(5) AESNI_LOAD(6) AESNI_LOAD(7)
+
+    if (mode == MBEDTLS_AES_ENCRYPT) {
+        for (rk++; rk < last_rk; rk++) {
+            key = _mm_loadu_si128(rk);
+            AESNI_EACH_BLOCK(AESNI_ENCRYPT)
+        }
+        key = _mm_loadu_si128(last_rk);
+        AESNI_EACH_BLOCK(AESNI_ENCRYPT_LAST)
+    } else {
+        for (rk++; rk < last_rk; rk++) {
+            key = _mm_loadu_si128(rk);
+            AESNI_EACH_BLOCK(AESNI_DECRYPT)
+        }
+        key = _mm_loadu_si128(last_rk);
+        AESNI_EACH_BLOCK(AESNI_DECRYPT_LAST)
+    }
+
+#undef AESNI_LOAD
+#undef AESNI_ENCRYPT
+#undef AESNI_ENCRYPT_LAST
+#undef AESNI_DECRYPT
+#undef AESNI_DECRYPT_LAST
+}
+
+/* Both CBC and CFB combine the result of each block with the input of another one. All of the input is loaded
+ * before writing the output, as they can be in the same place. */
+
+AESNI_BLOCKS_INLINE __m128i aesni_cbc_decrypt(const mbedtls_aes_context *ctx, int count, __m128i previous,
+                                              const unsigned char *input, unsigned char *output)
+{
+    __m128i in[8];
+    __m128i blocks[8];
+
+#define AESNI_LOAD(i) blocks[i] = in[i] = _mm_loadu_si128((const __m128i *) input + i);
+#define AESNI_STORE(i)                                                                       \
+    _mm_storeu_si128((__m128i *) output + i, _mm_xor_si128(blocks[i], i == 0 ? previous : in[(i + 7) % 8]));
+
+    AESNI_EACH_BLOCK(AESNI_LOAD)
+    aesni_crypt_blocks(ctx, MBEDTLS_AES_DECRYPT, count, blocks);
+    AESNI_EACH_BLOCK(AESNI_STORE)
+
+#undef AESNI_LOAD
+#undef AESNI_STORE
+    return in[count - 1];
+}
+
+AESNI_BLOCKS_TARGET
+void mbedtls_aesni_cbc_decrypt_blocks(const mbedtls_aes_context *ctx,
+                                      size_t blocks,
+                                      unsigned char iv[16],
+                                      const unsigned char *input,
+                                      unsigned char *output)
+{
+    __m128i previous = _mm_loadu_si128((const __m128i *) iv);
+
+    for (; blocks >= 8; blocks -= 8, input += 128, output += 128) {
+        previous = aesni_cbc_decrypt(ctx, 8, previous, input, output);
+    }
+    for (; blocks >= 4; blocks -= 4, input += 64, output += 64) {
+        previous = aesni_cbc_decrypt(ctx, 4, previous, input, output);
+    }
+    for (; blocks > 0; blocks--, input += 16, output += 16) {
+        previous = aesni_cbc_decrypt(ctx, 1, previous, input, output);
+    }
+
+    _mm_storeu_si128((__m128i *) iv, previous);
+}
+
+AESNI_BLOCKS_INLINE __m128i aesni_cfb128_decrypt(const mbedtls_aes_context *ctx, int count, __m128i previous,
+                                                 const unsigned char *input, unsigned char *output)
+{
+    __m128i in[8];
+    __m128i blocks[8];
+
+#define AESNI_LOAD(i)                                                                        \
+    in[i] = _mm_loadu_si128((const __m128i *) input + i);                                    \
+    blocks[i] = i == 0 ? previous : in[(i + 7) % 8];
+#define AESNI_STORE(i) _mm_storeu_si128((__m128i *) output + i, _mm_xor_si128(blocks[i], in[i]));
+
+    AESNI_EACH_BLOCK(AESNI_LOAD)
+    aesni_crypt_blocks(ctx, MBEDTLS_AES_ENCRYPT, count, blocks);
+    AESNI_EACH_BLOCK(AESNI_STORE)
+
+#undef AESNI_LOAD
+#undef AESNI_STORE
+    return in[count - 1];
+}
+
+AESNI_BLOCKS_TARGET
+void mbedtls_aesni_cfb128_decrypt_blocks(const mbedtls_aes_context *ctx,
+                                         size_t blocks,
+                                         unsigned char iv[16],
+                                         const unsigned char *input,
+                                         unsigned char *output)
+{
+    __m128i previous = _mm_loadu_si128((const __m128i *) iv);
+
+    for (; blocks >= 8; blocks -= 8, input += 128, output += 128) {
+        previous = aesni_cfb128_decrypt(ctx, 8, previous, input, output);
+    }
+    for (; blocks >= 4; blocks -= 4, input += 64, output += 64) {
+        previous = aesni_cfb128_decrypt(ctx, 4, previous, input, output);
+    }
+    for (; blocks > 0; blocks--, input += 16, output += 16) {
+        previous = aesni_cfb128_decrypt(ctx, 1, previous, input, output);
+    }
+
+    _mm_storeu_si128((__m128i *) iv, previous);
+}
+
+AESNI_BLOCKS_INLINE void aesni_ctr(const mbedtls_aes_context *ctx, int count, uint64_t counter[2],
+                                   const unsigned char *input, unsigned char *output)
+{
+    __m128i blocks[8];
+
+    /* The counter is a big-endian integer of 128 bits. */
+#define AESNI_LOAD(i)                                                                        \
+    blocks[i] = _mm_set_epi64x((long long) MBEDTLS_BSWAP64(counter[1]), (long long) MBEDTLS_BSWAP64(counter[0])); \
+    counter[1]++;                                                                            \
+    counter[0] += counter[1] == 0;
+#define AESNI_STORE(i)                                                                       \
+    _mm_storeu_si128((__m128i *) output + i,                                                 \
+                     input ? _mm_xor_si128(blocks[i], _mm_loadu_si128((const __m128i *) input + i)) : blocks[i]);
+
+    AESNI_EACH_BLOCK(AESNI_LOAD)
+    aesni_crypt_blocks(ctx, MBEDTLS_AES_ENCRYPT, count, blocks);
+    AESNI_EACH_BLOCK(AESNI_STORE)
+
+#undef AESNI_LOAD
+#undef AESNI_STORE
+}
+
+AESNI_BLOCKS_TARGET
+void mbedtls_aesni_ctr_blocks(const mbedtls_aes_context *ctx,
+                              size_t blocks,
+                              unsigned char counter[16],
+                              const unsigned char *input,
+                              unsigned char *output)
+{
+    uint64_t c[2] = { MBEDTLS_GET_UINT64_BE(counter, 0), MBEDTLS_GET_UINT64_BE(counter, 8) };
+
+    for (; blocks >= 8; blocks -= 8, input += input ? 128 : 0, output += 128) {
+        aesni_ctr(ctx, 8, c, input, output);
+    }
+    for (; blocks >= 4; blocks -= 4, input += input ? 64 : 0, output += 64) {
+        aesni_ctr(ctx, 4, c, input, output);
+    }
+    for (; blocks > 0; blocks--, input += input ? 16 : 0, output += 16) {
+        aesni_ctr(ctx, 1, c, input, output);
+    }
+
+    MBEDTLS_PUT_UINT64_BE(c[0], counter, 0);
+    MBEDTLS_PUT_UINT64_BE(c[1], counter, 8);
+}
+
+#undef AESNI_EACH_BLOCK
+
+#endif /* MBEDTLS_AESNI_HAVE_BLOCKS */
+
 #endif /* MBEDTLS_AESNI_HAVE_CODE */
 
 #endif /* MBEDTLS_AESNI_C */

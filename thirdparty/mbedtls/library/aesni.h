@@ -152,6 +152,59 @@ int mbedtls_aesni_setkey_enc(unsigned char *rk,
                              const unsigned char *key,
                              size_t bits);
 
+#if defined(MBEDTLS_ARCH_IS_X64) && \
+    (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)) && !defined(_M_ARM64EC)
+/* Several blocks at once, for the modes in which they don't depend on each other.
+ * An instruction takes several cycles, but the processor can start one or more in each of them. */
+#define MBEDTLS_AESNI_HAVE_BLOCKS
+
+/**
+ * \brief           Internal AES-NI AES-CBC decryption of full blocks
+ *
+ * \note            This function is only for internal use by other library
+ *                  functions; you must not call it directly.
+ *                  The input and the output can be the same buffer, but they
+ *                  can't overlap in any other way.
+ *
+ * \param ctx       AES context (with the round keys for decryption)
+ * \param blocks    Number of 16-byte blocks
+ * \param iv        The initialization vector, which becomes the last input block
+ * \param input     Input blocks
+ * \param output    Output blocks
+ */
+void mbedtls_aesni_cbc_decrypt_blocks(const mbedtls_aes_context *ctx,
+                                      size_t blocks,
+                                      unsigned char iv[16],
+                                      const unsigned char *input,
+                                      unsigned char *output);
+
+/**
+ * \brief           Internal AES-NI AES-CFB128 decryption of full blocks
+ *
+ * \note            See mbedtls_aesni_cbc_decrypt_blocks(), but the context needs
+ *                  the round keys for encryption.
+ */
+void mbedtls_aesni_cfb128_decrypt_blocks(const mbedtls_aes_context *ctx,
+                                         size_t blocks,
+                                         unsigned char iv[16],
+                                         const unsigned char *input,
+                                         unsigned char *output);
+
+/**
+ * \brief           Internal AES-NI AES-CTR encryption and decryption of full blocks
+ *
+ * \note            See mbedtls_aesni_cfb128_decrypt_blocks().
+ *
+ * \param counter   The counter of the first block, which becomes the one after the last block
+ * \param input     Input blocks, or \c NULL to only get the encrypted counters
+ */
+void mbedtls_aesni_ctr_blocks(const mbedtls_aes_context *ctx,
+                              size_t blocks,
+                              unsigned char counter[16],
+                              const unsigned char *input,
+                              unsigned char *output);
+#endif /* x86-64 */
+
 #ifdef __cplusplus
 }
 #endif

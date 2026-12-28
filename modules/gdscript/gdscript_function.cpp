@@ -33,7 +33,22 @@
 #include "gdscript.h"
 
 #include "core/object/class_db.h"
+#include "core/variant/array_internal.h"
+#include "core/variant/variant_internal.h"
 #include "scene/scene_string_names.h"
+
+bool GDScriptDataType::_is_container_element_type(const ContainerTypeValidate &p_type, int p_index) const {
+	if (p_index >= container_element_types.size()) {
+		return false;
+	}
+	const GDScriptDataType &element_type = container_element_types[p_index];
+	if (p_type.script.is_valid()) {
+		return (element_type.kind == SCRIPT || element_type.kind == GDSCRIPT) && element_type.script_type == p_type.script.ptr();
+	} else if (p_type.class_name != StringName()) {
+		return element_type.kind == NATIVE && element_type.native_type == p_type.class_name;
+	}
+	return element_type.kind == BUILTIN && element_type.builtin_type == p_type.type;
+}
 
 bool GDScriptDataType::is_type(const Variant &p_variant, bool p_allow_implicit_conversion) const {
 	switch (kind) {
@@ -44,58 +59,15 @@ bool GDScriptDataType::is_type(const Variant &p_variant, bool p_allow_implicit_c
 			Variant::Type var_type = p_variant.get_type();
 			bool valid = builtin_type == var_type;
 			if (valid && builtin_type == Variant::ARRAY && has_container_element_type(0)) {
-				Array array = p_variant;
-				if (array.is_typed()) {
-					const GDScriptDataType &elem_type = container_element_types[0];
-					Variant::Type array_builtin_type = (Variant::Type)array.get_typed_builtin();
-					StringName array_native_type = array.get_typed_class_name();
-					Ref<Script> array_script_type_ref = array.get_typed_script();
-
-					if (array_script_type_ref.is_valid()) {
-						valid = (elem_type.kind == SCRIPT || elem_type.kind == GDSCRIPT) && elem_type.script_type == array_script_type_ref.ptr();
-					} else if (array_native_type != StringName()) {
-						valid = elem_type.kind == NATIVE && elem_type.native_type == array_native_type;
-					} else {
-						valid = elem_type.kind == BUILTIN && elem_type.builtin_type == array_builtin_type;
-					}
-				} else {
-					valid = false;
-				}
+				const ContainerTypeValidate &type = ArrayInternal::get_type(*VariantInternal::get_array(&p_variant));
+				valid = type.type != Variant::NIL && _is_container_element_type(type, 0);
 			} else if (valid && builtin_type == Variant::DICTIONARY && has_container_element_types()) {
-				Dictionary dictionary = p_variant;
-				if (dictionary.is_typed()) {
-					if (dictionary.is_typed_key()) {
-						GDScriptDataType key = get_container_element_type_or_variant(0);
-						Variant::Type key_builtin_type = (Variant::Type)dictionary.get_typed_key_builtin();
-						StringName key_native_type = dictionary.get_typed_key_class_name();
-						Ref<Script> key_script_type_ref = dictionary.get_typed_key_script();
-
-						if (key_script_type_ref.is_valid()) {
-							valid = (key.kind == SCRIPT || key.kind == GDSCRIPT) && key.script_type == key_script_type_ref.ptr();
-						} else if (key_native_type != StringName()) {
-							valid = key.kind == NATIVE && key.native_type == key_native_type;
-						} else {
-							valid = key.kind == BUILTIN && key.builtin_type == key_builtin_type;
-						}
-					}
-
-					if (valid && dictionary.is_typed_value()) {
-						GDScriptDataType value = get_container_element_type_or_variant(1);
-						Variant::Type value_builtin_type = (Variant::Type)dictionary.get_typed_value_builtin();
-						StringName value_native_type = dictionary.get_typed_value_class_name();
-						Ref<Script> value_script_type_ref = dictionary.get_typed_value_script();
-
-						if (value_script_type_ref.is_valid()) {
-							valid = (value.kind == SCRIPT || value.kind == GDSCRIPT) && value.script_type == value_script_type_ref.ptr();
-						} else if (value_native_type != StringName()) {
-							valid = value.kind == NATIVE && value.native_type == value_native_type;
-						} else {
-							valid = value.kind == BUILTIN && value.builtin_type == value_builtin_type;
-						}
-					}
-				} else {
-					valid = false;
-				}
+				const Dictionary &dictionary = *VariantInternal::get_dictionary(&p_variant);
+				const ContainerTypeValidate &key_type = dictionary.get_key_validator();
+				const ContainerTypeValidate &value_type = dictionary.get_value_validator();
+				valid = (key_type.type != Variant::NIL || value_type.type != Variant::NIL) &&
+						(key_type.type == Variant::NIL || _is_container_element_type(key_type, 0)) &&
+						(value_type.type == Variant::NIL || _is_container_element_type(value_type, 1));
 			} else if (!valid && p_allow_implicit_conversion) {
 				valid = Variant::can_convert_strict(var_type, builtin_type);
 			}
@@ -135,16 +107,7 @@ bool GDScriptDataType::is_type(const Variant &p_variant, bool p_allow_implicit_c
 				return !was_freed;
 			}
 
-			Ref<Script> base = obj && obj->get_script_instance() ? obj->get_script_instance()->get_script() : nullptr;
-			bool valid = false;
-			while (base.is_valid()) {
-				if (base == script_type) {
-					valid = true;
-					break;
-				}
-				base = base->get_base_script();
-			}
-			return valid;
+			return GDScriptInstance::has_script(obj, script_type);
 		} break;
 	}
 	return false;
@@ -352,6 +315,18 @@ void GDScriptFunction::InlineCache::add_get(const Object *p_object, const String
 	entry.method = _get_native_getter(p_object, p_name);
 	if (entry.method) {
 		_add(entry);
+		return;
+	}
+
+	// Signals and methods of the native class. Names that also belong to something else are left to `ClassDB::get_property()`.
+	const StringName &native_name = p_object->get_class_name();
+	if (p_object->is_extension_instance() || ClassDB::has_property(native_name, p_name) || ClassDB::has_integer_constant(native_name, p_name)) {
+		return;
+	}
+	const bool is_signal = ClassDB::has_signal(native_name, p_name);
+	if (is_signal != ClassDB::has_method(native_name, p_name)) {
+		entry.kind = is_signal ? Entry::MEMBER_SIGNAL : Entry::MEMBER_CALLABLE;
+		_add(entry);
 	}
 }
 
@@ -460,6 +435,30 @@ void GDScriptFunction::InlineCache::add_callable(const Object *p_object, const S
 	}
 }
 
+void GDScriptFunction::InlineCache::add_class_call(const GDScript *p_script, const StringName &p_name) {
+	if (!_can_add() || p_name == CoreStringName(free_) || !p_script->_use_layout()) {
+		return;
+	}
+
+	// This has to match what `GDScript::callp()` does.
+	Entry entry;
+	entry.layout_id = p_script->layout_id;
+	entry.function = _find_function(p_script, p_name);
+	if (entry.function) {
+		if (!entry.function->is_static()) {
+			return;
+		}
+		entry.kind = Entry::SCRIPT_FUNCTION;
+	} else {
+		entry.kind = Entry::NATIVE_METHOD;
+		entry.method = ClassDB::get_method(GDScript::get_class_static(), p_name);
+		if (!entry.method) {
+			return;
+		}
+	}
+	_add(entry);
+}
+
 // Whether there's nothing special about passing a value of this type to a validated call.
 static bool _is_plain_value_type(Variant::Type p_type) {
 	return p_type != Variant::NIL && p_type < Variant::OBJECT;
@@ -516,7 +515,68 @@ void GDScriptFunction::InlineCache::add_set_native(const Object *p_object, const
 	}
 }
 
+void GDScriptFunction::InlineCache::add_builtin_method(Variant::Type p_type, const StringName &p_name, int p_argcount) {
+	if (!_can_add()) {
+		return;
+	}
+
+	if (!Variant::has_builtin_method(p_type, p_name) || Variant::is_builtin_method_vararg(p_type, p_name) || Variant::is_builtin_method_static(p_type, p_name)) {
+		return;
+	}
+
+	const int argument_count = Variant::get_builtin_method_argument_count(p_type, p_name);
+	const Vector<Variant> last_arguments = Variant::get_builtin_method_default_arguments(p_type, p_name);
+	const int missing_count = argument_count - p_argcount;
+	if (missing_count < 0 || missing_count > last_arguments.size() || argument_count > BuiltinMethod::MAX_ARGUMENTS) {
+		return;
+	}
+
+	BuiltinMethod method;
+	method.function = Variant::get_validated_builtin_method(p_type, p_name);
+	method.base_type = p_type;
+	method.return_type = Variant::get_builtin_method_return_type(p_type, p_name);
+	method.argument_count = argument_count;
+	for (int i = 0; i < argument_count; i++) {
+		method.argument_types[i] = Variant::get_builtin_method_argument_type(p_type, p_name, i);
+		if (method.argument_types[i] == Variant::OBJECT) {
+			return; // The class has to be checked.
+		}
+	}
+	for (int i = 0; i < missing_count; i++) {
+		const Variant &value = last_arguments[last_arguments.size() - missing_count + i];
+		if (method.argument_types[p_argcount + i] != Variant::NIL && method.argument_types[p_argcount + i] != value.get_type()) {
+			return; // Would have to be converted.
+		}
+		method.missing_arguments.push_back(value);
+	}
+
+	static BinaryMutex mutex;
+	MutexLock lock(mutex);
+
+	const BuiltinMethod *old_first = first_builtin_method.load(std::memory_order_relaxed);
+	int count = 0;
+	for (const BuiltinMethod *E = old_first; E; E = E->next) {
+		if (E->base_type == p_type) {
+			return; // Either it doesn't work with these arguments, or another thread has just added it.
+		}
+		count++;
+	}
+	if (count >= MAX_ENTRIES) {
+		return;
+	}
+
+	method.next = old_first;
+	first_builtin_method.store(memnew(BuiltinMethod(method)), std::memory_order_release);
+}
+
 GDScriptFunction::InlineCache::~InlineCache() {
+	const BuiltinMethod *method = first_builtin_method.load(std::memory_order_relaxed);
+	while (method) {
+		const BuiltinMethod *next = method->next;
+		memdelete(const_cast<BuiltinMethod *>(method));
+		method = next;
+	}
+
 	for (const Entry *entry : { first.load(std::memory_order_relaxed), first_callable.load(std::memory_order_relaxed) }) {
 		while (entry) {
 			const Entry *next = entry->next;

@@ -38,6 +38,7 @@
 #include "core/os/thread.h"
 #include "core/os/thread_safe.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/display/display_server.h"
 
 #ifdef SOWRAP_ENABLED
@@ -253,6 +254,8 @@ class DisplayServerX11 : public DisplayServer {
 
 	Point2i last_mouse_pos;
 	bool last_mouse_pos_valid = false;
+	mutable Point2i queried_mouse_pos;
+	mutable SafeFlag queried_mouse_pos_valid; // Only set by the main thread, the others always ask the server.
 	Point2i last_click_pos = Point2i(-100, -100);
 	uint64_t last_click_ms = 0;
 	MouseButton last_click_button_index = MouseButton::NONE;

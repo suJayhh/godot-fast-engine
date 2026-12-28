@@ -37,6 +37,7 @@
 #include "core/version.h"
 
 Error PackedData::add_pack(const String &p_path, bool p_replace_files, uint64_t p_offset, const Vector<uint8_t> &p_decryption_key) {
+	version.increment();
 	for (int i = 0; i < sources.size(); i++) {
 		if (sources[i]->try_open_pack(p_path, p_replace_files, p_offset, p_decryption_key)) {
 			return OK;
@@ -46,11 +47,46 @@ Error PackedData::add_pack(const String &p_path, bool p_replace_files, uint64_t 
 	return ERR_FILE_UNRECOGNIZED;
 }
 
+// Must match the hash of `p_path.simplify_path().trim_prefix("res://")`, which almost all paths don't need.
+PackedData::PathHash PackedData::_hash_path(const String &p_path) {
+	const char32_t *path = p_path.ptr();
+	const int length = p_path.length();
+
+	int start = 0;
+	int hash_start = 0;
+	if (p_path.begins_with("res://")) {
+		start = 6;
+		hash_start = 6;
+	} else if (p_path.begins_with("user://")) {
+		start = 7;
+	}
+
+	bool simplified = start > 0;
+	int dir_start = start;
+	for (int i = start; simplified && i <= length; i++) {
+		if (i == length || path[i] == '/') {
+			const int dir_length = i - dir_start;
+			if (dir_length == 0 || (path[dir_start] == '.' && (dir_length == 1 || (dir_length == 2 && path[dir_start + 1] == '.')))) {
+				simplified = false;
+			}
+			dir_start = i + 1;
+		} else if (path[i] == '\\') {
+			simplified = false;
+		}
+	}
+	if (simplified) {
+		return PathHash(path + hash_start, length - hash_start);
+	}
+
+	const String simplified_path = p_path.simplify_path().trim_prefix("res://");
+	return PathHash(simplified_path.ptr(), simplified_path.length());
+}
+
 void PackedData::add_path(const String &p_pkg_path, const String &p_path, uint64_t p_ofs, uint64_t p_size, const uint8_t *p_md5, PackSource *p_src, bool p_replace_files, bool p_encrypted, bool p_bundle, bool p_delta, const String &p_salt) {
 	String simplified_path = p_path.simplify_path().trim_prefix("res://");
-	PathMD5 pmd5(simplified_path.md5_buffer());
+	const PathHash path_hash(simplified_path.ptr(), simplified_path.length());
 
-	bool exists = files.has(pmd5);
+	bool exists = files.has(path_hash);
 
 	PackedFile pf;
 	pf.encrypted = p_encrypted;
@@ -66,10 +102,13 @@ void PackedData::add_path(const String &p_pkg_path, const String &p_path, uint64
 	pf.src = p_src;
 
 	if (p_delta) {
-		delta_patches[pmd5].push_back(pf);
+		delta_patches[path_hash].push_back(pf);
 	} else if (!exists || p_replace_files) {
-		files[pmd5] = pf;
-		delta_patches[pmd5].clear();
+		files[path_hash] = pf;
+		Vector<PackedFile> *patches = delta_patches.getptr(path_hash);
+		if (patches) {
+			patches->clear();
+		}
 	}
 
 	if (!exists) {
@@ -101,8 +140,8 @@ void PackedData::add_path(const String &p_pkg_path, const String &p_path, uint64
 
 void PackedData::remove_path(const String &p_path) {
 	String simplified_path = p_path.simplify_path().trim_prefix("res://");
-	PathMD5 pmd5(simplified_path.md5_buffer());
-	if (!files.has(pmd5)) {
+	const PathHash path_hash(simplified_path.ptr(), simplified_path.length());
+	if (!files.has(path_hash)) {
 		return;
 	}
 
@@ -123,7 +162,7 @@ void PackedData::remove_path(const String &p_path) {
 
 	cd->files.erase(simplified_path.get_file());
 
-	files.erase(pmd5);
+	files.erase(path_hash);
 }
 
 void PackedData::add_pack_source(PackSource *p_source) {
@@ -133,9 +172,7 @@ void PackedData::add_pack_source(PackSource *p_source) {
 }
 
 uint8_t *PackedData::get_file_hash(const String &p_path) {
-	String simplified_path = p_path.simplify_path().trim_prefix("res://");
-	PathMD5 pmd5(simplified_path.md5_buffer());
-	HashMap<PathMD5, PackedFile, PathMD5>::Iterator E = files.find(pmd5);
+	HashMap<PathHash, PackedFile, PathHash>::Iterator E = files.find(_hash_path(p_path));
 	if (!E) {
 		return nullptr;
 	}
@@ -144,9 +181,7 @@ uint8_t *PackedData::get_file_hash(const String &p_path) {
 }
 
 Vector<PackedData::PackedFile> PackedData::get_delta_patches(const String &p_path) const {
-	String simplified_path = p_path.simplify_path().trim_prefix("res://");
-	PathMD5 pmd5(simplified_path.md5_buffer());
-	HashMap<PathMD5, Vector<PackedFile>, PathMD5>::ConstIterator E = delta_patches.find(pmd5);
+	HashMap<PathHash, Vector<PackedFile>, PathHash>::ConstIterator E = delta_patches.find(_hash_path(p_path));
 	if (!E) {
 		return Vector<PackedFile>();
 	}
@@ -155,9 +190,11 @@ Vector<PackedData::PackedFile> PackedData::get_delta_patches(const String &p_pat
 }
 
 bool PackedData::has_delta_patches(const String &p_path) const {
-	String simplified_path = p_path.simplify_path().trim_prefix("res://");
-	PathMD5 pmd5(simplified_path.md5_buffer());
-	HashMap<PathMD5, Vector<PackedFile>, PathMD5>::ConstIterator E = delta_patches.find(pmd5);
+	if (delta_patches.is_empty()) {
+		return false;
+	}
+
+	HashMap<PathHash, Vector<PackedFile>, PathHash>::ConstIterator E = delta_patches.find(_hash_path(p_path));
 	if (!E) {
 		return false;
 	}
@@ -182,6 +219,7 @@ void PackedData::_get_file_paths(PackedDir *p_dir, const String &p_parent_dir, H
 }
 
 void PackedData::clear() {
+	version.increment();
 	files.clear();
 	delta_patches.clear();
 	_free_packed_dirs(root);
@@ -493,6 +531,16 @@ uint64_t FileAccessPack::get_buffer(uint8_t *p_dst, uint64_t p_length) const {
 	return to_read;
 }
 
+uint64_t FileAccessPack::get_line_bytes(uint8_t *p_dst, uint64_t p_length) const {
+	if (f.is_null() || eof || pos >= pf.size) {
+		return 0;
+	}
+
+	const uint64_t read = f->get_line_bytes(p_dst, MIN(p_length, pf.size - pos));
+	pos += read;
+	return read;
+}
+
 void FileAccessPack::set_big_endian(bool p_big_endian) {
 	ERR_FAIL_COND_MSG(f.is_null(), "File must be opened before use.");
 
@@ -520,7 +568,56 @@ bool FileAccessPack::file_exists(const String &p_name) {
 }
 
 void FileAccessPack::close() {
-	f = Ref<FileAccess>();
+	_close_pack();
+}
+
+thread_local LocalVector<Ref<FileAccess>> FileAccessPack::unused_packs;
+thread_local uint32_t FileAccessPack::unused_packs_version = 0;
+thread_local bool FileAccessPack::reusing_packs = false;
+
+void FileAccessPack::start_reusing_packs() {
+	reusing_packs = true;
+	unused_packs_version = PackedData::version.get();
+}
+
+void FileAccessPack::stop_reusing_packs() {
+	reusing_packs = false; // First, since a pack can be inside of another one.
+	unused_packs.reset();
+}
+
+Ref<FileAccess> FileAccessPack::_open_pack(const String &p_path, Error *r_error) {
+	if (reusing_packs && !unused_packs.is_empty()) {
+		const uint32_t version = PackedData::version.get();
+		if (unused_packs_version != version) {
+			// It may not be the same file anymore.
+			reusing_packs = false;
+			unused_packs.clear();
+			reusing_packs = true;
+			unused_packs_version = version;
+		}
+
+		for (uint32_t i = unused_packs.size(); i > 0; i--) {
+			if (unused_packs[i - 1]->get_path() == p_path) {
+				Ref<FileAccess> pack = unused_packs[i - 1];
+				unused_packs.remove_at(i - 1);
+				*r_error = OK;
+				return pack;
+			}
+		}
+	}
+	return FileAccess::open(p_path, FileAccess::READ, r_error);
+}
+
+void FileAccessPack::_close_pack() {
+	if (reusing_packs && f.is_valid() && !pf.bundle && !pf.encrypted && unused_packs.size() < MAX_UNUSED_PACKS && f->is_open() && f->get_error() == OK) {
+		f->set_big_endian(false);
+		unused_packs.push_back(f);
+	}
+	f.unref();
+}
+
+FileAccessPack::~FileAccessPack() {
+	_close_pack();
 }
 
 FileAccessPack::FileAccessPack(const String &p_path, const PackedData::PackedFile &p_file, const Vector<uint8_t> &p_decryption_key) {
@@ -546,7 +643,7 @@ FileAccessPack::FileAccessPack(const String &p_path, const PackedData::PackedFil
 		off = 0; // For the sparse pack offset is always zero.
 	} else {
 		Error err = OK;
-		f = FileAccess::open(pf.pack, FileAccess::READ, &err);
+		f = _open_pack(pf.pack, &err);
 		ERR_FAIL_COND_MSG(err != OK, vformat(R"(Can't open pack-referenced file "%s" from pack "%s" due to error "%s".)", p_path, pf.pack, error_names[err]));
 		f->seek(pf.offset);
 		off = pf.offset;

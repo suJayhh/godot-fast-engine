@@ -327,7 +327,9 @@ RenderingDeviceGraph::ComputeListInstruction *RenderingDeviceGraph::_allocate_co
 	uint32_t compute_list_data_offset = compute_instruction_list.data.size();
 	compute_list_data_offset = GRAPH_ALIGN(compute_list_data_offset);
 	compute_instruction_list.data.resize(compute_list_data_offset + p_instruction_size);
-	return reinterpret_cast<ComputeListInstruction *>(&compute_instruction_list.data[compute_list_data_offset]);
+	ComputeListInstruction *instruction = reinterpret_cast<ComputeListInstruction *>(&compute_instruction_list.data[compute_list_data_offset]);
+	instruction->instruction_size = GRAPH_ALIGN(p_instruction_size);
+	return instruction;
 }
 
 void RenderingDeviceGraph::_check_discardable_attachment_dependency(ResourceTracker *p_resource_tracker, int32_t p_previous_command_index, int32_t p_command_index) {
@@ -849,51 +851,70 @@ void RenderingDeviceGraph::_run_raytracing_list_command(RDD::CommandBufferID p_c
 	}
 }
 
+// The identifiers of the driver are usually pointers. Nothing bad happens if they aren't.
+template <typename T>
+static _FORCE_INLINE_ void _prefetch_driver_object(T p_id) {
+	prefetch_read(reinterpret_cast<const void *>(uintptr_t(p_id.id)));
+}
+
+static _FORCE_INLINE_ void _prefetch_uniform_sets(const RDD::UniformSetID *p_uniform_sets, uint32_t p_count) {
+	for (uint32_t i = 0; i < p_count; i++) {
+		_prefetch_driver_object(p_uniform_sets[i]);
+	}
+}
+
+// The objects of the driver are in random places of the memory, so they're loaded this many bytes of instructions in advance.
+static constexpr uint32_t INSTRUCTION_PREFETCH_DISTANCE = 512;
+
 void RenderingDeviceGraph::_run_compute_list_command(RDD::CommandBufferID p_command_buffer, const uint8_t *p_instruction_data, uint32_t p_instruction_data_size) {
+	uint32_t prefetch_cursor = 0;
+
 	uint32_t instruction_data_cursor = 0;
 	while (instruction_data_cursor < p_instruction_data_size) {
 		DEV_ASSERT((instruction_data_cursor + sizeof(ComputeListInstruction)) <= p_instruction_data_size);
+
+		while (prefetch_cursor < p_instruction_data_size && prefetch_cursor < instruction_data_cursor + INSTRUCTION_PREFETCH_DISTANCE) {
+			const ComputeListInstruction *upcoming_instruction = reinterpret_cast<const ComputeListInstruction *>(&p_instruction_data[prefetch_cursor]);
+			if (upcoming_instruction->type == ComputeListInstruction::TYPE_BIND_UNIFORM_SETS) {
+				const ComputeListBindUniformSetsInstruction *bind_uniform_sets_instruction = static_cast<const ComputeListBindUniformSetsInstruction *>(upcoming_instruction);
+				_prefetch_uniform_sets(bind_uniform_sets_instruction->uniform_set_ids(), bind_uniform_sets_instruction->set_count);
+			}
+			prefetch_cursor += upcoming_instruction->instruction_size;
+		}
 
 		const ComputeListInstruction *instruction = reinterpret_cast<const ComputeListInstruction *>(&p_instruction_data[instruction_data_cursor]);
 		switch (instruction->type) {
 			case ComputeListInstruction::TYPE_BIND_PIPELINE: {
 				const ComputeListBindPipelineInstruction *bind_pipeline_instruction = reinterpret_cast<const ComputeListBindPipelineInstruction *>(instruction);
 				driver->command_bind_compute_pipeline(p_command_buffer, bind_pipeline_instruction->pipeline);
-				instruction_data_cursor += sizeof(ComputeListBindPipelineInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_BIND_UNIFORM_SETS: {
 				const ComputeListBindUniformSetsInstruction *bind_uniform_sets_instruction = reinterpret_cast<const ComputeListBindUniformSetsInstruction *>(instruction);
 				driver->command_bind_compute_uniform_sets(p_command_buffer, VectorView<RDD::UniformSetID>(bind_uniform_sets_instruction->uniform_set_ids(), bind_uniform_sets_instruction->set_count), bind_uniform_sets_instruction->shader, bind_uniform_sets_instruction->first_set_index, bind_uniform_sets_instruction->set_count, bind_uniform_sets_instruction->dynamic_offsets_mask);
-				instruction_data_cursor += sizeof(ComputeListBindUniformSetsInstruction) + sizeof(RDD::UniformSetID) * bind_uniform_sets_instruction->set_count;
 			} break;
 			case ComputeListInstruction::TYPE_DISPATCH: {
 				const ComputeListDispatchInstruction *dispatch_instruction = reinterpret_cast<const ComputeListDispatchInstruction *>(instruction);
 				driver->command_compute_dispatch(p_command_buffer, dispatch_instruction->x_groups, dispatch_instruction->y_groups, dispatch_instruction->z_groups);
-				instruction_data_cursor += sizeof(ComputeListDispatchInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_DISPATCH_INDIRECT: {
 				const ComputeListDispatchIndirectInstruction *dispatch_indirect_instruction = reinterpret_cast<const ComputeListDispatchIndirectInstruction *>(instruction);
 				driver->command_compute_dispatch_indirect(p_command_buffer, dispatch_indirect_instruction->buffer, dispatch_indirect_instruction->offset);
-				instruction_data_cursor += sizeof(ComputeListDispatchIndirectInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_SET_PUSH_CONSTANT: {
 				const ComputeListSetPushConstantInstruction *set_push_constant_instruction = reinterpret_cast<const ComputeListSetPushConstantInstruction *>(instruction);
 				const VectorView push_constant_data_view(reinterpret_cast<const uint32_t *>(set_push_constant_instruction->data()), set_push_constant_instruction->size / sizeof(uint32_t));
 				driver->command_bind_push_constants(p_command_buffer, set_push_constant_instruction->shader, 0, push_constant_data_view);
-				instruction_data_cursor += sizeof(ComputeListSetPushConstantInstruction);
-				instruction_data_cursor += set_push_constant_instruction->size;
 			} break;
 			case ComputeListInstruction::TYPE_UNIFORM_SET_PREPARE_FOR_USE: {
 				const ComputeListUniformSetPrepareForUseInstruction *uniform_set_prepare_for_use_instruction = reinterpret_cast<const ComputeListUniformSetPrepareForUseInstruction *>(instruction);
 				driver->command_uniform_set_prepare_for_use(p_command_buffer, uniform_set_prepare_for_use_instruction->uniform_set, uniform_set_prepare_for_use_instruction->shader, uniform_set_prepare_for_use_instruction->set_index);
-				instruction_data_cursor += sizeof(ComputeListUniformSetPrepareForUseInstruction);
 			} break;
 			default:
 				DEV_ASSERT(false && "Unknown compute list instruction type.");
 				return;
 		}
 
-		instruction_data_cursor = GRAPH_ALIGN(instruction_data_cursor);
+		instruction_data_cursor += instruction->instruction_size;
 	}
 }
 
@@ -934,21 +955,18 @@ static uint32_t draw_list_total_size = 0;
 #endif
 
 void RenderingDeviceGraph::_prefetch_draw_list_instruction(const DrawListInstruction *p_instruction) {
-	// The identifiers are usually pointers. Nothing bad happens if they aren't.
 	switch (p_instruction->type) {
 		case DrawListInstruction::TYPE_BIND_INDEX_BUFFER: {
-			prefetch_read(reinterpret_cast<const void *>(uintptr_t(static_cast<const DrawListBindIndexBufferInstruction *>(p_instruction)->buffer.id)));
+			_prefetch_driver_object(static_cast<const DrawListBindIndexBufferInstruction *>(p_instruction)->buffer);
 		} break;
 		case DrawListInstruction::TYPE_BIND_UNIFORM_SETS: {
 			const DrawListBindUniformSetsInstruction *instruction = static_cast<const DrawListBindUniformSetsInstruction *>(p_instruction);
-			for (uint32_t i = 0; i < instruction->set_count; i++) {
-				prefetch_read(reinterpret_cast<const void *>(uintptr_t(instruction->uniform_set_ids()[i].id)));
-			}
+			_prefetch_uniform_sets(instruction->uniform_set_ids(), instruction->set_count);
 		} break;
 		case DrawListInstruction::TYPE_BIND_VERTEX_BUFFERS: {
 			const DrawListBindVertexBuffersInstruction *instruction = static_cast<const DrawListBindVertexBuffersInstruction *>(p_instruction);
 			for (uint32_t i = 0; i < instruction->vertex_buffers_count; i++) {
-				prefetch_read(reinterpret_cast<const void *>(uintptr_t(instruction->vertex_buffers()[i].id)));
+				_prefetch_driver_object(instruction->vertex_buffers()[i]);
 			}
 		} break;
 		default:
@@ -961,15 +979,13 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 	draw_list_total_size += p_instruction_data_size;
 #endif
 
-	// The objects of the driver are in random places of the memory, so they're loaded in advance.
-	constexpr uint32_t PREFETCH_DISTANCE = 512; // In bytes.
 	uint32_t prefetch_cursor = 0;
 
 	uint32_t instruction_data_cursor = 0;
 	while (instruction_data_cursor < p_instruction_data_size) {
 		DEV_ASSERT((instruction_data_cursor + sizeof(DrawListInstruction)) <= p_instruction_data_size);
 
-		while (prefetch_cursor < p_instruction_data_size && prefetch_cursor < instruction_data_cursor + PREFETCH_DISTANCE) {
+		while (prefetch_cursor < p_instruction_data_size && prefetch_cursor < instruction_data_cursor + INSTRUCTION_PREFETCH_DISTANCE) {
 			const DrawListInstruction *upcoming_instruction = reinterpret_cast<const DrawListInstruction *>(&p_instruction_data[prefetch_cursor]);
 			_prefetch_draw_list_instruction(upcoming_instruction);
 			prefetch_cursor += upcoming_instruction->instruction_size;
@@ -2301,13 +2317,15 @@ void RenderingDeviceGraph::add_draw_list_set_line_width(float p_width) {
 	instruction->width = p_width;
 }
 
-void RenderingDeviceGraph::add_draw_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size) {
+uint32_t RenderingDeviceGraph::add_draw_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size) {
 	uint32_t instruction_size = sizeof(DrawListSetPushConstantInstruction) + p_data_size;
 	DrawListSetPushConstantInstruction *instruction = reinterpret_cast<DrawListSetPushConstantInstruction *>(_allocate_draw_list_instruction(instruction_size));
 	instruction->type = DrawListInstruction::TYPE_SET_PUSH_CONSTANT;
 	instruction->size = p_data_size;
 	instruction->shader = p_shader;
 	memcpy(instruction->data(), p_data, p_data_size);
+
+	return reinterpret_cast<uint8_t *>(instruction->data()) - draw_instruction_list.data.ptr();
 }
 
 void RenderingDeviceGraph::add_draw_list_set_scissor(Rect2i p_rect) {
@@ -2721,7 +2739,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 		for (uint32_t i = 0; i < command_count; i++) {
 			const int32_t sorted_command_index = sorted_command_indices[i];
 			const uint32_t command_data_offset = command_data_offsets[sorted_command_index];
-			const RecordedCommand recorded_command = *reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offset]);
+			const RecordedCommand &recorded_command = *reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offset]);
 			const uint32_t next_command_level = commands_sorted[sorted_command_index].level + 1;
 			adjacency_list_index = recorded_command.adjacent_command_list_index;
 			while (adjacency_list_index >= 0) {

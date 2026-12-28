@@ -32,6 +32,7 @@
 
 #include "core/math/color_names.inc"
 #include "core/math/math_funcs.h"
+#include "core/string/number_text.h"
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
 
@@ -480,7 +481,8 @@ Color Color::from_rgba8(int64_t p_r8, int64_t p_g8, int64_t p_b8, int64_t p_a8) 
 }
 
 Color::operator String() const {
-	return "(" + String::num(r, 4) + ", " + String::num(g, 4) + ", " + String::num(b, 4) + ", " + String::num(a, 4) + ")";
+	NumberText text;
+	return text.add("(").add_num(r, 4).add(", ").add_num(g, 4).add(", ").add_num(b, 4).add(", ").add_num(a, 4).add(")");
 }
 
 Color Color::from_ok_hsl(float p_h, float p_s, float p_l, float p_alpha) {

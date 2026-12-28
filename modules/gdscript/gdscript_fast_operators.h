@@ -38,22 +38,28 @@
 // On top of that, each operator has variants which also take care of the instruction coming right after it, when
 // it's one that consumes the result. That second instruction is still present in the bytecode (it's just skipped),
 // so jumping to it keeps working.
+//
+// When the types aren't known at compile time, `OPCODE_OPERATOR` replaces itself by the guarded version of the same
+// instruction the first time that it runs. It checks the types of the operands and goes back to the generic operator
+// if they aren't the ones that it expects.
 
 // clang-format off
 
-// Parameters: name, operator, type of the left operand, type of the right operand, type of the result, expression.
+// Parameters: name, operator, type of the left operand, type of the right operand (`NIL` for unary operators), type of the result, expression.
 #define GDSCRIPT_FAST_ARITHMETIC_OPERATORS(X) \
 	X(ADD_INT_INT, OP_ADD, INT, INT, INT, l + r) \
 	X(ADD_FLOAT_FLOAT, OP_ADD, FLOAT, FLOAT, FLOAT, l + r) \
 	X(ADD_INT_FLOAT, OP_ADD, INT, FLOAT, FLOAT, l + r) \
 	X(ADD_FLOAT_INT, OP_ADD, FLOAT, INT, FLOAT, l + r) \
 	X(ADD_VECTOR2_VECTOR2, OP_ADD, VECTOR2, VECTOR2, VECTOR2, l + r) \
+	X(ADD_VECTOR2I_VECTOR2I, OP_ADD, VECTOR2I, VECTOR2I, VECTOR2I, l + r) \
 	X(ADD_VECTOR3_VECTOR3, OP_ADD, VECTOR3, VECTOR3, VECTOR3, l + r) \
 	X(SUBTRACT_INT_INT, OP_SUBTRACT, INT, INT, INT, l - r) \
 	X(SUBTRACT_FLOAT_FLOAT, OP_SUBTRACT, FLOAT, FLOAT, FLOAT, l - r) \
 	X(SUBTRACT_INT_FLOAT, OP_SUBTRACT, INT, FLOAT, FLOAT, l - r) \
 	X(SUBTRACT_FLOAT_INT, OP_SUBTRACT, FLOAT, INT, FLOAT, l - r) \
 	X(SUBTRACT_VECTOR2_VECTOR2, OP_SUBTRACT, VECTOR2, VECTOR2, VECTOR2, l - r) \
+	X(SUBTRACT_VECTOR2I_VECTOR2I, OP_SUBTRACT, VECTOR2I, VECTOR2I, VECTOR2I, l - r) \
 	X(SUBTRACT_VECTOR3_VECTOR3, OP_SUBTRACT, VECTOR3, VECTOR3, VECTOR3, l - r) \
 	X(MULTIPLY_INT_INT, OP_MULTIPLY, INT, INT, INT, l * r) \
 	X(MULTIPLY_FLOAT_FLOAT, OP_MULTIPLY, FLOAT, FLOAT, FLOAT, l * r) \
@@ -66,9 +72,18 @@
 	X(DIVIDE_FLOAT_FLOAT, OP_DIVIDE, FLOAT, FLOAT, FLOAT, l / r) \
 	X(DIVIDE_INT_FLOAT, OP_DIVIDE, INT, FLOAT, FLOAT, l / r) \
 	X(DIVIDE_FLOAT_INT, OP_DIVIDE, FLOAT, INT, FLOAT, l / r) \
+	X(DIVIDE_VECTOR2_FLOAT, OP_DIVIDE, VECTOR2, FLOAT, VECTOR2, l / r) \
+	X(DIVIDE_VECTOR3_FLOAT, OP_DIVIDE, VECTOR3, FLOAT, VECTOR3, l / r) \
 	X(BIT_AND_INT_INT, OP_BIT_AND, INT, INT, INT, l & r) \
 	X(BIT_OR_INT_INT, OP_BIT_OR, INT, INT, INT, l | r) \
-	X(BIT_XOR_INT_INT, OP_BIT_XOR, INT, INT, INT, l ^ r)
+	X(BIT_XOR_INT_INT, OP_BIT_XOR, INT, INT, INT, l ^ r) \
+	X(SHIFT_LEFT_INT_INT, OP_SHIFT_LEFT, INT, INT, INT, l << r) \
+	X(SHIFT_RIGHT_INT_INT, OP_SHIFT_RIGHT, INT, INT, INT, l >> r) \
+	X(NEGATE_INT, OP_NEGATE, INT, NIL, INT, -l) \
+	X(NEGATE_FLOAT, OP_NEGATE, FLOAT, NIL, FLOAT, -l) \
+	X(NEGATE_VECTOR2, OP_NEGATE, VECTOR2, NIL, VECTOR2, -l) \
+	X(NEGATE_VECTOR3, OP_NEGATE, VECTOR3, NIL, VECTOR3, -l) \
+	X(BIT_NEGATE_INT, OP_BIT_NEGATE, INT, NIL, INT, ~l)
 
 // Same as above, but these have to check the right operand before evaluating the expression.
 #define GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(X) \
@@ -76,9 +91,12 @@
 	X(MODULE_INT_INT, OP_MODULE, INT, INT, INT, l % r)
 
 // Parameters: name, operator, type of the left operand, type of the right operand, expression.
-#define GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, m_left, m_right) \
+#define GDSCRIPT_FAST_EQUALITY_OPERATORS_FOR(X, m_left, m_right) \
 	X(EQUAL_##m_left##_##m_right, OP_EQUAL, m_left, m_right, l == r) \
-	X(NOT_EQUAL_##m_left##_##m_right, OP_NOT_EQUAL, m_left, m_right, l != r) \
+	X(NOT_EQUAL_##m_left##_##m_right, OP_NOT_EQUAL, m_left, m_right, l != r)
+
+#define GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, m_left, m_right) \
+	GDSCRIPT_FAST_EQUALITY_OPERATORS_FOR(X, m_left, m_right) \
 	X(LESS_##m_left##_##m_right, OP_LESS, m_left, m_right, l < r) \
 	X(LESS_EQUAL_##m_left##_##m_right, OP_LESS_EQUAL, m_left, m_right, l <= r) \
 	X(GREATER_##m_left##_##m_right, OP_GREATER, m_left, m_right, l > r) \
@@ -88,7 +106,12 @@
 	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, INT, INT) \
 	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, FLOAT, FLOAT) \
 	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, INT, FLOAT) \
-	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, FLOAT, INT)
+	GDSCRIPT_FAST_COMPARISON_OPERATORS_FOR(X, FLOAT, INT) \
+	GDSCRIPT_FAST_EQUALITY_OPERATORS_FOR(X, BOOL, BOOL) \
+	GDSCRIPT_FAST_EQUALITY_OPERATORS_FOR(X, VECTOR2I, VECTOR2I) \
+	GDSCRIPT_FAST_EQUALITY_OPERATORS_FOR(X, STRING, STRING) \
+	GDSCRIPT_FAST_EQUALITY_OPERATORS_FOR(X, STRING_NAME, STRING_NAME) \
+	X(NOT_BOOL, OP_NOT, BOOL, NIL, !l)
 
 // clang-format on
 
@@ -112,6 +135,35 @@
 	X(OPCODE_SET_INDEXED_FAST_##m_name) \
 	X(OPCODE_GET_SIZE_FAST_##m_name)
 
+// Members of the types which are made of a few numbers of the same type (e.g. `x` of a `Vector2`), right inside of the variant.
+//
+// The bytecode is the same as the one for `OPCODE_GET_NAMED_VALIDATED` and `OPCODE_SET_NAMED_VALIDATED`, except that
+// it has the position of the number instead of the index of the getter or setter.
+
+// Parameters: name, type of the number, type of the variant for the number.
+#define GDSCRIPT_FAST_COMPONENTS(X) \
+	X(REAL, real_t, FLOAT) \
+	X(INT32, int32_t, INT)
+
+#define GDSCRIPT_FAST_COMPONENT_OPCODES(X, m_name) \
+	X(OPCODE_GET_COMPONENT_##m_name) \
+	X(OPCODE_SET_COMPONENT_##m_name)
+
+// Concatenation of two strings. Appends the right one to the left one when that one is replaced by the result or isn't
+// going to be used anymore, instead of copying it over and over when building long strings.
+//
+// The bytecode is the same as the one for `OPCODE_OPERATOR_VALIDATED`, or `OPCODE_OPERATOR` for the guarded one.
+
+// Parameters: name, amount of integers the instruction takes, whether the left operand isn't used anymore, whether the types have to be checked.
+#define GDSCRIPT_STRING_CONCATENATIONS(X) \
+	X(OPERATOR_FAST_ADD_STRING_STRING, 5, false, false) \
+	X(OPERATOR_FAST_APPEND_STRING, 5, true, false) \
+	X(OPERATOR_GUARDED_ADD_STRING_STRING, GENERIC_OPERATOR_SIZE, false, true)
+
+#define GDSCRIPT_STRING_CONCATENATION_OPCODES(X, m_name) \
+	X(OPCODE_##m_name) \
+	X(OPCODE_##m_name##_ASSIGN)
+
 // Helpers to list all the opcodes, both for the enum and the jump table of the VM.
 #define GDSCRIPT_FAST_ARITHMETIC_OPCODES(X, m_name) \
 	X(OPCODE_OPERATOR_FAST_##m_name) \
@@ -121,3 +173,12 @@
 	X(OPCODE_OPERATOR_FAST_##m_name) \
 	X(OPCODE_OPERATOR_FAST_##m_name##_JUMP_IF) \
 	X(OPCODE_OPERATOR_FAST_##m_name##_JUMP_IF_NOT)
+
+#define GDSCRIPT_GUARDED_ARITHMETIC_OPCODES(X, m_name) \
+	X(OPCODE_OPERATOR_GUARDED_##m_name) \
+	X(OPCODE_OPERATOR_GUARDED_##m_name##_ASSIGN)
+
+#define GDSCRIPT_GUARDED_COMPARISON_OPCODES(X, m_name) \
+	X(OPCODE_OPERATOR_GUARDED_##m_name) \
+	X(OPCODE_OPERATOR_GUARDED_##m_name##_JUMP_IF) \
+	X(OPCODE_OPERATOR_GUARDED_##m_name##_JUMP_IF_NOT)

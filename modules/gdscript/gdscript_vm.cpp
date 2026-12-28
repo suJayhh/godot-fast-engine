@@ -34,8 +34,16 @@
 
 #include "core/object/class_db.h"
 #include "core/os/os.h"
+#include "core/os/prefetch.h"
 #include "core/profiling/profiling.h"
+#include "core/variant/array_internal.h"
 #include "core/variant/callable_bind.h"
+
+// Whether the elements of a container have exactly this type. The script is an object, which can be null.
+static _FORCE_INLINE_ bool _is_container_type(const ContainerTypeValidate &p_type, Variant::Type p_builtin_type, const StringName &p_native_type, const Variant &p_script_type) {
+	return p_type.type == p_builtin_type && p_type.class_name == p_native_type &&
+			p_script_type.get_type() == Variant::OBJECT && *VariantInternal::get_object(&p_script_type) == p_type.script.ptr();
+}
 
 #ifdef DEBUG_ENABLED
 
@@ -260,7 +268,11 @@ void (*type_init_function_table[])(Variant *) = {
 #define LIST_LABEL(m_opcode) &&m_opcode,
 #define LIST_FAST_ARITHMETIC_LABELS(m_name, ...) GDSCRIPT_FAST_ARITHMETIC_OPCODES(LIST_LABEL, m_name)
 #define LIST_FAST_COMPARISON_LABELS(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(LIST_LABEL, m_name)
+#define LIST_GUARDED_ARITHMETIC_LABELS(m_name, ...) GDSCRIPT_GUARDED_ARITHMETIC_OPCODES(LIST_LABEL, m_name)
+#define LIST_GUARDED_COMPARISON_LABELS(m_name, ...) GDSCRIPT_GUARDED_COMPARISON_OPCODES(LIST_LABEL, m_name)
 #define LIST_FAST_PACKED_ARRAY_LABELS(m_name, ...) GDSCRIPT_FAST_PACKED_ARRAY_OPCODES(LIST_LABEL, m_name)
+#define LIST_FAST_COMPONENT_LABELS(m_name, ...) GDSCRIPT_FAST_COMPONENT_OPCODES(LIST_LABEL, m_name)
+#define LIST_STRING_CONCATENATION_LABELS(m_name, ...) GDSCRIPT_STRING_CONCATENATION_OPCODES(LIST_LABEL, m_name)
 
 // clang-format off
 #define OPCODES_TABLE \
@@ -270,7 +282,14 @@ void (*type_init_function_table[])(Variant *) = {
 		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_FAST_ARITHMETIC_LABELS) \
 		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_FAST_ARITHMETIC_LABELS) \
 		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_FAST_COMPARISON_LABELS) \
+		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_GUARDED_ARITHMETIC_LABELS) \
+		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_GUARDED_ARITHMETIC_LABELS) \
+		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_GUARDED_COMPARISON_LABELS) \
 		GDSCRIPT_FAST_PACKED_ARRAYS(LIST_FAST_PACKED_ARRAY_LABELS) \
+		GDSCRIPT_FAST_COMPONENTS(LIST_FAST_COMPONENT_LABELS) \
+		GDSCRIPT_STRING_CONCATENATIONS(LIST_STRING_CONCATENATION_LABELS) \
+		&&OPCODE_SET_INDEXED_FAST_ARRAY, \
+		&&OPCODE_GET_INDEXED_FAST_ARRAY, \
 		&&OPCODE_TYPE_TEST_BUILTIN, \
 		&&OPCODE_TYPE_TEST_ARRAY, \
 		&&OPCODE_TYPE_TEST_DICTIONARY, \
@@ -449,6 +468,7 @@ void (*type_init_function_table[])(Variant *) = {
 #define DISPATCH_OPCODE goto *switch_table_ops[_code_ptr[ip]]
 #endif // DEBUG_ENABLED
 
+#define OPCODE_FALLTHROUGH
 #define OPCODE_BREAK goto OPSEXIT
 #define OPCODE_OUT goto OPSOUT
 #else // !(defined(__GNUC__) || defined(__clang__))
@@ -467,11 +487,13 @@ void (*type_init_function_table[])(Variant *) = {
 #define OPCODE_SWITCH(m_test) switch (m_test)
 #endif // _MSC_VER
 
+#define OPCODE_FALLTHROUGH [[fallthrough]]
 #define OPCODE_BREAK break
 #define OPCODE_OUT break
 #endif // defined(__GNUC__) || defined(__clang__)
 
 // Helpers for VariantInternal methods in macros.
+#define OP_GET_NIL get_int // Not used, it's just the missing operand of unary operators.
 #define OP_GET_BOOL get_bool
 #define OP_GET_INT get_int
 #define OP_GET_FLOAT get_float
@@ -556,6 +578,15 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 	return nullptr;
 }
 
+_FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::InlineCache::find_class_call(const GDScript *p_script) const {
+	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
+		if (entry->layout_id == p_script->layout_id && !entry->native_type) {
+			return entry;
+		}
+	}
+	return nullptr;
+}
+
 _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::InlineCache::find_native(const Object *p_object) const {
 	const GDType *native_type = &p_object->get_gdtype();
 	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
@@ -564,6 +595,167 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 		}
 	}
 	return nullptr;
+}
+
+_FORCE_INLINE_ const GDScriptFunction::InlineCache::BuiltinMethod *GDScriptFunction::InlineCache::find_builtin_method(Variant::Type p_type, const Variant **p_args, int p_argcount) const {
+	for (const BuiltinMethod *method = first_builtin_method.load(std::memory_order_acquire); method; method = method->next) {
+		if (method->base_type != p_type) {
+			continue;
+		}
+		for (int i = 0; i < p_argcount; i++) {
+			if (method->argument_types[i] != Variant::NIL && method->argument_types[i] != p_args[i]->get_type()) {
+				return nullptr;
+			}
+		}
+		return method;
+	}
+	return nullptr;
+}
+
+// Finds a member of the types which are just some numbers without having to look for its name. The position is the one in "xyzwrgba".
+// It's null if the value doesn't have the member, or it isn't one of those types.
+_FORCE_INLINE_ static void *_get_component(Variant *p_base, uint32_t p_position, bool &r_is_integer) {
+	r_is_integer = false;
+	uint32_t count;
+	switch (p_base->get_type()) {
+		case Variant::VECTOR2: {
+			count = 2;
+		} break;
+		case Variant::VECTOR3: {
+			count = 3;
+		} break;
+		case Variant::VECTOR4:
+		case Variant::QUATERNION: {
+			count = 4;
+		} break;
+		case Variant::VECTOR2I: {
+			count = 2;
+			r_is_integer = true;
+		} break;
+		case Variant::VECTOR3I: {
+			count = 3;
+			r_is_integer = true;
+		} break;
+		case Variant::VECTOR4I: {
+			count = 4;
+			r_is_integer = true;
+		} break;
+		case Variant::COLOR: {
+			if constexpr (!std::is_same_v<real_t, float>) {
+				return nullptr;
+			}
+			p_position -= 4;
+			count = 4;
+		} break;
+		default: {
+			return nullptr;
+		}
+	}
+	if (p_position >= count) {
+		return nullptr;
+	}
+
+	// All of these types are stored right at the beginning of the data of the variant.
+	uint8_t *data = reinterpret_cast<uint8_t *>(VariantInternal::get_vector2(p_base));
+	return data + p_position * (r_is_integer ? sizeof(int32_t) : sizeof(real_t));
+}
+
+// Size of `OPCODE_OPERATOR`: the opcode, addresses of the operands and the result, operator, signature, type of the result,
+// how many times it was specialized, and the pointer to the evaluator.
+static constexpr int GENERIC_OPERATOR_SIZE = 8 + sizeof(Variant::ValidatedOperatorEvaluator) / sizeof(int);
+
+// The parts of the bytecode which change while running can be used by many threads at the same time.
+_FORCE_INLINE_ static std::atomic<int> *_get_atomic(int *p_code) {
+	static_assert(sizeof(std::atomic<int>) == sizeof(int) && std::atomic<int>::is_always_lock_free);
+	return reinterpret_cast<std::atomic<int> *>(p_code);
+}
+
+// Turns the given `OPCODE_OPERATOR` into the instruction which only works with the given types, if there's one.
+_NO_INLINE_ static void _specialize_operator(int *p_code, Variant::Type p_left, Variant::Type p_right) {
+	struct Definition {
+		Variant::Operator op;
+		Variant::Type left;
+		Variant::Type right;
+		GDScriptFunction::Opcode opcode;
+		bool is_comparison;
+	};
+
+	// clang-format off
+	static constexpr Definition definitions[] = {
+#define DEFINE_ARITHMETIC(m_name, m_op, m_left, m_right, m_result, m_expression) { Variant::m_op, Variant::m_left, Variant::m_right, GDScriptFunction::OPCODE_OPERATOR_GUARDED_##m_name, false },
+#define DEFINE_COMPARISON(m_name, m_op, m_left, m_right, m_expression) { Variant::m_op, Variant::m_left, Variant::m_right, GDScriptFunction::OPCODE_OPERATOR_GUARDED_##m_name, true },
+		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(DEFINE_ARITHMETIC)
+		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(DEFINE_ARITHMETIC)
+		GDSCRIPT_FAST_COMPARISON_OPERATORS(DEFINE_COMPARISON)
+#undef DEFINE_ARITHMETIC
+#undef DEFINE_COMPARISON
+		{ Variant::OP_ADD, Variant::STRING, Variant::STRING, GDScriptFunction::OPCODE_OPERATOR_GUARDED_ADD_STRING_STRING, false },
+	};
+	// clang-format on
+
+	// The first time isn't always representative (e.g. a sum of floats usually starts with an integer), but there's
+	// nothing to gain from changing it over and over if the types are never the same.
+	constexpr int MAX_SPECIALIZATIONS = 8;
+	std::atomic<int> *count = _get_atomic(&p_code[7]);
+	if (count->load(std::memory_order_relaxed) >= MAX_SPECIALIZATIONS) {
+		return;
+	}
+	count->fetch_add(1, std::memory_order_relaxed);
+
+	for (const Definition &definition : definitions) {
+		if (definition.op != p_code[4] || definition.left != p_left || definition.right != p_right) {
+			continue;
+		}
+
+		int opcode = definition.opcode;
+		const int target = p_code[3];
+		const int *next = &p_code[GENERIC_OPERATOR_SIZE];
+		if (definition.is_comparison) {
+			if (next[0] == GDScriptFunction::OPCODE_JUMP_IF && next[1] == target) {
+				opcode += 1; // The one ending in `_JUMP_IF`.
+			} else if (next[0] == GDScriptFunction::OPCODE_JUMP_IF_NOT && next[1] == target) {
+				opcode += 2; // The one ending in `_JUMP_IF_NOT`.
+			}
+		} else if (next[0] == GDScriptFunction::OPCODE_ASSIGN && next[2] == target) {
+			opcode += 1; // The one ending in `_ASSIGN`.
+		}
+		_get_atomic(&p_code[0])->store(opcode, std::memory_order_relaxed);
+		return;
+	}
+}
+
+_FORCE_INLINE_ static void _assign_string(Variant *r_dst, String &&p_string) {
+	if (r_dst->get_type() != Variant::STRING) {
+		VariantInternal::initialize(r_dst, Variant::STRING);
+	}
+	*VariantInternal::get_string(r_dst) = std::move(p_string);
+}
+
+// Assigns a value from or to an element of a container, in case that clearing the previous value has side effects
+// on the container.
+_FORCE_INLINE_ static void _assign_element(Variant *r_dst, const Variant &p_element) {
+	if (likely(!VariantInternal::needs_deinit(r_dst->get_type()))) {
+		*r_dst = p_element;
+	} else {
+		Variant element = p_element;
+		*r_dst = std::move(element);
+	}
+}
+
+_FORCE_INLINE_ static void _assign_bool(Variant *r_dst, bool p_value) {
+	VariantInternal::clear_and_set_type(r_dst, Variant::BOOL);
+	VariantInternal::set_bool(r_dst, p_value);
+}
+
+// Objects are all over the memory, so begin to load the ones that a loop is going to use soon. It's fine if they were freed.
+_FORCE_INLINE_ static void _prefetch_next_element(const Vector<Variant> &p_elements, int64_t p_index) {
+	constexpr int64_t DISTANCE = 4;
+	if (p_index + DISTANCE < p_elements.size()) {
+		const Variant *element = p_elements.ptr() + p_index + DISTANCE;
+		if (element->get_type() == Variant::OBJECT) {
+			prefetch_read(*VariantInternal::get_object(element));
+		}
+	}
 }
 
 // Conditions are booleans most of the time.
@@ -604,7 +796,7 @@ _NO_INLINE_ void GDScriptFunction::_call_bound(const CallableCustomBind *p_bind,
 	p_bind->call_if_valid(p_args, p_argcount, r_ret, r_err);
 }
 
-// Same as calling the method through `Variant::callp()`.
+// Same as calling the method through `Variant::callp()`. The returned value has to be null initially.
 _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
 	if (p_base->get_type() == Variant::OBJECT) {
 		Object *obj = *VariantInternal::get_object(p_base);
@@ -620,14 +812,45 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 				_ObjectDebugLock debug_lock(obj);
 #endif
 				if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
-					r_ret = entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
+					memnew_placement(&r_ret, Variant(entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err)));
 				} else {
 					r_err.error = Callable::CallError::CALL_OK;
-					r_ret = entry->method->call(obj, p_args, p_argcount, r_err);
+					memnew_placement(&r_ret, Variant(entry->method->call(obj, p_args, p_argcount, r_err)));
 				}
 				return;
 			}
-			p_cache.add_call(obj, p_method);
+			if (&obj->get_gdtype() == &GDScript::get_gdtype_static() && !obj->get_script_instance()) {
+				GDScript *base_script = static_cast<GDScript *>(obj);
+				entry = p_cache.find_class_call(base_script);
+				if (likely(entry)) {
+					if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+						memnew_placement(&r_ret, Variant(entry->function->call(nullptr, p_args, p_argcount, r_err)));
+						return;
+					}
+					{
+#ifdef DEBUG_ENABLED
+						_ObjectDebugLock debug_lock(obj);
+#endif
+						r_err.error = Callable::CallError::CALL_OK;
+						memnew_placement(&r_ret, Variant(entry->method->call(obj, p_args, p_argcount, r_err)));
+					}
+					if (unlikely(r_err.error == Callable::CallError::CALL_ERROR_INVALID_METHOD) && base_script->native.is_valid()) {
+						r_ret = base_script->native->callp(p_method, p_args, p_argcount, r_err);
+					}
+					return;
+				}
+				p_cache.add_class_call(base_script, p_method);
+			} else if (&obj->get_gdtype() == &GDScriptNativeClass::get_gdtype_static() && p_argcount == 0 && p_method == SNAME("new") && !obj->get_script_instance()) {
+				// Same as `GDScriptNativeClass::callp()`, but without looking for the method.
+#ifdef DEBUG_ENABLED
+				_ObjectDebugLock debug_lock(obj);
+#endif
+				r_err.error = Callable::CallError::CALL_OK;
+				memnew_placement(&r_ret, Variant(static_cast<GDScriptNativeClass *>(obj)->_new()));
+				return;
+			} else {
+				p_cache.add_call(obj, p_method);
+			}
 		}
 	} else if (p_base->get_type() == Variant::CALLABLE && p_method == CoreStringName(call)) {
 		const Callable &callable = *VariantInternal::get_callable(p_base);
@@ -654,7 +877,7 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 			if (custom->get_direct_call_type() == CallableCustom::DIRECT_CALL_GDSCRIPT_LAMBDA) {
 				GDScriptFunction *function = static_cast<const GDScriptLambdaCallable *>(custom)->get_direct_function();
 				if (likely(function)) {
-					r_ret = function->call(nullptr, p_args, p_argcount, r_err);
+					memnew_placement(&r_ret, Variant(function->call(nullptr, p_args, p_argcount, r_err)));
 					return;
 				}
 			} else if (custom->get_direct_call_type() == CallableCustom::DIRECT_CALL_BIND) {
@@ -665,8 +888,41 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 		callable.callp(p_args, p_argcount, r_ret, r_err);
 		return;
 	}
+	if (p_base->get_type() != Variant::OBJECT) {
+		const InlineCache::BuiltinMethod *method = p_cache.find_builtin_method(p_base->get_type(), p_args, p_argcount);
+		if (likely(method)) {
+			r_err.error = Callable::CallError::CALL_OK;
+			if (method->return_type != Variant::NIL) {
+				VariantInternal::initialize(&r_ret, method->return_type);
+			}
+			if (likely(p_argcount == method->argument_count)) {
+				method->function(p_base, p_args, p_argcount, &r_ret);
+			} else {
+				const Variant *args[InlineCache::BuiltinMethod::MAX_ARGUMENTS];
+				for (int i = 0; i < p_argcount; i++) {
+					args[i] = p_args[i];
+				}
+				for (int i = p_argcount; i < method->argument_count; i++) {
+					args[i] = &method->missing_arguments.ptr()[i - p_argcount];
+				}
+				method->function(p_base, args, method->argument_count, &r_ret);
+			}
+			return;
+		}
+		p_cache.add_builtin_method(p_base->get_type(), p_method, p_argcount);
+	}
 	p_base->callp(p_method, p_args, p_argcount, r_ret, r_err);
 }
+
+// Instructions are used through pointers instead of indices, because the pointer to the current one is needed all the time
+// and there wouldn't be enough registers to also keep the start of the code in one of them.
+struct Code {
+	int *start;
+
+	_FORCE_INLINE_ int &operator[](int *p_instruction) const { return *p_instruction; }
+	_FORCE_INLINE_ int *operator+(int p_index) const { return start + p_index; }
+	_FORCE_INLINE_ int get_index(const int *p_instruction) const { return int(p_instruction - start); }
+};
 
 Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state) {
 	GodotProfileZoneScript(this, source, name, name, _initial_line);
@@ -674,8 +930,14 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	OPCODES_TABLE;
 
 	// Keep it at hand, as it's needed for each and every instruction.
-	int *const _code_ptr = this->_code_ptr;
-	if (!_code_ptr) {
+	GODOT_GCC_WARNING_PUSH_AND_IGNORE("-Wshadow")
+	GODOT_CLANG_WARNING_PUSH_AND_IGNORE("-Wshadow")
+	GODOT_MSVC_WARNING_PUSH_AND_IGNORE(4458) // Declaration hides class member.
+	const Code _code_ptr = { this->_code_ptr };
+	GODOT_MSVC_WARNING_POP
+	GODOT_CLANG_WARNING_POP
+	GODOT_GCC_WARNING_POP
+	if (!_code_ptr.start) {
 		return _get_default_variant_for_data_type(return_type);
 	}
 
@@ -713,7 +975,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 	uint32_t alloca_size = 0;
 	GDScript *script;
-	int64_t ip = 0; // Same size as pointers, so it can be used for indexing without extending it.
+	int *ip = _code_ptr.start;
 	int line = _initial_line;
 
 	if (p_state) {
@@ -721,7 +983,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		stack = (Variant *)p_state->stack.ptr();
 		instruction_args = (Variant **)&p_state->stack.ptr()[sizeof(Variant) * p_state->stack_size]; // `ptr()` to avoid bounds check.
 		line = p_state->line;
-		ip = p_state->ip;
+		ip = _code_ptr + p_state->ip;
 		alloca_size = p_state->stack.size();
 		script = p_state->script;
 		p_instance = p_state->instance;
@@ -807,13 +1069,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		}
 
 		if (is_vararg()) {
-			Array vararg;
-			stack[_vararg_index] = vararg;
+			VariantInternal::init_array(&stack[_vararg_index]);
 			if (p_argcount > _argument_count) {
-				vararg.resize(p_argcount - _argument_count);
-				for (int i = 0; i < p_argcount - _argument_count; i++) {
-					vararg[i] = *p_args[i + _argument_count];
-				}
+				VariantInternal::get_array(&stack[_vararg_index])->set_elements(p_args + _argument_count, p_argcount - _argument_count);
 			}
 		}
 
@@ -861,19 +1119,18 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	}
 
 #define CHECK_SPACE(m_space) \
-	GD_ERR_BREAK((ip + m_space) > _code_size)
+	GD_ERR_BREAK((_code_ptr.get_index(ip) + m_space) > _code_size)
 
 #define GET_VARIANT_PTR(m_v, m_code_ofs) \
 	Variant *m_v; \
 	{ \
-		int address = _code_ptr[ip + 1 + (m_code_ofs)]; \
-		int address_type = (address & ADDR_TYPE_MASK) >> ADDR_BITS; \
-		if (unlikely(address_type < 0 || address_type >= ADDR_TYPE_MAX)) { \
+		const uint32_t address = _code_ptr[ip + 1 + (m_code_ofs)]; \
+		const uint32_t address_type = address & ADDR_TYPE_MASK; \
+		if (unlikely(address_type >= ADDR_TYPE_MAX)) { \
 			err_text = "Bad address type."; \
 			OPCODE_BREAK; \
 		} \
-		int address_index = address & ADDR_MASK; \
-		if (unlikely(address_index < 0 || address_index >= variant_address_limits[address_type])) { \
+		if (unlikely(address - address_type >= variant_address_limits[address_type])) { \
 			if (address_type == ADDR_TYPE_MEMBER && !p_instance) { \
 				err_text = "Cannot access member without instance."; \
 			} else { \
@@ -881,7 +1138,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			} \
 			OPCODE_BREAK; \
 		} \
-		m_v = &variant_addresses[address_type][address_index]; \
+		m_v = reinterpret_cast<Variant *>(variant_addresses[address_type] + address); \
 		if (unlikely(!m_v)) \
 			OPCODE_BREAK; \
 	}
@@ -894,7 +1151,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	Variant *m_v; \
 	{ \
 		const uint32_t address = _code_ptr[ip + 1 + (m_code_ofs)]; \
-		m_v = &variant_addresses[(address & ADDR_TYPE_MASK) >> ADDR_BITS][address & ADDR_MASK]; \
+		m_v = reinterpret_cast<Variant *>(variant_addresses[address & ADDR_TYPE_MASK] + address); \
 	}
 
 #endif // DEBUG_ENABLED
@@ -921,23 +1178,28 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		profile.frame_call_count.increment();
 	}
 	bool exit_ok = false;
-	int variant_address_limits[ADDR_TYPE_MAX] = { _stack_size, _constant_count, p_instance ? (int)p_instance->members.size() : 0 };
+	const size_t variant_address_limits[ADDR_TYPE_MAX] = { _stack_size * sizeof(Variant), _constant_count * sizeof(Variant), p_instance ? p_instance->members.size() * sizeof(Variant) : 0 };
 #endif
 
 	bool awaited = false;
-	Variant *variant_addresses[ADDR_TYPE_MAX] = { stack, _constants_ptr, p_instance ? p_instance->members.ptrw() : nullptr };
+	// The type of the address is subtracted here, because addresses are added to these pointers without removing it from them.
+	const uintptr_t variant_addresses[ADDR_TYPE_MAX] = {
+		reinterpret_cast<uintptr_t>(stack) - ADDR_TYPE_STACK,
+		reinterpret_cast<uintptr_t>(_constants_ptr) - ADDR_TYPE_CONSTANT,
+		reinterpret_cast<uintptr_t>(p_instance ? p_instance->members.ptrw() : nullptr) - ADDR_TYPE_MEMBER,
+	};
 
 #ifdef DEBUG_ENABLED
-	OPCODE_WHILE(ip < _code_size) {
+	OPCODE_WHILE(_code_ptr.get_index(ip) < _code_size) {
 		int last_opcode = _code_ptr[ip];
 #else
 	OPCODE_WHILE(true) {
 #endif
 
 		OPCODE_SWITCH(_code_ptr[ip]) {
+		generic_operator:
 			OPCODE(OPCODE_OPERATOR) {
-				constexpr int _pointer_size = sizeof(Variant::ValidatedOperatorEvaluator) / sizeof(*_code_ptr);
-				CHECK_SPACE(7 + _pointer_size);
+				CHECK_SPACE(GENERIC_OPERATOR_SIZE);
 
 				bool valid;
 				Variant::Operator op = (Variant::Operator)_code_ptr[ip + 4];
@@ -947,16 +1209,21 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GET_VARIANT_PTR(b, 1);
 				GET_VARIANT_PTR(dst, 2);
 				// Compute signatures (types of operands) so it can be optimized when matching.
-				uint32_t op_signature = _code_ptr[ip + 5];
+				std::atomic<int> *op_signature_ptr = _get_atomic(&_code_ptr[ip + 5]);
+				uint32_t op_signature = op_signature_ptr->load(std::memory_order_acquire);
 				uint32_t actual_signature = (a->get_type() << 8) | (b->get_type());
 
 #ifdef DEBUG_ENABLED
 				if (op == Variant::OP_DIVIDE || op == Variant::OP_MODULE) {
 					// Don't optimize division and modulo since there's not check for division by zero with validated calls.
 					op_signature = 0xFFFF;
-					_code_ptr[ip + 5] = op_signature;
+					op_signature_ptr->store(op_signature, std::memory_order_relaxed);
 				}
 #endif
+
+				if (op_signature != actual_signature) {
+					_specialize_operator(&_code_ptr[ip], a->get_type(), b->get_type());
+				}
 
 				// Check if this is the first run. If so, store the current signature for the optimized path.
 				if (unlikely(op_signature == 0)) {
@@ -979,18 +1246,19 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						op_func(a, b, dst);
 
 						// Check again in case another thread already set it.
-						if (_code_ptr[ip + 5] == 0) {
-							_code_ptr[ip + 5] = actual_signature;
+						if (op_signature_ptr->load(std::memory_order_relaxed) == 0) {
 							_code_ptr[ip + 6] = static_cast<int>(ret_type);
-							Variant::ValidatedOperatorEvaluator *tmp = reinterpret_cast<Variant::ValidatedOperatorEvaluator *>(&_code_ptr[ip + 7]);
+							Variant::ValidatedOperatorEvaluator *tmp = reinterpret_cast<Variant::ValidatedOperatorEvaluator *>(&_code_ptr[ip + 8]);
 							*tmp = op_func;
+							// Has to be the last one, as other threads use the rest if this is set.
+							op_signature_ptr->store(actual_signature, std::memory_order_release);
 						}
 					}
 					initializer_mutex.unlock();
 				} else if (likely(op_signature == actual_signature)) {
 					// If the signature matches, we can use the optimized path.
 					Variant::Type ret_type = static_cast<Variant::Type>(_code_ptr[ip + 6]);
-					Variant::ValidatedOperatorEvaluator op_func = *reinterpret_cast<Variant::ValidatedOperatorEvaluator *>(&_code_ptr[ip + 7]);
+					Variant::ValidatedOperatorEvaluator op_func = *reinterpret_cast<Variant::ValidatedOperatorEvaluator *>(&_code_ptr[ip + 8]);
 
 					// Make sure the return value has the correct type.
 					VariantInternal::initialize(dst, ret_type);
@@ -1018,7 +1286,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					*dst = ret;
 #endif
 				}
-				ip += 7 + _pointer_size;
+				ip += GENERIC_OPERATOR_SIZE;
 			}
 			DISPATCH_OPCODE;
 
@@ -1046,7 +1314,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		GET_VARIANT_PTR(b, 1); \
 		GET_VARIANT_PTR(dst, 2); \
 		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
-		const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		[[maybe_unused]] const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
 		*VariantInternal::OP_GET_##m_result(dst) = m_expression; \
 		ip += 5; \
 	} \
@@ -1058,7 +1326,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		GET_VARIANT_PTR(dst, 2); \
 		GET_VARIANT_PTR(assign_dst, 5); \
 		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
-		const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		[[maybe_unused]] const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
 		const auto result = m_expression; \
 		*VariantInternal::OP_GET_##m_result(dst) = result; \
 		VariantInternal::clear_and_set_type(assign_dst, Variant::m_result); \
@@ -1118,9 +1386,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		GET_VARIANT_PTR(a, 0); \
 		GET_VARIANT_PTR(b, 1); \
 		GET_VARIANT_PTR(dst, 2); \
-		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
-		const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
-		*VariantInternal::get_bool(dst) = m_expression; \
+		const auto &l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		[[maybe_unused]] const auto &r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		VariantInternal::set_bool(dst, m_expression); \
 		ip += 5; \
 	} \
 	DISPATCH_OPCODE; \
@@ -1133,14 +1401,14 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		GET_VARIANT_PTR(a, 0); \
 		GET_VARIANT_PTR(b, 1); \
 		GET_VARIANT_PTR(dst, 2); \
-		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
-		const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		const auto &l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		[[maybe_unused]] const auto &r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
 		const bool result = m_expression; \
-		*VariantInternal::get_bool(dst) = result; \
+		VariantInternal::set_bool(dst, result); \
 		if (result == m_jump_if) { \
 			const int to = _code_ptr[ip + 7]; \
 			GD_ERR_BREAK(to < 0 || to > _code_size); \
-			ip = to; \
+			ip = _code_ptr + to; \
 		} else { \
 			ip += 8; \
 		} \
@@ -1148,6 +1416,149 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	DISPATCH_OPCODE;
 
 			GDSCRIPT_FAST_COMPARISON_OPERATORS(OPCODES_FAST_COMPARISON)
+
+// Same as the ones above, except that the types of the operands have to be checked first.
+#define CHECK_OPERAND_TYPES(m_left, m_right) \
+	if (unlikely(a->get_type() != Variant::m_left || b->get_type() != Variant::m_right)) { \
+		goto generic_operator; \
+	}
+
+#define OPCODES_GUARDED_ARITHMETIC(m_name, m_op, m_left, m_right, m_result, m_expression) \
+	OPCODES_GUARDED_ARITHMETIC_CHECKED(m_name, m_left, m_right, m_result, m_expression, true)
+
+// The generic operator takes care of divisions by zero.
+#define OPCODES_GUARDED_INTEGER_DIVISION(m_name, m_op, m_left, m_right, m_result, m_expression) \
+	OPCODES_GUARDED_ARITHMETIC_CHECKED(m_name, m_left, m_right, m_result, m_expression, r != 0)
+
+#define OPCODES_GUARDED_ARITHMETIC_CHECKED(m_name, m_left, m_right, m_result, m_expression, m_check) \
+	OPCODE(OPCODE_OPERATOR_GUARDED_##m_name) { \
+		CHECK_SPACE(GENERIC_OPERATOR_SIZE); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		CHECK_OPERAND_TYPES(m_left, m_right) \
+		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		[[maybe_unused]] const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		if (unlikely(!(m_check))) { \
+			goto generic_operator; \
+		} \
+		const auto result = m_expression; \
+		GET_VARIANT_PTR(dst, 2); \
+		VariantInternal::clear_and_set_type(dst, Variant::m_result); \
+		*VariantInternal::OP_GET_##m_result(dst) = result; \
+		ip += GENERIC_OPERATOR_SIZE; \
+	} \
+	DISPATCH_OPCODE; \
+	OPCODE(OPCODE_OPERATOR_GUARDED_##m_name##_ASSIGN) { \
+		CHECK_SPACE(GENERIC_OPERATOR_SIZE + 3); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		CHECK_OPERAND_TYPES(m_left, m_right) \
+		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		[[maybe_unused]] const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		if (unlikely(!(m_check))) { \
+			goto generic_operator; \
+		} \
+		const auto result = m_expression; \
+		GET_VARIANT_PTR(dst, 2); \
+		GET_VARIANT_PTR(assign_dst, GENERIC_OPERATOR_SIZE); \
+		VariantInternal::clear_and_set_type(dst, Variant::m_result); \
+		*VariantInternal::OP_GET_##m_result(dst) = result; \
+		VariantInternal::clear_and_set_type(assign_dst, Variant::m_result); \
+		*VariantInternal::OP_GET_##m_result(assign_dst) = result; \
+		ip += GENERIC_OPERATOR_SIZE + 3; \
+	} \
+	DISPATCH_OPCODE;
+
+			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(OPCODES_GUARDED_ARITHMETIC)
+			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(OPCODES_GUARDED_INTEGER_DIVISION)
+
+#define OPCODES_GUARDED_COMPARISON(m_name, m_op, m_left, m_right, m_expression) \
+	OPCODE(OPCODE_OPERATOR_GUARDED_##m_name) { \
+		CHECK_SPACE(GENERIC_OPERATOR_SIZE); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		CHECK_OPERAND_TYPES(m_left, m_right) \
+		const auto &l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		[[maybe_unused]] const auto &r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		const bool result = m_expression; \
+		GET_VARIANT_PTR(dst, 2); \
+		VariantInternal::clear_and_set_type(dst, Variant::BOOL); \
+		VariantInternal::set_bool(dst, result); \
+		ip += GENERIC_OPERATOR_SIZE; \
+	} \
+	DISPATCH_OPCODE; \
+	OPCODES_GUARDED_COMPARISON_AND_JUMP(m_name, JUMP_IF, true, m_left, m_right, m_expression) \
+	OPCODES_GUARDED_COMPARISON_AND_JUMP(m_name, JUMP_IF_NOT, false, m_left, m_right, m_expression)
+
+#define OPCODES_GUARDED_COMPARISON_AND_JUMP(m_name, m_jump, m_jump_if, m_left, m_right, m_expression) \
+	OPCODE(OPCODE_OPERATOR_GUARDED_##m_name##_##m_jump) { \
+		CHECK_SPACE(GENERIC_OPERATOR_SIZE + 3); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		CHECK_OPERAND_TYPES(m_left, m_right) \
+		const auto &l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
+		[[maybe_unused]] const auto &r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
+		const bool result = m_expression; \
+		GET_VARIANT_PTR(dst, 2); \
+		VariantInternal::clear_and_set_type(dst, Variant::BOOL); \
+		VariantInternal::set_bool(dst, result); \
+		if (result == m_jump_if) { \
+			const int to = _code_ptr[ip + GENERIC_OPERATOR_SIZE + 2]; \
+			GD_ERR_BREAK(to < 0 || to > _code_size); \
+			ip = _code_ptr + to; \
+		} else { \
+			ip += GENERIC_OPERATOR_SIZE + 3; \
+		} \
+	} \
+	DISPATCH_OPCODE;
+
+			GDSCRIPT_FAST_COMPARISON_OPERATORS(OPCODES_GUARDED_COMPARISON)
+
+#define OPCODES_STRING_CONCATENATION(m_name, m_size, m_left_is_unused, m_check_types) \
+	OPCODE(OPCODE_##m_name) { \
+		CHECK_SPACE(m_size); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		if constexpr (m_check_types) { \
+			CHECK_OPERAND_TYPES(STRING, STRING) \
+		} \
+		GET_VARIANT_PTR(dst, 2); \
+		String *l = VariantInternal::get_string(a); \
+		const String *r = VariantInternal::get_string((const Variant *)b); \
+		if constexpr (m_left_is_unused) { \
+			*l += *r; \
+			_assign_string(dst, std::move(*l)); \
+		} else { \
+			_assign_string(dst, *l + *r); \
+		} \
+		ip += m_size; \
+	} \
+	DISPATCH_OPCODE; \
+	OPCODE(OPCODE_##m_name##_ASSIGN) { \
+		CHECK_SPACE(m_size + 3); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		if constexpr (m_check_types) { \
+			CHECK_OPERAND_TYPES(STRING, STRING) \
+		} \
+		GET_VARIANT_PTR(assign_dst, m_size); \
+		String *l = VariantInternal::get_string(a); \
+		const String *r = VariantInternal::get_string((const Variant *)b); \
+		if constexpr (m_left_is_unused) { \
+			*l += *r; \
+			_assign_string(assign_dst, std::move(*l)); \
+		} else if (a == assign_dst) { \
+			*l += *r; \
+		} else { \
+			_assign_string(assign_dst, *l + *r); \
+		} \
+		ip += m_size + 3; \
+	} \
+	DISPATCH_OPCODE;
+
+			// The temporary isn't updated when it's assigned right away, because having another reference to the string would
+			// prevent from appending to it later. It isn't used after that.
+			GDSCRIPT_STRING_CONCATENATIONS(OPCODES_STRING_CONCATENATION)
 
 			OPCODE(OPCODE_TYPE_TEST_BUILTIN) {
 				CHECK_SPACE(4);
@@ -1158,7 +1569,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				Variant::Type builtin_type = (Variant::Type)_code_ptr[ip + 3];
 				GD_ERR_BREAK(builtin_type < 0 || builtin_type >= Variant::VARIANT_MAX);
 
-				*dst = value->get_type() == builtin_type;
+				_assign_bool(dst, value->get_type() == builtin_type);
 				ip += 4;
 			}
 			DISPATCH_OPCODE;
@@ -1178,10 +1589,10 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				bool result = false;
 				if (value->get_type() == Variant::ARRAY) {
 					Array *array = VariantInternal::get_array(value);
-					result = array->get_typed_builtin() == ((uint32_t)builtin_type) && array->get_typed_class_name() == native_type && array->get_typed_script() == *script_type;
+					result = _is_container_type(ArrayInternal::get_type(*array), builtin_type, native_type, *script_type);
 				}
 
-				*dst = result;
+				_assign_bool(dst, result);
 				ip += 6;
 			}
 			DISPATCH_OPCODE;
@@ -1196,22 +1607,22 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				Variant::Type key_builtin_type = (Variant::Type)_code_ptr[ip + 5];
 				int key_native_type_idx = _code_ptr[ip + 6];
 				GD_ERR_BREAK(key_native_type_idx < 0 || key_native_type_idx >= _global_names_count);
-				const StringName key_native_type = _global_names_ptr[key_native_type_idx];
+				const StringName &key_native_type = _global_names_ptr[key_native_type_idx];
 
 				GET_VARIANT_PTR(value_script_type, 3);
 				Variant::Type value_builtin_type = (Variant::Type)_code_ptr[ip + 7];
 				int value_native_type_idx = _code_ptr[ip + 8];
 				GD_ERR_BREAK(value_native_type_idx < 0 || value_native_type_idx >= _global_names_count);
-				const StringName value_native_type = _global_names_ptr[value_native_type_idx];
+				const StringName &value_native_type = _global_names_ptr[value_native_type_idx];
 
 				bool result = false;
 				if (value->get_type() == Variant::DICTIONARY) {
 					Dictionary *dictionary = VariantInternal::get_dictionary(value);
-					result = dictionary->get_typed_key_builtin() == ((uint32_t)key_builtin_type) && dictionary->get_typed_key_class_name() == key_native_type && dictionary->get_typed_key_script() == *key_script_type &&
-							dictionary->get_typed_value_builtin() == ((uint32_t)value_builtin_type) && dictionary->get_typed_value_class_name() == value_native_type && dictionary->get_typed_value_script() == *value_script_type;
+					result = _is_container_type(dictionary->get_key_validator(), key_builtin_type, key_native_type, *key_script_type) &&
+							_is_container_type(dictionary->get_value_validator(), value_builtin_type, value_native_type, *value_script_type);
 				}
 
-				*dst = result;
+				_assign_bool(dst, result);
 				ip += 9;
 			}
 			DISPATCH_OPCODE;
@@ -1233,7 +1644,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 
-				*dst = object && ClassDB::is_parent_class(object->get_class_name(), native_type);
+				_assign_bool(dst, object && ClassDB::is_parent_class(object->get_class_name(), native_type));
 				ip += 4;
 			}
 			DISPATCH_OPCODE;
@@ -1255,19 +1666,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 
-				bool result = false;
-				if (object && object->get_script_instance()) {
-					Script *script_ptr = object->get_script_instance()->get_script().ptr();
-					while (script_ptr) {
-						if (script_ptr == script_type) {
-							result = true;
-							break;
-						}
-						script_ptr = script_ptr->get_base_script().ptr();
-					}
-				}
-
-				*dst = result;
+				_assign_bool(dst, object && GDScriptInstance::has_script(object, script_type));
 				ip += 4;
 			}
 			DISPATCH_OPCODE;
@@ -1279,12 +1678,35 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GET_VARIANT_PTR(index, 1);
 				GET_VARIANT_PTR(value, 2);
 
-				bool valid;
+				if (dst->get_type() == Variant::DICTIONARY) {
+					if (likely(VariantInternal::get_dictionary(dst)->set(*index, *value))) {
+						ip += 4;
+						DISPATCH_OPCODE;
+					}
+				} else if (dst->get_type() == Variant::ARRAY && index->get_type() == Variant::INT) {
+					Vector<Variant> *elements = ArrayInternal::get_elements_to_assign(*VariantInternal::get_array((const Variant *)dst), value->get_type());
+					if (likely(elements)) {
+						const int64_t size = elements->size();
+						int64_t int_index = *VariantInternal::get_int((const Variant *)index);
+						int_index += int_index < 0 ? size : 0;
+						if (likely((uint64_t)int_index < (uint64_t)size)) {
+							_assign_element(&elements->ptrw()[int_index], *value);
+							ip += 4;
+							DISPATCH_OPCODE;
+						}
+					}
+				}
+
 #ifdef DEBUG_ENABLED
-				Variant::VariantSetError err_code;
-				dst->set(*index, *value, &valid, &err_code);
+				bool valid = false;
+				Variant::VariantSetError err_code = Variant::VariantSetError::SET_KEYED_ERR;
+				if (dst->get_type() != Variant::DICTIONARY) {
+					dst->set(*index, *value, &valid, &err_code);
+				}
 #else
-				dst->set(*index, *value, &valid);
+				if (dst->get_type() != Variant::DICTIONARY) {
+					dst->set(*index, *value);
+				}
 #endif
 #ifdef DEBUG_ENABLED
 				if (!valid) {
@@ -1411,6 +1833,51 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 			GDSCRIPT_FAST_PACKED_ARRAYS(OPCODES_FAST_PACKED_ARRAY)
 
+// All of these types are stored right at the beginning of the data of the variant.
+#define OPCODES_FAST_COMPONENT(m_name, m_number, m_variant) \
+	OPCODE(OPCODE_GET_COMPONENT_##m_name) { \
+		CHECK_SPACE(4); \
+		GET_VARIANT_PTR(src, 0); \
+		GET_VARIANT_PTR(dst, 1); \
+		const m_number component = reinterpret_cast<const m_number *>(VariantInternal::get_vector2((const Variant *)src))[_code_ptr[ip + 3]]; \
+		VariantInternal::clear_and_set_type(dst, Variant::m_variant); \
+		*VariantInternal::OP_GET_##m_variant(dst) = component; \
+		ip += 4; \
+	} \
+	DISPATCH_OPCODE; \
+	OPCODE(OPCODE_SET_COMPONENT_##m_name) { \
+		CHECK_SPACE(4); \
+		GET_VARIANT_PTR(dst, 0); \
+		GET_VARIANT_PTR(value, 1); \
+		reinterpret_cast<m_number *>(VariantInternal::get_vector2(dst))[_code_ptr[ip + 3]] = m_number(*VariantInternal::OP_GET_##m_variant((const Variant *)value)); \
+		ip += 4; \
+	} \
+	DISPATCH_OPCODE;
+
+			GDSCRIPT_FAST_COMPONENTS(OPCODES_FAST_COMPONENT)
+
+			OPCODE(OPCODE_SET_INDEXED_FAST_ARRAY) {
+				CHECK_SPACE(5);
+
+				GET_VARIANT_PTR(dst, 0);
+				GET_VARIANT_PTR(index, 1);
+				GET_VARIANT_PTR(value, 2);
+
+				Vector<Variant> *elements = ArrayInternal::get_elements_to_assign(*VariantInternal::get_array((const Variant *)dst), value->get_type());
+				if (likely(elements)) {
+					const int64_t size = elements->size();
+					int64_t int_index = *VariantInternal::get_int((const Variant *)index);
+					int_index += int_index < 0 ? size : 0;
+					if (likely((uint64_t)int_index < (uint64_t)size)) {
+						_assign_element(&elements->ptrw()[int_index], *value);
+						ip += 5;
+						DISPATCH_OPCODE;
+					}
+				}
+				// Let the following instruction, which works with any value, take care of it.
+			}
+			OPCODE_FALLTHROUGH;
+
 			OPCODE(OPCODE_SET_INDEXED_VALIDATED) {
 				CHECK_SPACE(4);
 
@@ -1454,14 +1921,43 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GET_VARIANT_PTR(index, 1);
 				GET_VARIANT_PTR(dst, 2);
 
-				bool valid;
+				if (src->get_type() == Variant::ARRAY && index->get_type() == Variant::INT) {
+					const Vector<Variant> &elements = ArrayInternal::get_elements(*VariantInternal::get_array((const Variant *)src));
+					const int64_t size = elements.size();
+					int64_t int_index = *VariantInternal::get_int((const Variant *)index);
+					int_index += int_index < 0 ? size : 0;
+					if (likely((uint64_t)int_index < (uint64_t)size)) {
+						_assign_element(dst, elements.ptr()[int_index]);
+						ip += 4;
+						DISPATCH_OPCODE;
+					}
+				}
+
+				const bool is_dictionary = src->get_type() == Variant::DICTIONARY;
+				if (is_dictionary) {
+					const Dictionary &dictionary = *VariantInternal::get_dictionary((const Variant *)src);
+					const Variant *element = dictionary.getptr(*index);
+					if (likely(element)) {
+						_assign_element(dst, *element);
+						ip += 4;
+						DISPATCH_OPCODE;
+					}
+				}
+
 #ifdef DEBUG_ENABLED
 				// Allow better error message in cases where src and dst are the same stack position.
-				Variant::VariantGetError err_code;
-				Variant ret = src->get(*index, &valid, &err_code);
+				bool valid = false;
+				Variant::VariantGetError err_code = Variant::VariantGetError::GET_KEYED_ERR;
+				Variant ret;
+				if (!is_dictionary) {
+					ret = src->get(*index, &valid, &err_code);
+				}
 #else
-				*dst = src->get(*index, &valid);
-
+				if (is_dictionary) {
+					*dst = Variant();
+				} else {
+					*dst = src->get(*index);
+				}
 #endif
 #ifdef DEBUG_ENABLED
 				if (!valid) {
@@ -1519,6 +2015,26 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			}
 			DISPATCH_OPCODE;
 
+			OPCODE(OPCODE_GET_INDEXED_FAST_ARRAY) {
+				CHECK_SPACE(5);
+
+				GET_VARIANT_PTR(src, 0);
+				GET_VARIANT_PTR(index, 1);
+				GET_VARIANT_PTR(dst, 2);
+
+				const Vector<Variant> &elements = ArrayInternal::get_elements(*VariantInternal::get_array((const Variant *)src));
+				const int64_t size = elements.size();
+				int64_t int_index = *VariantInternal::get_int((const Variant *)index);
+				int_index += int_index < 0 ? size : 0;
+				if (likely((uint64_t)int_index < (uint64_t)size)) {
+					_assign_element(dst, elements.ptr()[int_index]);
+					ip += 5;
+					DISPATCH_OPCODE;
+				}
+				// Let the following instruction take care of it.
+			}
+			OPCODE_FALLTHROUGH;
+
 			OPCODE(OPCODE_GET_INDEXED_VALIDATED) {
 				CHECK_SPACE(4);
 
@@ -1552,7 +2068,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			DISPATCH_OPCODE;
 
 			OPCODE(OPCODE_SET_NAMED) {
-				CHECK_SPACE(5);
+				CHECK_SPACE(6);
 
 				GET_VARIANT_PTR(dst, 0);
 				GET_VARIANT_PTR(value, 1);
@@ -1594,12 +2110,24 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #ifdef TOOLS_ENABLED
 							obj->mark_property_edited();
 #endif
-							ip += 5;
+							ip += 6;
 							DISPATCH_OPCODE;
 						}
 						if (!entry) {
 							cache.add_set(obj, *index);
 						}
+					}
+				} else {
+					bool is_integer;
+					void *component = _get_component(dst, _code_ptr[ip + 5], is_integer);
+					if (component && value->get_type() == (is_integer ? Variant::INT : Variant::FLOAT)) {
+						if (is_integer) {
+							*reinterpret_cast<int32_t *>(component) = *VariantInternal::get_int((const Variant *)value);
+						} else {
+							*reinterpret_cast<real_t *>(component) = *VariantInternal::get_float((const Variant *)value);
+						}
+						ip += 6;
+						DISPATCH_OPCODE;
 					}
 				}
 				dst->set_named(*index, *value, valid);
@@ -1623,7 +2151,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 #endif
-				ip += 5;
+				ip += 6;
 			}
 			DISPATCH_OPCODE;
 
@@ -1643,7 +2171,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			DISPATCH_OPCODE;
 
 			OPCODE(OPCODE_GET_NAMED) {
-				CHECK_SPACE(5);
+				CHECK_SPACE(6);
 
 				GET_VARIANT_PTR(src, 0);
 				GET_VARIANT_PTR(dst, 1);
@@ -1692,10 +2220,26 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 									*dst = Signal(obj, *index);
 								} break;
 							}
-							ip += 5;
+							ip += 6;
 							DISPATCH_OPCODE;
 						}
 						cache.add_get(obj, *index);
+					}
+				} else {
+					bool is_integer;
+					const void *component = _get_component(src, _code_ptr[ip + 5], is_integer);
+					if (component) {
+						if (is_integer) {
+							const int64_t number = *reinterpret_cast<const int32_t *>(component);
+							VariantInternal::clear_and_set_type(dst, Variant::INT);
+							*VariantInternal::get_int(dst) = number;
+						} else {
+							const double number = *reinterpret_cast<const real_t *>(component);
+							VariantInternal::clear_and_set_type(dst, Variant::FLOAT);
+							*VariantInternal::get_float(dst) = number;
+						}
+						ip += 6;
+						DISPATCH_OPCODE;
 					}
 				}
 
@@ -1714,7 +2258,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				}
 				*dst = ret;
 #endif
-				ip += 5;
+				ip += 6;
 			}
 			DISPATCH_OPCODE;
 
@@ -1863,7 +2407,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				CHECK_SPACE(2);
 				GET_VARIANT_PTR(dst, 0);
 
-				*dst = true;
+				_assign_bool(dst, true);
 
 				ip += 2;
 			}
@@ -1873,7 +2417,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				CHECK_SPACE(2);
 				GET_VARIANT_PTR(dst, 0);
 
-				*dst = false;
+				_assign_bool(dst, false);
 
 				ip += 2;
 			}
@@ -1945,7 +2489,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				Array *array = VariantInternal::get_array(src);
 
-				if (array->get_typed_builtin() != ((uint32_t)builtin_type) || array->get_typed_class_name() != native_type || array->get_typed_script() != *script_type) {
+				if (unlikely(!_is_container_type(ArrayInternal::get_type(*array), builtin_type, native_type, *script_type))) {
 #ifdef DEBUG_ENABLED
 					err_text = vformat(R"(Trying to assign an array of type "%s" to a variable of type "Array[%s]".)",
 							_get_var_type(src), _get_element_type(builtin_type, native_type, *script_type));
@@ -1968,13 +2512,13 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				Variant::Type key_builtin_type = (Variant::Type)_code_ptr[ip + 5];
 				int key_native_type_idx = _code_ptr[ip + 6];
 				GD_ERR_BREAK(key_native_type_idx < 0 || key_native_type_idx >= _global_names_count);
-				const StringName key_native_type = _global_names_ptr[key_native_type_idx];
+				const StringName &key_native_type = _global_names_ptr[key_native_type_idx];
 
 				GET_VARIANT_PTR(value_script_type, 3);
 				Variant::Type value_builtin_type = (Variant::Type)_code_ptr[ip + 7];
 				int value_native_type_idx = _code_ptr[ip + 8];
 				GD_ERR_BREAK(value_native_type_idx < 0 || value_native_type_idx >= _global_names_count);
-				const StringName value_native_type = _global_names_ptr[value_native_type_idx];
+				const StringName &value_native_type = _global_names_ptr[value_native_type_idx];
 
 				if (src->get_type() != Variant::DICTIONARY) {
 #ifdef DEBUG_ENABLED
@@ -1987,8 +2531,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				Dictionary *dictionary = VariantInternal::get_dictionary(src);
 
-				if (dictionary->get_typed_key_builtin() != ((uint32_t)key_builtin_type) || dictionary->get_typed_key_class_name() != key_native_type || dictionary->get_typed_key_script() != *key_script_type ||
-						dictionary->get_typed_value_builtin() != ((uint32_t)value_builtin_type) || dictionary->get_typed_value_class_name() != value_native_type || dictionary->get_typed_value_script() != *value_script_type) {
+				if (unlikely(!_is_container_type(dictionary->get_key_validator(), key_builtin_type, key_native_type, *key_script_type) ||
+							!_is_container_type(dictionary->get_value_validator(), value_builtin_type, value_native_type, *value_script_type))) {
 #ifdef DEBUG_ENABLED
 					err_text = vformat(R"(Trying to assign a dictionary of type "%s" to a variable of type "Dictionary[%s, %s]".)",
 							_get_var_type(src), _get_element_type(key_builtin_type, key_native_type, *key_script_type),
@@ -2071,18 +2615,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 							OPCODE_BREAK;
 						}
 
-						Script *src_type = scr_inst->get_script().ptr();
-						bool valid = false;
-
-						while (src_type) {
-							if (src_type == base_type) {
-								valid = true;
-								break;
-							}
-							src_type = src_type->get_base_script().ptr();
-						}
-
-						if (!valid) {
+						if (!GDScriptInstance::has_script(val_obj, base_type)) {
 							err_text = "Trying to assign value of type '" + val_obj->get_script_instance()->get_script()->get_path().get_file() +
 									"' to a variable of type '" + base_type->get_path().get_file() + "'.";
 							OPCODE_BREAK;
@@ -2178,25 +2711,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				}
 #endif
 
-				bool valid = false;
-
-				if (src->get_type() != Variant::NIL && src->operator Object *() != nullptr) {
-					ScriptInstance *scr_inst = src->operator Object *()->get_script_instance();
-
-					if (scr_inst) {
-						Script *src_type = src->operator Object *()->get_script_instance()->get_script().ptr();
-
-						while (src_type) {
-							if (src_type == base_type) {
-								valid = true;
-								break;
-							}
-							src_type = src_type->get_base_script().ptr();
-						}
-					}
-				}
-
-				if (valid) {
+				const Object *src_obj = src->operator Object *();
+				if (src_obj && GDScriptInstance::has_script(src_obj, base_type)) {
 					*dst = *src; // Valid cast, copy the source object
 				} else {
 					*dst = Variant(); // invalid cast, assign NULL
@@ -2285,18 +2801,26 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GD_ERR_BREAK(native_type_idx < 0 || native_type_idx >= _global_names_count);
 				const StringName &native_type = _global_names_ptr[native_type_idx];
 
-				Array array;
+				Variant result;
+				VariantInternal::init_array(&result);
+				Array &array = *VariantInternal::get_array(&result);
 				array.set_typed(builtin_type, native_type, *script_type);
-				array.resize(argc);
+				Variant *elements = ArrayInternal::create_elements(array, argc);
 				for (int i = 0; i < argc; i++) {
+					const Variant &element = *instruction_args[i];
+					if (likely(element.get_type() == builtin_type && builtin_type != Variant::OBJECT)) {
+						elements[i] = element;
+						continue;
+					}
+					if (builtin_type != Variant::NIL && builtin_type != Variant::OBJECT) {
+						VariantInternal::initialize(&elements[i], builtin_type);
+					}
 					// Use .set instead of operator[] to handle type conversion / validation.
-					array.set(i, *(instruction_args[i]));
+					array.set(i, element);
 				}
 
 				GET_INSTRUCTION_ARG(dst, argc);
-				*dst = Variant(); // Clear potential previous typed array.
-
-				*dst = array;
+				*dst = std::move(result); // This also clears a potential previous typed array.
 
 				ip += 4;
 			}
@@ -2309,7 +2833,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				ip += instr_arg_count;
 
 				int argc = _code_ptr[ip + 1];
-				Dictionary dict;
+				Variant result;
+				VariantInternal::init_dictionary(&result);
+				Dictionary &dict = *VariantInternal::get_dictionary(&result);
 				dict.reserve(argc);
 				for (int i = 0; i < argc; i++) {
 					GET_INSTRUCTION_ARG(k, i * 2 + 0);
@@ -2319,9 +2845,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GET_INSTRUCTION_ARG(dst, argc * 2);
 
-				*dst = Variant(); // Clear potential previous typed dictionary.
-
-				*dst = dict;
+				*dst = std::move(result); // This also clears a potential previous typed dictionary.
 
 				ip += 2;
 			}
@@ -2338,15 +2862,17 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				Variant::Type key_builtin_type = (Variant::Type)_code_ptr[ip + 2];
 				int key_native_type_idx = _code_ptr[ip + 3];
 				GD_ERR_BREAK(key_native_type_idx < 0 || key_native_type_idx >= _global_names_count);
-				const StringName key_native_type = _global_names_ptr[key_native_type_idx];
+				const StringName &key_native_type = _global_names_ptr[key_native_type_idx];
 
 				GET_INSTRUCTION_ARG(value_script_type, argc * 2 + 2);
 				Variant::Type value_builtin_type = (Variant::Type)_code_ptr[ip + 4];
 				int value_native_type_idx = _code_ptr[ip + 5];
 				GD_ERR_BREAK(value_native_type_idx < 0 || value_native_type_idx >= _global_names_count);
-				const StringName value_native_type = _global_names_ptr[value_native_type_idx];
+				const StringName &value_native_type = _global_names_ptr[value_native_type_idx];
 
-				Dictionary dict;
+				Variant result;
+				VariantInternal::init_dictionary(&result);
+				Dictionary &dict = *VariantInternal::get_dictionary(&result);
 				dict.set_typed(key_builtin_type, key_native_type, *key_script_type, value_builtin_type, value_native_type, *value_script_type);
 				dict.reserve(argc);
 				for (int i = 0; i < argc; i++) {
@@ -2358,9 +2884,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GET_INSTRUCTION_ARG(dst, argc * 2);
 
-				*dst = Variant(); // Clear potential previous typed dictionary.
-
-				*dst = dict;
+				*dst = std::move(result); // This also clears a potential previous typed dictionary.
 
 				ip += 6;
 			}
@@ -2538,7 +3062,11 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (call_ret) {
 					GET_INSTRUCTION_ARG(ret, argc + 1);
 					temp_ret = method->call(base_obj, (const Variant **)argptrs, argc, err);
-					*ret = temp_ret;
+#ifdef DEBUG_ENABLED
+					*ret = temp_ret; // Still needed for the error message.
+#else
+					*ret = std::move(temp_ret);
+#endif
 				} else {
 					temp_ret = method->call(base_obj, (const Variant **)argptrs, argc, err);
 				}
@@ -3081,7 +3609,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						memnew_placement(state_stack + i, Variant(std::move(stack[i])));
 					}
 					gdfs->state.stack_size = _stack_size;
-					gdfs->state.ip = ip + 2;
+					gdfs->state.ip = _code_ptr.get_index(ip) + 2;
 					gdfs->state.line = line;
 					gdfs->state.script = _script;
 					{
@@ -3154,16 +3682,20 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GDScriptFunction *lambda = _lambdas_ptr[lambda_index];
 
 				Vector<Variant> captures;
-				captures.resize(captures_count);
-				for (int i = 0; i < captures_count; i++) {
-					GET_INSTRUCTION_ARG(arg, i);
-					captures.write[i] = *arg;
+				if (captures_count > 0) {
+					captures.resize(captures_count);
+					Variant *captures_ptr = captures.ptrw();
+					for (int i = 0; i < captures_count; i++) {
+						GET_INSTRUCTION_ARG(arg, i);
+						captures_ptr[i] = *arg;
+					}
 				}
 
-				GDScriptLambdaCallable *callable = memnew(GDScriptLambdaCallable(Ref<GDScript>(script), lambda, captures));
+				GDScriptLambdaCallable *callable = memnew(GDScriptLambdaCallable(Ref<GDScript>(script), lambda, std::move(captures)));
 
 				GET_INSTRUCTION_ARG(result, captures_count);
-				*result = Callable(callable);
+				VariantInternal::clear_and_set_type(result, Variant::CALLABLE);
+				memnew_placement(VariantInternal::get_callable(result), Callable(callable));
 
 				ip += 3;
 			}
@@ -3185,21 +3717,25 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GDScriptFunction *lambda = _lambdas_ptr[lambda_index];
 
 				Vector<Variant> captures;
-				captures.resize(captures_count);
-				for (int i = 0; i < captures_count; i++) {
-					GET_INSTRUCTION_ARG(arg, i);
-					captures.write[i] = *arg;
+				if (captures_count > 0) {
+					captures.resize(captures_count);
+					Variant *captures_ptr = captures.ptrw();
+					for (int i = 0; i < captures_count; i++) {
+						GET_INSTRUCTION_ARG(arg, i);
+						captures_ptr[i] = *arg;
+					}
 				}
 
 				GDScriptLambdaSelfCallable *callable;
 				if (Object::cast_to<RefCounted>(p_instance->owner)) {
-					callable = memnew(GDScriptLambdaSelfCallable(Ref<RefCounted>(Object::cast_to<RefCounted>(p_instance->owner)), lambda, captures));
+					callable = memnew(GDScriptLambdaSelfCallable(Ref<RefCounted>(Object::cast_to<RefCounted>(p_instance->owner)), lambda, std::move(captures)));
 				} else {
-					callable = memnew(GDScriptLambdaSelfCallable(p_instance->owner, lambda, captures));
+					callable = memnew(GDScriptLambdaSelfCallable(p_instance->owner, lambda, std::move(captures)));
 				}
 
 				GET_INSTRUCTION_ARG(result, captures_count);
-				*result = Callable(callable);
+				VariantInternal::clear_and_set_type(result, Variant::CALLABLE);
+				memnew_placement(VariantInternal::get_callable(result), Callable(callable));
 
 				ip += 3;
 			}
@@ -3210,7 +3746,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				int to = _code_ptr[ip + 1];
 
 				GD_ERR_BREAK(to < 0 || to > _code_size);
-				ip = to;
+				ip = _code_ptr + to;
 			}
 			DISPATCH_OPCODE;
 
@@ -3224,7 +3760,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (result) {
 					int to = _code_ptr[ip + 2];
 					GD_ERR_BREAK(to < 0 || to > _code_size);
-					ip = to;
+					ip = _code_ptr + to;
 				} else {
 					ip += 3;
 				}
@@ -3241,7 +3777,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (!result) {
 					int to = _code_ptr[ip + 2];
 					GD_ERR_BREAK(to < 0 || to > _code_size);
-					ip = to;
+					ip = _code_ptr + to;
 				} else {
 					ip += 3;
 				}
@@ -3250,7 +3786,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 			OPCODE(OPCODE_JUMP_TO_DEF_ARGUMENT) {
 				CHECK_SPACE(2);
-				ip = _default_arg_ptr[defarg];
+				ip = _code_ptr + _default_arg_ptr[defarg];
 			}
 			DISPATCH_OPCODE;
 
@@ -3262,17 +3798,28 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (val->is_shared()) {
 					int to = _code_ptr[ip + 2];
 					GD_ERR_BREAK(to < 0 || to > _code_size);
-					ip = to;
+					ip = _code_ptr + to;
 				} else {
 					ip += 3;
 				}
 			}
 			DISPATCH_OPCODE;
 
+// The variables of the function are about to be destroyed, so there's no need to copy them. It's always the first operand.
+#define RETURN_VALUE(m_v) \
+	{ \
+		const int address = _code_ptr[ip + 1]; \
+		if (get_address_type(address) == ADDR_TYPE_STACK && get_address_index(address) >= FIXED_ADDRESSES_MAX) { \
+			retvalue = std::move(*m_v); \
+		} else { \
+			retvalue = *m_v; \
+		} \
+	}
+
 			OPCODE(OPCODE_RETURN) {
 				CHECK_SPACE(2);
 				GET_VARIANT_PTR(r, 0);
-				retvalue = *r;
+				RETURN_VALUE(r)
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
 #endif
@@ -3302,7 +3849,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						OPCODE_BREAK;
 					}
 				} else {
-					retvalue = *r;
+					RETURN_VALUE(r)
 				}
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3330,7 +3877,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				Array *array = VariantInternal::get_array(r);
 
-				if (array->get_typed_builtin() != ((uint32_t)builtin_type) || array->get_typed_class_name() != native_type || array->get_typed_script() != *script_type) {
+				if (unlikely(!_is_container_type(ArrayInternal::get_type(*array), builtin_type, native_type, *script_type))) {
 #ifdef DEBUG_ENABLED
 					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "Array[%s]".)",
 							_get_var_type(r), _get_element_type(builtin_type, native_type, *script_type));
@@ -3338,7 +3885,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 
-				retvalue = *array;
+				RETURN_VALUE(r)
 
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3354,13 +3901,13 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				Variant::Type key_builtin_type = (Variant::Type)_code_ptr[ip + 4];
 				int key_native_type_idx = _code_ptr[ip + 5];
 				GD_ERR_BREAK(key_native_type_idx < 0 || key_native_type_idx >= _global_names_count);
-				const StringName key_native_type = _global_names_ptr[key_native_type_idx];
+				const StringName &key_native_type = _global_names_ptr[key_native_type_idx];
 
 				GET_VARIANT_PTR(value_script_type, 2);
 				Variant::Type value_builtin_type = (Variant::Type)_code_ptr[ip + 6];
 				int value_native_type_idx = _code_ptr[ip + 7];
 				GD_ERR_BREAK(value_native_type_idx < 0 || value_native_type_idx >= _global_names_count);
-				const StringName value_native_type = _global_names_ptr[value_native_type_idx];
+				const StringName &value_native_type = _global_names_ptr[value_native_type_idx];
 
 				if (r->get_type() != Variant::DICTIONARY) {
 #ifdef DEBUG_ENABLED
@@ -3373,8 +3920,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				Dictionary *dictionary = VariantInternal::get_dictionary(r);
 
-				if (dictionary->get_typed_key_builtin() != ((uint32_t)key_builtin_type) || dictionary->get_typed_key_class_name() != key_native_type || dictionary->get_typed_key_script() != *key_script_type ||
-						dictionary->get_typed_value_builtin() != ((uint32_t)value_builtin_type) || dictionary->get_typed_value_class_name() != value_native_type || dictionary->get_typed_value_script() != *value_script_type) {
+				if (unlikely(!_is_container_type(dictionary->get_key_validator(), key_builtin_type, key_native_type, *key_script_type) ||
+							!_is_container_type(dictionary->get_value_validator(), value_builtin_type, value_native_type, *value_script_type))) {
 #ifdef DEBUG_ENABLED
 					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "Dictionary[%s, %s]".)",
 							_get_var_type(r), _get_element_type(key_builtin_type, key_native_type, *key_script_type),
@@ -3383,7 +3930,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 
-				retvalue = *dictionary;
+				RETURN_VALUE(r)
 
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3425,7 +3972,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
-				retvalue = *r;
+				RETURN_VALUE(r)
 
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3471,18 +4018,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						OPCODE_BREAK;
 					}
 
-					Script *ret_type = ret_obj->get_script_instance()->get_script().ptr();
-					bool valid = false;
-
-					while (ret_type) {
-						if (ret_type == base_type) {
-							valid = true;
-							break;
-						}
-						ret_type = ret_type->get_base_script().ptr();
-					}
-
-					if (!valid) {
+					if (!GDScriptInstance::has_script(ret_obj, base_type)) {
 #ifdef DEBUG_ENABLED
 						err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
 								_get_var_type(r), GDScript::debug_get_script_name(Ref<GDScript>(base_type)));
@@ -3490,7 +4026,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						OPCODE_BREAK;
 					}
 				}
-				retvalue = *r;
+				RETURN_VALUE(r)
 
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3516,7 +4052,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #endif
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				} else {
 					GET_VARIANT_PTR(iterator, 2);
 
@@ -3554,7 +4090,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3581,7 +4117,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3608,7 +4144,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3635,7 +4171,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3667,7 +4203,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3699,7 +4235,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3726,7 +4262,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3751,7 +4287,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3762,14 +4298,14 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GET_VARIANT_PTR(counter, 0);
 				GET_VARIANT_PTR(container, 1);
 
-				Array *array = VariantInternal::get_array(container);
+				const Vector<Variant> &elements = ArrayInternal::get_elements(*VariantInternal::get_array((const Variant *)container));
 
 				VariantInternal::initialize(counter, Variant::INT);
 				*VariantInternal::get_int(counter) = 0;
 
-				if (!array->is_empty()) {
+				if (!elements.is_empty()) {
 					GET_VARIANT_PTR(iterator, 2);
-					*iterator = array->get(0);
+					_assign_element(iterator, elements.ptr()[0]);
 
 					// Skip regular iterate.
 					ip += 5;
@@ -3777,7 +4313,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3799,7 +4335,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		} else { \
 			int jumpto = _code_ptr[ip + 4]; \
 			GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size); \
-			ip = jumpto; \
+			ip = _code_ptr + jumpto; \
 		} \
 	} \
 	DISPATCH_OPCODE
@@ -3855,7 +4391,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (!has_next.booleanize()) {
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				} else {
 					*counter = ref[0];
 
@@ -3901,7 +4437,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 6];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3911,6 +4447,24 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GET_VARIANT_PTR(counter, 0);
 				GET_VARIANT_PTR(container, 1);
+
+				if (container->get_type() == Variant::ARRAY && likely(counter->get_type() == Variant::INT)) {
+					const Vector<Variant> &elements = ArrayInternal::get_elements(*VariantInternal::get_array((const Variant *)container));
+					const int64_t next = *VariantInternal::get_int((const Variant *)counter) + 1;
+					if (next >= elements.size()) {
+						ip += 5; // Finished.
+					} else {
+						*VariantInternal::get_int(counter) = next;
+						_prefetch_next_element(elements, next);
+						GET_VARIANT_PTR(iterator, 2);
+						_assign_element(iterator, elements.ptr()[next]);
+
+						int jumpto = _code_ptr[ip + 4];
+						GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
+						ip = _code_ptr + jumpto; // Loop again.
+					}
+					DISPATCH_OPCODE;
+				}
 
 				bool valid;
 				if (!container->iter_next(*counter, valid)) {
@@ -3933,7 +4487,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #endif
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3957,7 +4511,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3981,7 +4535,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4005,7 +4559,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4029,7 +4583,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4053,7 +4607,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4077,7 +4631,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4100,7 +4654,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4123,7 +4677,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4134,19 +4688,20 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GET_VARIANT_PTR(counter, 0);
 				GET_VARIANT_PTR(container, 1);
 
-				const Array *array = VariantInternal::get_array((const Variant *)container);
+				const Vector<Variant> &elements = ArrayInternal::get_elements(*VariantInternal::get_array((const Variant *)container));
 				int64_t *idx = VariantInternal::get_int(counter);
 				(*idx)++;
 
-				if (*idx >= array->size()) {
+				if (*idx >= elements.size()) {
 					ip += 5; // Finished.
 				} else {
+					_prefetch_next_element(elements, *idx);
 					GET_VARIANT_PTR(iterator, 2);
-					*iterator = array->get(*idx);
+					_assign_element(iterator, elements.ptr()[*idx]);
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4166,7 +4721,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			*VariantInternal::m_ret_get_func(iterator) = array->get(*idx); \
 			int jumpto = _code_ptr[ip + 4]; \
 			GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size); \
-			ip = jumpto; \
+			ip = _code_ptr + jumpto; \
 		} \
 	} \
 	DISPATCH_OPCODE
@@ -4234,7 +4789,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4261,7 +4816,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 5];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;

@@ -109,7 +109,7 @@ static Error _decode_string(const uint8_t *&buf, int &len, int *r_len, String &r
 
 	String str;
 	ERR_FAIL_COND_V(str.append_utf8((const char *)buf, strlen) != OK, ERR_INVALID_DATA);
-	r_string = str;
+	r_string = std::move(str);
 
 	// Add padding.
 	strlen += pad;
@@ -865,7 +865,7 @@ Error decode_variant(Variant &r_variant, const uint8_t *p_buffer, int p_len, int
 					(*r_len) += used;
 				}
 
-				dict[key] = value;
+				dict[key] = std::move(value);
 			}
 
 			r_variant = dict;
@@ -1304,16 +1304,39 @@ Error decode_variant(Variant &r_variant, const uint8_t *p_buffer, int p_len, int
 }
 
 static void _encode_string(const String &p_string, uint8_t *&buf, int &r_len) {
-	CharString utf8 = p_string.utf8();
+	const char32_t *chars = p_string.ptr();
+	const int length = p_string.length();
 
-	if (buf) {
-		encode_uint32(utf8.length(), buf);
-		buf += 4;
-		memcpy(buf, utf8.get_data(), utf8.length());
-		buf += utf8.length();
+	char32_t all_bits = 0;
+	for (int i = 0; i < length; i++) {
+		all_bits |= chars[i];
 	}
 
-	r_len += 4 + utf8.length();
+	if (likely(all_bits < 0x80)) {
+		// ASCII is the same in UTF-8, so no temporary string is needed.
+		if (buf) {
+			encode_uint32(length, buf);
+			buf += 4;
+			for (int i = 0; i < length; i++) {
+				buf[i] = uint8_t(chars[i]);
+			}
+			buf += length;
+		}
+
+		r_len += 4 + length;
+	} else {
+		CharString utf8 = p_string.utf8();
+
+		if (buf) {
+			encode_uint32(utf8.length(), buf);
+			buf += 4;
+			memcpy(buf, utf8.get_data(), utf8.length());
+			buf += utf8.length();
+		}
+
+		r_len += 4 + utf8.length();
+	}
+
 	while (r_len % 4) {
 		r_len++; // Pad.
 		if (buf) {
@@ -1398,13 +1421,17 @@ Error encode_variant(const Variant &p_variant, uint8_t *r_buffer, int &r_len, bo
 			}
 		} break;
 		case Variant::DICTIONARY: {
-			const Dictionary dict = p_variant;
-			_encode_container_type_header(dict.get_key_type(), header, HEADER_DATA_FIELD_TYPED_DICTIONARY_KEY_SHIFT, p_full_objects);
-			_encode_container_type_header(dict.get_value_type(), header, HEADER_DATA_FIELD_TYPED_DICTIONARY_VALUE_SHIFT, p_full_objects);
+			const Dictionary &dict = *VariantInternal::get_dictionary(&p_variant);
+			if (dict.is_typed()) {
+				_encode_container_type_header(dict.get_key_type(), header, HEADER_DATA_FIELD_TYPED_DICTIONARY_KEY_SHIFT, p_full_objects);
+				_encode_container_type_header(dict.get_value_type(), header, HEADER_DATA_FIELD_TYPED_DICTIONARY_VALUE_SHIFT, p_full_objects);
+			}
 		} break;
 		case Variant::ARRAY: {
-			const Array array = p_variant;
-			_encode_container_type_header(array.get_element_type(), header, HEADER_DATA_FIELD_TYPED_ARRAY_SHIFT, p_full_objects);
+			const Array &array = *VariantInternal::get_array(&p_variant);
+			if (array.is_typed()) {
+				_encode_container_type_header(array.get_element_type(), header, HEADER_DATA_FIELD_TYPED_ARRAY_SHIFT, p_full_objects);
+			}
 		} break;
 #ifdef REAL_T_IS_DOUBLE
 		case Variant::VECTOR2:
@@ -1832,15 +1859,12 @@ Error encode_variant(const Variant &p_variant, uint8_t *r_buffer, int &r_len, bo
 		case Variant::DICTIONARY: {
 			const Dictionary dict = p_variant;
 
-			{
+			if (dict.is_typed()) {
 				Error err = _encode_container_type(dict.get_key_type(), buf, r_len, p_full_objects);
 				if (err) {
 					return err;
 				}
-			}
-
-			{
-				Error err = _encode_container_type(dict.get_value_type(), buf, r_len, p_full_objects);
+				err = _encode_container_type(dict.get_value_type(), buf, r_len, p_full_objects);
 				if (err) {
 					return err;
 				}
@@ -1874,7 +1898,7 @@ Error encode_variant(const Variant &p_variant, uint8_t *r_buffer, int &r_len, bo
 		case Variant::ARRAY: {
 			const Array array = p_variant;
 
-			{
+			if (array.is_typed()) {
 				Error err = _encode_container_type(array.get_element_type(), buf, r_len, p_full_objects);
 				if (err) {
 					return err;

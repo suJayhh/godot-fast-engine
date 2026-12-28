@@ -278,6 +278,8 @@ private:
 	SelfList<MeshInstance>::List dirty_mesh_instance_weights;
 	SelfList<MeshInstance>::List dirty_mesh_instance_arrays;
 
+	void _prefetch_dirty_mesh_instances() const;
+
 	/* MultiMesh */
 
 	struct MultiMesh {

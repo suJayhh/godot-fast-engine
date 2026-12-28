@@ -40,21 +40,11 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, String);
 #include "core/templates/local_vector.h"
 #include "core/templates/sort_array.h"
 #include "core/templates/vector.h"
+#include "core/variant/array_internal.h"
 #include "core/variant/callable.h"
 #include "core/variant/container_type_validate.h"
 #include "core/variant/dictionary.h"
 #include "core/variant/variant_internal.h"
-
-struct ArrayPrivate {
-	SafeRefCount refcount;
-	Vector<Variant> array;
-	Variant *read_only = nullptr; // If enabled, a pointer is used to a temporary value that is used to return read-only values.
-	ContainerTypeValidate typed;
-
-	ArrayPrivate() {}
-	ArrayPrivate(std::initializer_list<Variant> p_init) :
-			array(p_init) {}
-};
 
 void Array::_ref(const Array &p_from) const {
 	ArrayPrivate *_fp = p_from._p;
@@ -284,9 +274,9 @@ void Array::assign(const Array &p_array) {
 
 void Array::push_back(const Variant &p_value) {
 	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
-	Variant value = p_value;
+	ValidatedVariant value(p_value);
 	ERR_FAIL_COND(!_p->typed.validate(value, "push_back"));
-	_p->array.push_back(std::move(value));
+	_p->array.push_back(*value);
 }
 
 void Array::append_array(const Array &p_array) {
@@ -337,7 +327,7 @@ Error Array::insert(int p_pos, const Variant &p_value) {
 
 	ERR_FAIL_INDEX_V_MSG(p_pos, _p->array.size() + 1, ERR_INVALID_PARAMETER, vformat("The calculated index %d is out of bounds (the array has %d elements). Leaving the array untouched.", p_pos, _p->array.size()));
 
-	return _p->array.insert(p_pos, std::move(value));
+	return p_pos == 0 ? _p->array.insert_front(std::move(value)) : _p->array.insert(p_pos, std::move(value));
 }
 
 void Array::fill(const Variant &p_value) {
@@ -547,7 +537,11 @@ void Array::remove_at(int p_pos) {
 
 	ERR_FAIL_INDEX_MSG(p_pos, _p->array.size(), vformat("The calculated index %d is out of bounds (the array has %d elements). Leaving the array untouched.", p_pos, _p->array.size()));
 
-	_p->array.remove_at(p_pos);
+	if (p_pos == 0) {
+		_p->array.remove_front();
+	} else {
+		_p->array.remove_at(p_pos);
+	}
 }
 
 void Array::set(int p_idx, const Variant &p_value) {
@@ -910,14 +904,14 @@ void Array::push_front(const Variant &p_value) {
 	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
 	Variant value = p_value;
 	ERR_FAIL_COND(!_p->typed.validate(value, "push_front"));
-	_p->array.insert(0, std::move(value));
+	_p->array.insert_front(std::move(value));
 }
 
 Variant Array::pop_back() {
 	ERR_FAIL_COND_V_MSG(_p->read_only, Variant(), "Array is in read-only state.");
 	if (!_p->array.is_empty()) {
 		const int n = _p->array.size() - 1;
-		const Variant ret = _p->array.get(n);
+		Variant ret = std::move(_p->array.write[n]);
 		_p->array.resize(n);
 		return ret;
 	}
@@ -927,8 +921,8 @@ Variant Array::pop_back() {
 Variant Array::pop_front() {
 	ERR_FAIL_COND_V_MSG(_p->read_only, Variant(), "Array is in read-only state.");
 	if (!_p->array.is_empty()) {
-		const Variant ret = _p->array.get(0);
-		_p->array.remove_at(0);
+		Variant ret = std::move(_p->array.write[0]);
+		_p->array.remove_front();
 		return ret;
 	}
 	return Variant();
@@ -955,55 +949,85 @@ Variant Array::pop_at(int p_pos) {
 					p_pos,
 					_p->array.size()));
 
-	const Variant ret = _p->array.get(p_pos);
-	_p->array.remove_at(p_pos);
+	Variant ret = _p->array.get(p_pos);
+	remove_at(p_pos);
 	return ret;
 }
 
-Variant Array::min() const {
-	int array_size = size();
-	if (array_size == 0) {
+// Compares two elements. It's an operator with a boolean result, which usually is about numbers of the same type.
+template <Variant::Operator OP>
+static _FORCE_INLINE_ bool _compare_elements(const Variant &p_a, const Variant &p_b, bool &r_valid) {
+	r_valid = true;
+	if (p_a.get_type() == Variant::INT && p_b.get_type() == Variant::INT) {
+		const int64_t a = *VariantInternal::get_int(&p_a);
+		const int64_t b = *VariantInternal::get_int(&p_b);
+		return OP == Variant::OP_LESS ? a < b : a > b;
+	}
+	if (p_a.get_type() == Variant::FLOAT && p_b.get_type() == Variant::FLOAT) {
+		const double a = *VariantInternal::get_float(&p_a);
+		const double b = *VariantInternal::get_float(&p_b);
+		return OP == Variant::OP_LESS ? a < b : a > b;
+	}
+	Variant result;
+	Variant::evaluate(OP, p_a, p_b, result, r_valid);
+	return bool(result);
+}
+
+template <Variant::Operator OP>
+static Variant _find_extreme(const Vector<Variant> &p_elements) {
+	const int size = p_elements.size();
+	if (size == 0) {
 		return Variant();
 	}
 
-	int min_index = 0;
-	Variant is_less;
-	for (int i = 1; i < array_size; i++) {
+	const Variant *elements = p_elements.ptr();
+	int found = 0;
+	for (int i = 1; i < size; i++) {
 		bool valid;
-		Variant::evaluate(Variant::OP_LESS, _p->array[i], _p->array[min_index], is_less, valid);
+		const bool is_better = _compare_elements<OP>(elements[i], elements[found], valid);
 		if (!valid) {
-			return Variant(); //not a valid comparison
+			return Variant(); // Not a valid comparison.
 		}
-		if (bool(is_less)) {
-			min_index = i;
+		if (is_better) {
+			found = i;
 		}
 	}
-	return _p->array[min_index];
+	return elements[found];
+}
+
+Variant Array::min() const {
+	return _find_extreme<Variant::OP_LESS>(_p->array);
 }
 
 Variant Array::max() const {
-	int array_size = size();
-	if (array_size == 0) {
-		return Variant();
-	}
-
-	int max_index = 0;
-	Variant is_greater;
-	for (int i = 1; i < array_size; i++) {
-		bool valid;
-		Variant::evaluate(Variant::OP_GREATER, _p->array[i], _p->array[max_index], is_greater, valid);
-		if (!valid) {
-			return Variant(); //not a valid comparison
-		}
-		if (bool(is_greater)) {
-			max_index = i;
-		}
-	}
-	return _p->array[max_index];
+	return _find_extreme<Variant::OP_GREATER>(_p->array);
 }
 
 const void *Array::id() const {
 	return _p;
+}
+
+Array::Array(uint32_t p_type, const StringName &p_class_name) {
+	_p = memnew(ArrayPrivate);
+	_p->refcount.init();
+	_p->typed.type = Variant::Type(p_type);
+	_p->typed.class_name = p_class_name;
+	_p->typed.where = "TypedArray";
+}
+
+Array::Array(const Array &p_from, uint32_t p_type, const StringName &p_class_name) {
+	const ContainerTypeValidate &typed = p_from._p->typed;
+	if (typed.type == Variant::Type(p_type) && typed.class_name == p_class_name && typed.script.is_null()) {
+		_p = nullptr;
+		_ref(p_from);
+		return;
+	}
+	_p = memnew(ArrayPrivate);
+	_p->refcount.init();
+	_p->typed.type = Variant::Type(p_type);
+	_p->typed.class_name = p_class_name;
+	_p->typed.where = "TypedArray";
+	assign(p_from);
 }
 
 Array::Array(const Array &p_from, uint32_t p_type, const StringName &p_class_name, const Variant &p_script) {

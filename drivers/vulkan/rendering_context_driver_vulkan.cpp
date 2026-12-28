@@ -487,6 +487,8 @@ Error RenderingContextDriverVulkan::_initialize_instance_extensions() {
 		}
 	}
 
+	debug_utils_enabled = enabled_instance_extension_names.has(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+
 	// Now check our requested extensions.
 	for (KeyValue<CharString, bool> &requested_extension : requested_instance_extensions) {
 		if (!enabled_instance_extension_names.has(requested_extension.key)) {
@@ -1051,7 +1053,7 @@ void RenderingContextDriverVulkan::surface_destroy(SurfaceID p_surface) {
 }
 
 bool RenderingContextDriverVulkan::is_debug_utils_enabled() const {
-	return enabled_instance_extension_names.has(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+	return debug_utils_enabled;
 }
 
 bool RenderingContextDriverVulkan::is_colorspace_supported() const {

@@ -31,6 +31,7 @@
 #include "vector2.h"
 
 #include "core/math/vector2i.h"
+#include "core/string/number_text.h"
 #include "core/string/ustring.h"
 
 real_t Vector2::angle() const {
@@ -159,7 +160,8 @@ bool Vector2::is_zero_approx() const {
 }
 
 Vector2::operator String() const {
-	return "(" + String::num_real(x, true) + ", " + String::num_real(y, true) + ")";
+	NumberText text;
+	return text.add("(").add_real(x, true).add(", ").add_real(y, true).add(")");
 }
 
 Vector2::operator Vector2i() const {
