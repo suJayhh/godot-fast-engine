@@ -565,6 +565,7 @@ void Node::_move_child(Node *p_child, int p_index, bool p_ignore_end) {
 	children_ptr[p_index] = p_child;
 
 	if (data.tree) {
+		data.tree->node_order_version.increment();
 		data.tree->tree_changed();
 	}
 
@@ -594,7 +595,7 @@ void Node::_move_child(Node *p_child, int p_index, bool p_ignore_end) {
 void Node::_propagate_groups_dirty() {
 	for (const KeyValue<StringName, GroupData> &E : data.grouped) {
 		if (E.value.group) {
-			E.value.group->changed = true;
+			E.value.group->sorted_count = 0;
 		}
 	}
 
