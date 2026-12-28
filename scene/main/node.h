@@ -197,50 +197,16 @@ private:
 
 	// This Data struct is to avoid namespace pollution in derived classes.
 	struct Data {
-		String scene_file_path;
-		Ref<SceneState> instance_state;
-		Ref<SceneState> inherited_state;
-
+		// These are the most used ones. They're together since they are rarely in the cache when there are lots of nodes.
 		Node *parent = nullptr;
-		Node *owner = nullptr;
-		HashMap<StringName, Node *> children;
-		mutable bool children_cache_dirty = false;
-		// Whether `index` needs to be updated for the children in this range of the cache. Never the case while the cache itself is dirty.
-		mutable bool children_index_dirty = false;
-		uint32_t children_index_dirty_from = 0;
-		uint32_t children_index_dirty_to = 0; // Included.
-		mutable LocalVector<Node *> children_cache;
-		HashMap<StringName, Node *> owned_unique_nodes;
-		bool unique_name_in_owner = false;
-		InternalMode internal_mode = INTERNAL_MODE_DISABLED;
-		mutable int internal_children_front_count_cache = 0;
-		mutable int internal_children_back_count_cache = 0;
-		mutable int external_children_count_cache = 0;
+		SceneTree *tree = nullptr;
+		Viewport *viewport = nullptr;
+		Node *process_owner = nullptr;
+		StringName name;
 		mutable int index = -1; // relative to front, normal or back.
 		int32_t depth = -1;
 		int blocked = 0; // Safeguard that throws an error when attempting to modify the tree in a harmful way while being traversed.
-		StringName name;
-		SceneTree *tree = nullptr;
-
-		String editor_description;
-
-		Viewport *viewport = nullptr;
-
-		mutable RID accessibility_element;
-
-		HashMap<StringName, GroupData> grouped;
-		List<Node *>::Element *OW = nullptr; // Owned element.
-		List<Node *> owned;
-
-		Node *process_owner = nullptr;
-		ProcessThreadGroup process_thread_group = PROCESS_THREAD_GROUP_INHERIT;
-		Node *process_thread_group_owner = nullptr;
-		int process_thread_group_order = 0;
-		BitField<ProcessThreadMessages> process_thread_messages = {};
-		void *process_group = nullptr; // to avoid cyclic dependency
-
-		int multiplayer_authority = 1; // Server by default.
-		Variant rpc_config;
+		InternalMode internal_mode = INTERNAL_MODE_DISABLED;
 
 		// Variables used to properly sort the node when processing, ignored otherwise.
 		int process_priority = 0;
@@ -295,6 +261,45 @@ private:
 
 		mutable bool is_translation_domain_inherited : 1;
 		mutable bool is_translation_domain_dirty : 1;
+
+		Node *owner = nullptr;
+		String scene_file_path;
+		Ref<SceneState> instance_state;
+		Ref<SceneState> inherited_state;
+
+		HashMap<StringName, Node *> children;
+		mutable bool children_cache_dirty = false;
+		// The number of times that the cache was updated after removing a child, since it was generated.
+		mutable uint8_t children_cache_removals = 0;
+		// Whether `index` needs to be updated for the children in this range of the cache. Never the case while the cache itself is dirty.
+		mutable bool children_index_dirty = false;
+		uint32_t children_index_dirty_from = 0;
+		uint32_t children_index_dirty_to = 0; // Included.
+		// The last numbers given to children, by the first name that was tried. All the names in between are in use.
+		mutable HashMap<String, String> *last_serial_child_numbers = nullptr;
+		mutable LocalVector<Node *> children_cache;
+		HashMap<StringName, Node *> owned_unique_nodes;
+		bool unique_name_in_owner = false;
+		mutable int internal_children_front_count_cache = 0;
+		mutable int internal_children_back_count_cache = 0;
+		mutable int external_children_count_cache = 0;
+
+		String editor_description;
+
+		mutable RID accessibility_element;
+
+		HashMap<StringName, GroupData> grouped;
+		List<Node *>::Element *OW = nullptr; // Owned element.
+		List<Node *> owned;
+
+		ProcessThreadGroup process_thread_group = PROCESS_THREAD_GROUP_INHERIT;
+		Node *process_thread_group_owner = nullptr;
+		int process_thread_group_order = 0;
+		BitField<ProcessThreadMessages> process_thread_messages = {};
+		void *process_group = nullptr; // to avoid cyclic dependency
+
+		int multiplayer_authority = 1; // Server by default.
+		Variant rpc_config;
 
 		int32_t unique_scene_id = UNIQUE_SCENE_ID_UNASSIGNED;
 
