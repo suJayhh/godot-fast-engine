@@ -1025,12 +1025,12 @@ void RendererSceneCull::instance_set_blend_shape_weight(RID p_instance, int p_sh
 	ERR_FAIL_NULL(instance);
 
 	if (instance->update_item.in_list() && instance->update_dependencies) {
-		// The mesh instance may have to be created first.
+		// The mesh instance may have to be created first. Otherwise, all the blend shapes that are set can be updated together.
 		_update_dirty_instance(instance);
 	}
 
-	if (instance->mesh_instance.is_null() || !RSG::mesh_storage->mesh_instance_set_blend_shape_weight(instance->mesh_instance, p_shape, p_weight)) {
-		return;
+	if (instance->mesh_instance.is_valid()) {
+		RSG::mesh_storage->mesh_instance_set_blend_shape_weight(instance->mesh_instance, p_shape, p_weight);
 	}
 
 	_instance_queue_update(instance, false, false);
@@ -1040,17 +1040,12 @@ void RendererSceneCull::instance_set_surface_override_material(RID p_instance, i
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
-	const int previous_count = instance->materials.size();
 	if (instance->base_type == RSE::INSTANCE_MESH) {
 		//may not have been updated yet, may also have not been set yet. When updated will be correcte, worst case
 		instance->materials.resize(MAX(p_surface + 1, RSG::mesh_storage->mesh_get_surface_count(instance->base)));
 	}
 
 	ERR_FAIL_INDEX(p_surface, instance->materials.size());
-
-	if (instance->materials.size() == previous_count && instance->materials[p_surface] == p_material) {
-		return;
-	}
 
 	instance->materials.write[p_surface] = p_material;
 
@@ -1113,10 +1108,6 @@ void RendererSceneCull::instance_set_custom_aabb(RID p_instance, AABB p_aabb) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
-	if (p_aabb == (instance->custom_aabb ? *instance->custom_aabb : AABB())) {
-		return;
-	}
-
 	if (p_aabb != AABB()) {
 		// Set custom AABB
 		if (instance->custom_aabb == nullptr) {
@@ -1167,10 +1158,6 @@ void RendererSceneCull::instance_attach_skeleton(RID p_instance, RID p_skeleton)
 void RendererSceneCull::instance_set_extra_visibility_margin(RID p_instance, real_t p_margin) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
-
-	if (instance->extra_margin == p_margin) {
-		return;
-	}
 
 	instance->extra_margin = p_margin;
 	_instance_queue_update(instance, true, false);
@@ -1345,10 +1332,6 @@ void RendererSceneCull::instance_geometry_set_cast_shadows_setting(RID p_instanc
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
-	if (instance->cast_shadows == p_shadow_casting_setting) {
-		return;
-	}
-
 	instance->cast_shadows = p_shadow_casting_setting;
 
 	if (instance->scenario && instance->array_index >= 0) {
@@ -1381,10 +1364,6 @@ void RendererSceneCull::instance_geometry_set_material_override(RID p_instance, 
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
-	if (instance->material_override == p_material) {
-		return;
-	}
-
 	instance->material_override = p_material;
 	_instance_queue_update(instance, false, true);
 
@@ -1398,10 +1377,6 @@ void RendererSceneCull::instance_geometry_set_material_override(RID p_instance, 
 void RendererSceneCull::instance_geometry_set_material_overlay(RID p_instance, RID p_material) {
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
-
-	if (instance->material_overlay == p_material) {
-		return;
-	}
 
 	instance->material_overlay = p_material;
 	_instance_queue_update(instance, false, true);

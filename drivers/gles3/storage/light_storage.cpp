@@ -179,13 +179,11 @@ void LightStorage::light_set_param(RID p_light, RSE::LightParam p_param, float p
 void LightStorage::light_set_shadow(RID p_light, bool p_enabled) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
-
-	const bool enabled = p_enabled && light->type != RSE::LIGHT_AREA;
-	if (light->shadow == enabled) {
-		return;
+	if (light->type == RSE::LIGHT_AREA) {
+		light->shadow = false;
+	} else {
+		light->shadow = p_enabled;
 	}
-
-	light->shadow = enabled;
 
 	light->version++;
 	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
@@ -225,10 +223,6 @@ void LightStorage::light_set_cull_mask(RID p_light, uint32_t p_mask) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
 
-	if (light->cull_mask == p_mask) {
-		return;
-	}
-
 	light->cull_mask = p_mask;
 
 	light->version++;
@@ -238,10 +232,6 @@ void LightStorage::light_set_cull_mask(RID p_light, uint32_t p_mask) {
 void LightStorage::light_set_shadow_caster_mask(RID p_light, uint32_t p_caster_mask) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
-
-	if (light->shadow_caster_mask == p_caster_mask) {
-		return;
-	}
 
 	light->shadow_caster_mask = p_caster_mask;
 
@@ -270,10 +260,6 @@ void LightStorage::light_set_reverse_cull_face_mode(RID p_light, bool p_enabled)
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
 
-	if (light->reverse_cull == p_enabled) {
-		return;
-	}
-
 	light->reverse_cull = p_enabled;
 
 	light->version++;
@@ -284,10 +270,6 @@ void LightStorage::light_set_bake_mode(RID p_light, RSE::LightBakeMode p_bake_mo
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
 
-	if (light->bake_mode == p_bake_mode) {
-		return;
-	}
-
 	light->bake_mode = p_bake_mode;
 
 	light->version++;
@@ -297,10 +279,6 @@ void LightStorage::light_set_bake_mode(RID p_light, RSE::LightBakeMode p_bake_mo
 void LightStorage::light_omni_set_shadow_mode(RID p_light, RSE::LightOmniShadowMode p_mode) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
-
-	if (light->omni_shadow_mode == p_mode) {
-		return;
-	}
 
 	light->omni_shadow_mode = p_mode;
 
@@ -319,10 +297,6 @@ void LightStorage::light_directional_set_shadow_mode(RID p_light, RSE::LightDire
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
 
-	if (light->directional_shadow_mode == p_mode) {
-		return;
-	}
-
 	light->directional_shadow_mode = p_mode;
 	light->version++;
 	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
@@ -331,10 +305,6 @@ void LightStorage::light_directional_set_shadow_mode(RID p_light, RSE::LightDire
 void LightStorage::light_directional_set_blend_splits(RID p_light, bool p_enable) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
-
-	if (light->directional_blend_splits == p_enable) {
-		return;
-	}
 
 	light->directional_blend_splits = p_enable;
 	light->version++;
@@ -371,12 +341,7 @@ RSE::LightDirectionalShadowMode LightStorage::light_directional_get_shadow_mode(
 
 void LightStorage::light_area_set_size(RID p_light, const Vector2 &p_size) {
 	Light *light = light_owner.get_or_null(p_light);
-	const Vector2 size = p_size.maxf(0.0f);
-	if (light->area_size == size) {
-		return;
-	}
-
-	light->area_size = size;
+	light->area_size = p_size.maxf(0.0f);
 	// The range in which objects are illuminated change, so the z-range of the shadow map needs to adjust accordingly.
 	light->version++;
 	light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);

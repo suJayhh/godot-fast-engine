@@ -1097,17 +1097,12 @@ void MeshStorage::mesh_instance_set_skeleton(RID p_mesh_instance, RID p_skeleton
 	mi->dirty = true;
 }
 
-bool MeshStorage::mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) {
+void MeshStorage::mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) {
 	MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
-	ERR_FAIL_NULL_V(mi, false);
-	ERR_FAIL_INDEX_V(p_shape, (int)mi->blend_weights.size(), false);
-	if (mi->blend_weights[p_shape] == p_weight) {
-		return false;
-	}
-
+	ERR_FAIL_NULL(mi);
+	ERR_FAIL_INDEX(p_shape, (int)mi->blend_weights.size());
 	mi->blend_weights[p_shape] = p_weight;
 	mi->dirty = true;
-	return true;
 }
 
 void MeshStorage::_mesh_instance_clear(MeshInstance *mi) {
@@ -2339,27 +2334,20 @@ void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const 
 	ERR_FAIL_INDEX(p_bone, skeleton->size);
 	ERR_FAIL_COND(skeleton->use_2d);
 
-	float data[12];
-
-	data[0] = p_transform.basis.rows[0][0];
-	data[1] = p_transform.basis.rows[0][1];
-	data[2] = p_transform.basis.rows[0][2];
-	data[3] = p_transform.origin.x;
-	data[4] = p_transform.basis.rows[1][0];
-	data[5] = p_transform.basis.rows[1][1];
-	data[6] = p_transform.basis.rows[1][2];
-	data[7] = p_transform.origin.y;
-	data[8] = p_transform.basis.rows[2][0];
-	data[9] = p_transform.basis.rows[2][1];
-	data[10] = p_transform.basis.rows[2][2];
-	data[11] = p_transform.origin.z;
-
-	// A change makes everything that uses the skeleton be skinned again, and its shadows be drawn again.
 	float *dataptr = skeleton->data.ptr() + p_bone * 12;
-	if (memcmp(dataptr, data, sizeof(data)) == 0) {
-		return;
-	}
-	memcpy(dataptr, data, sizeof(data));
+
+	dataptr[0] = p_transform.basis.rows[0][0];
+	dataptr[1] = p_transform.basis.rows[0][1];
+	dataptr[2] = p_transform.basis.rows[0][2];
+	dataptr[3] = p_transform.origin.x;
+	dataptr[4] = p_transform.basis.rows[1][0];
+	dataptr[5] = p_transform.basis.rows[1][1];
+	dataptr[6] = p_transform.basis.rows[1][2];
+	dataptr[7] = p_transform.origin.y;
+	dataptr[8] = p_transform.basis.rows[2][0];
+	dataptr[9] = p_transform.basis.rows[2][1];
+	dataptr[10] = p_transform.basis.rows[2][2];
+	dataptr[11] = p_transform.origin.z;
 
 	_skeleton_make_dirty(skeleton);
 }
