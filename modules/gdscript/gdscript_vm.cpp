@@ -34,7 +34,6 @@
 
 #include "core/object/class_db.h"
 #include "core/os/os.h"
-#include "core/os/prefetch.h"
 #include "core/profiling/profiling.h"
 #include "core/variant/array_internal.h"
 #include "core/variant/callable_bind.h"
@@ -556,7 +555,7 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 	}
 
 	const GDType *native_type = &p_object->get_gdtype();
-	for (const Entry *entry = first_callable.load(std::memory_order_acquire); entry; entry = entry->next) {
+	for (const CallableEntry *entry = first_callable.load(std::memory_order_acquire); entry; entry = static_cast<const CallableEntry *>(entry->next.load(std::memory_order_acquire))) {
 		if (entry->layout_id == layout_id && entry->native_type == native_type && entry->callable_method == p_method) {
 			return entry;
 		}
@@ -571,7 +570,13 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 	}
 
 	const GDType *native_type = &p_object->get_gdtype();
-	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
+	if (unlikely(!first.is_set.load(std::memory_order_acquire))) {
+		return nullptr;
+	}
+	if (likely(first.layout_id == layout_id && first.native_type == native_type)) {
+		return &first;
+	}
+	for (const Entry *entry = first.next.load(std::memory_order_acquire); entry; entry = entry->next.load(std::memory_order_acquire)) {
 		if (entry->layout_id == layout_id && entry->native_type == native_type) {
 			return entry;
 		}
@@ -580,7 +585,10 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 }
 
 _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::InlineCache::find_class_call(const GDScript *p_script) const {
-	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
+	if (unlikely(!first.is_set.load(std::memory_order_acquire))) {
+		return nullptr;
+	}
+	for (const Entry *entry = &first; entry; entry = entry->next.load(std::memory_order_acquire)) {
 		if (entry->layout_id == p_script->layout_id && !entry->native_type) {
 			return entry;
 		}
@@ -590,7 +598,10 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 
 _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::InlineCache::find_native(const Object *p_object) const {
 	const GDType *native_type = &p_object->get_gdtype();
-	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
+	if (unlikely(!first.is_set.load(std::memory_order_acquire))) {
+		return nullptr;
+	}
+	for (const Entry *entry = &first; entry; entry = entry->next.load(std::memory_order_acquire)) {
 		if (entry->native_type == native_type) {
 			return entry;
 		}
@@ -871,6 +882,7 @@ _NO_INLINE_ void GDScriptFunction::_call_bound(const CallableCustomBind *p_bind,
 			_ObjectDebugLock debug_lock(obj);
 #endif
 			if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+				entry->load_function_early();
 				entry->function->call_to(r_ret, static_cast<GDScriptInstance *>(obj->get_script_instance()), args, p_argcount + bind_count, r_err);
 			} else {
 				r_ret = entry->method->call(obj, args, p_argcount + bind_count, r_err);
@@ -898,6 +910,8 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 				_ObjectDebugLock debug_lock(obj);
 #endif
 				if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+					entry->load_function_early();
+					p_cache.load_next_early();
 					entry->function->call_to(r_ret, static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
 				} else {
 					r_err.error = Callable::CallError::CALL_OK;
@@ -910,6 +924,7 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 				entry = p_cache.find_class_call(base_script);
 				if (likely(entry)) {
 					if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+						entry->load_function_early();
 						entry->function->call_to(r_ret, nullptr, p_args, p_argcount, r_err);
 						return;
 					}
@@ -950,6 +965,7 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 					_ObjectDebugLock debug_lock(obj);
 #endif
 					if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+						entry->load_function_early();
 						entry->function->call_to(r_ret, static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
 					} else {
 						r_ret = entry->method->call(obj, p_args, p_argcount, r_err);
@@ -1029,6 +1045,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	GODOT_MSVC_WARNING_POP
 	GODOT_CLANG_WARNING_POP
 	GODOT_GCC_WARNING_POP
+	prefetch_read(reinterpret_cast<const uint8_t *>(&_global_names_ptr)); // The addresses of the tables, which come right after what's needed first.
 	if (!_code_ptr.start) {
 		r_ret = _get_default_variant_for_data_type(return_type);
 		return;
@@ -1115,7 +1132,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 		const int non_vararg_arg_count = MIN(p_argcount, _argument_count);
 		for (int i = 0; i < non_vararg_arg_count; i++) {
-			const Variant::Type fast_type = argument_fast_types[i];
+			const uint8_t fast_type = _argument_fast_types_ptr[i];
 			if (likely(fast_type == Variant::VARIANT_MAX || (fast_type == p_args[i]->get_type() && fast_type != Variant::NIL))) {
 				memnew_placement(&stack[i + FIXED_ADDRESSES_MAX], Variant(*p_args[i]));
 				continue;
@@ -1178,7 +1195,8 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 			instruction_args = nullptr;
 		}
 
-		for (const Pair<int, Variant::Type> &E : temporary_slots) {
+		for (int i = 0; i < _temporary_slots_count; i++) {
+			const Pair<int, Variant::Type> &E = _temporary_slots_ptr[i];
 			if (VariantInternal::is_zero_initialized_type(E.second)) {
 				VariantInternal::set_type(&stack[E.first], E.second);
 			} else {
@@ -3699,6 +3717,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				if (likely(entry)) {
 					Callable::CallError err;
 					if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+						entry->load_function_early();
 						*dst = entry->function->call(p_instance, (const Variant **)argptrs, argc, err);
 					} else {
 						*dst = entry->method->call(p_instance->owner, (const Variant **)argptrs, argc, err);

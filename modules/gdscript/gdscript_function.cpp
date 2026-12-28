@@ -116,8 +116,8 @@ bool GDScriptDataType::is_type(const Variant &p_variant, bool p_allow_implicit_c
 /////////////////////
 
 Variant GDScriptFunction::get_constant(int p_idx) const {
-	ERR_FAIL_INDEX_V(p_idx, constants.size(), "<errconst>");
-	return constants[p_idx];
+	ERR_FAIL_INDEX_V(p_idx, _constant_count, "<errconst>");
+	return _constants_ptr[p_idx];
 }
 
 StringName GDScriptFunction::get_global_name(int p_idx) const {
@@ -199,11 +199,11 @@ GDScriptFunction::GDScriptFunction() {
 
 bool GDScriptFunction::InlineCache::_can_add() {
 	// Stop trying when the entries can't be cached, or there are too many of them.
-	const uint8_t misses = miss_count.load(std::memory_order_relaxed);
+	const uint8_t misses = first.miss_count.load(std::memory_order_relaxed);
 	if (misses >= MAX_MISSES) {
 		return false;
 	}
-	miss_count.store(misses + 1, std::memory_order_relaxed);
+	first.miss_count.store(misses + 1, std::memory_order_relaxed);
 	return true;
 }
 
@@ -239,14 +239,44 @@ GDScriptFunction *GDScriptFunction::InlineCache::_find_function(const GDScript *
 	return nullptr;
 }
 
-void GDScriptFunction::InlineCache::_add(std::atomic<const Entry *> &r_first, const Entry &p_entry) {
-	static BinaryMutex mutex;
-	MutexLock lock(mutex);
+void GDScriptFunction::InlineCache::Entry::_copy_from(const Entry &p_entry) {
+	layout_id = p_entry.layout_id;
+	native_type = p_entry.native_type;
+	switch (p_entry.kind) {
+		case SCRIPT_FUNCTION: {
+			function = p_entry.function;
+			function_code = function->_code_ptr;
+		} break;
+		case NATIVE_METHOD: {
+			method = p_entry.method;
+		} break;
+		case STATIC_VARIABLE: {
+			static_owner = p_entry.static_owner;
+		} break;
+		case MEMBER_VARIABLE:
+		case MEMBER_CALLABLE:
+		case MEMBER_SIGNAL:
+			break;
+	}
+	member_index = p_entry.member_index;
+	kind = p_entry.kind;
+	value_type = p_entry.value_type;
+}
 
-	const Entry *old_first = r_first.load(std::memory_order_relaxed);
+static BinaryMutex inline_cache_mutex; // Only for adding entries.
+
+void GDScriptFunction::InlineCache::_add(const Entry &p_entry) {
+	MutexLock lock(inline_cache_mutex);
+
+	if (!first.is_set.load(std::memory_order_relaxed)) {
+		first._copy_from(p_entry);
+		first.is_set.store(true, std::memory_order_release);
+		return;
+	}
+
 	int count = 0;
-	for (const Entry *entry = old_first; entry; entry = entry->next) {
-		if (entry->layout_id == p_entry.layout_id && entry->native_type == p_entry.native_type && entry->callable_method == p_entry.callable_method) {
+	for (const Entry *entry = &first; entry; entry = entry->next.load(std::memory_order_relaxed)) {
+		if (entry->layout_id == p_entry.layout_id && entry->native_type == p_entry.native_type) {
 			return; // Another thread has just added it.
 		}
 		count++;
@@ -255,9 +285,10 @@ void GDScriptFunction::InlineCache::_add(std::atomic<const Entry *> &r_first, co
 		return;
 	}
 
-	Entry *new_entry = memnew(Entry(p_entry));
-	new_entry->next = old_first;
-	r_first.store(new_entry, std::memory_order_release);
+	Entry *new_entry = memnew(Entry);
+	new_entry->_copy_from(p_entry);
+	new_entry->next.store(first.next.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	first.next.store(new_entry, std::memory_order_release);
 }
 
 void GDScriptFunction::InlineCache::add_get(const Object *p_object, const StringName &p_name) {
@@ -428,11 +459,30 @@ void GDScriptFunction::InlineCache::add_callable(const Object *p_object, const S
 		return;
 	}
 
-	Entry entry;
-	if (_find_call(p_object, p_method, entry)) {
-		entry.callable_method = p_method;
-		_add(first_callable, entry);
+	Entry found;
+	if (!_find_call(p_object, p_method, found)) {
+		return;
 	}
+
+	MutexLock lock(inline_cache_mutex);
+
+	const CallableEntry *old_first = first_callable.load(std::memory_order_relaxed);
+	int count = 0;
+	for (const CallableEntry *entry = old_first; entry; entry = static_cast<const CallableEntry *>(entry->next.load(std::memory_order_relaxed))) {
+		if (entry->layout_id == found.layout_id && entry->native_type == found.native_type && entry->callable_method == p_method) {
+			return; // Another thread has just added it.
+		}
+		count++;
+	}
+	if (count >= MAX_ENTRIES) {
+		return;
+	}
+
+	CallableEntry *new_entry = memnew(CallableEntry);
+	new_entry->_copy_from(found);
+	new_entry->callable_method = p_method;
+	new_entry->next.store(old_first, std::memory_order_relaxed);
+	first_callable.store(new_entry, std::memory_order_release);
 }
 
 void GDScriptFunction::InlineCache::add_class_call(const GDScript *p_script, const StringName &p_name) {
@@ -658,20 +708,106 @@ GDScriptFunction::InlineCache::~InlineCache() {
 		method = next;
 	}
 
-	for (const Entry *entry : { first.load(std::memory_order_relaxed), first_callable.load(std::memory_order_relaxed) }) {
-		while (entry) {
-			const Entry *next = entry->next;
-			memdelete(const_cast<Entry *>(entry));
-			entry = next;
-		}
+	const Entry *entry = first.next.load(std::memory_order_relaxed);
+	while (entry) {
+		const Entry *next = entry->next.load(std::memory_order_relaxed);
+		memdelete(const_cast<Entry *>(entry));
+		entry = next;
 	}
+
+	const CallableEntry *callable_entry = first_callable.load(std::memory_order_relaxed);
+	while (callable_entry) {
+		const CallableEntry *next = static_cast<const CallableEntry *>(callable_entry->next.load(std::memory_order_relaxed));
+		memdelete(const_cast<CallableEntry *>(callable_entry));
+		callable_entry = next;
+	}
+}
+
+// Moves what's read while running the function to a single block of memory. These are lots of small pieces which are rarely
+// in the CPU cache if there are many functions, and having them side by side makes it possible to load several of them at once.
+void GDScriptFunction::_move_data_together() {
+	constexpr size_t CACHE_LINE_SIZE = 64;
+	uint8_t *block = nullptr;
+	size_t offset = 0;
+
+	const auto reserve = [&offset](size_t p_size, size_t p_alignment) {
+		const size_t start = Memory::get_aligned_address(offset, p_alignment);
+		offset = start + p_size;
+		return start;
+	};
+	const auto move_table = [&](auto &r_table, auto *&r_ptr) {
+		using Element = std::remove_reference_t<decltype(*r_table.ptrw())>;
+		static_assert(std::is_trivially_copyable_v<Element>);
+		const size_t start = reserve(r_table.size() * sizeof(Element), alignof(Element));
+		if (block && !r_table.is_empty()) {
+			memcpy(block + start, r_table.ptr(), r_table.size() * sizeof(Element));
+			r_ptr = reinterpret_cast<Element *>(block + start);
+			if constexpr (!std::is_same_v<Element, GDScriptFunction *>) {
+				r_table.clear();
+			}
+		}
+	};
+	const auto move_everything = [&]() {
+		move_table(code, _code_ptr);
+
+		const size_t constants_start = reserve(constants.size() * sizeof(Variant), alignof(Variant));
+		if (block && !constants.is_empty()) {
+			_constants_ptr = reinterpret_cast<Variant *>(block + constants_start);
+			for (int i = 0; i < constants.size(); i++) {
+				memnew_placement(&_constants_ptr[i], Variant(constants[i]));
+			}
+			constants.clear();
+		}
+
+		move_table(operator_funcs, _operator_funcs_ptr);
+		move_table(constructors, _constructors_ptr);
+		move_table(utilities, _utilities_ptr);
+		move_table(builtin_methods, _builtin_methods_ptr);
+		move_table(methods, _methods_ptr);
+		move_table(setters, _setters_ptr);
+		move_table(getters, _getters_ptr);
+		move_table(keyed_setters, _keyed_setters_ptr);
+		move_table(keyed_getters, _keyed_getters_ptr);
+		move_table(indexed_setters, _indexed_setters_ptr);
+		move_table(indexed_getters, _indexed_getters_ptr);
+		move_table(utility_handles, _utility_handles_ptr);
+		move_table(gds_utilities, _gds_utilities_ptr);
+		move_table(lambdas, _lambdas_ptr);
+		move_table(default_arguments, _default_arg_ptr);
+
+		static_assert(sizeof(InlineCache) == CACHE_LINE_SIZE || sizeof(void *) != 8);
+		const int cache_count = _get_allocated_inline_cache_count();
+		const size_t caches_start = reserve(cache_count * sizeof(InlineCache), CACHE_LINE_SIZE);
+		if (block && _inline_caches_count) {
+			_inline_caches_ptr = reinterpret_cast<InlineCache *>(block + caches_start);
+			for (int i = 0; i < cache_count; i++) {
+				memnew_placement(&_inline_caches_ptr[i], InlineCache);
+			}
+		}
+	};
+
+	move_everything(); // Only finds out the size.
+	if (offset == 0) {
+		return;
+	}
+	_data_block = Memory::alloc_aligned_static(offset, CACHE_LINE_SIZE);
+	block = static_cast<uint8_t *>(_data_block);
+	ERR_FAIL_NULL(block);
+	offset = 0;
+	move_everything();
 }
 
 GDScriptFunction::~GDScriptFunction() {
 	get_script()->member_functions.erase(name);
 
-	if (_inline_caches_ptr) {
-		memdelete_arr(_inline_caches_ptr);
+	if (_data_block) {
+		for (int i = 0; i < _get_allocated_inline_cache_count(); i++) {
+			_inline_caches_ptr[i].~InlineCache();
+		}
+		for (int i = 0; i < _constant_count; i++) {
+			_constants_ptr[i].~Variant();
+		}
+		Memory::free_aligned_static(_data_block);
 	}
 
 	for (int i = 0; i < lambdas.size(); i++) {

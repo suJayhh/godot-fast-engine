@@ -35,6 +35,7 @@
 
 #include "core/object/ref_counted.h"
 #include "core/object/script_language.h"
+#include "core/os/prefetch.h"
 #include "core/os/thread.h"
 #include "core/string/string_name.h"
 #include "core/templates/pair.h"
@@ -384,17 +385,39 @@ public:
 				STATIC_VARIABLE, // Static variable of the class which can be accessed directly.
 			};
 
-			const Entry *next = nullptr;
 			uint64_t layout_id = 0; // Of the script, or zero if there isn't any.
 			const GDType *native_type = nullptr; // It's null if it's about the class itself and not about one of its instances.
+			union {
+				GDScriptFunction *function = nullptr; // Only for `SCRIPT_FUNCTION`.
+				MethodBind *method; // Only for `NATIVE_METHOD`.
+				GDScript *static_owner; // Only for `STATIC_VARIABLE`. The class with the variable, which can be a base class.
+			};
+			const void *function_code = nullptr; // Only for `SCRIPT_FUNCTION`. Used to load it from memory early.
+			int member_index = 0;
 			Kind kind = MEMBER_VARIABLE;
 			// If the type of the value doesn't match this one there's more to do. `VARIANT_MAX` means that anything goes.
-			Variant::Type value_type = Variant::VARIANT_MAX;
-			int member_index = 0;
-			GDScriptFunction *function = nullptr;
-			MethodBind *method = nullptr;
-			StringName callable_method; // The one that the callable has. Only for calling callables.
-			GDScript *static_owner = nullptr; // The class with the static variable, which can be a base class.
+			uint8_t value_type = Variant::VARIANT_MAX; // `Variant::Type`
+
+		private:
+			friend class InlineCache;
+
+			// These are only used for the first entry.
+			std::atomic<bool> is_set = false;
+			std::atomic<uint8_t> miss_count = 0;
+
+			std::atomic<const Entry *> next = nullptr;
+
+			void _copy_from(const Entry &p_entry);
+
+		public:
+			_FORCE_INLINE_ void load_function_early() const {
+				prefetch_read(function_code);
+				prefetch_read(static_cast<const uint8_t *>(function_code) + 64);
+			}
+		};
+
+		struct CallableEntry : public Entry {
+			StringName callable_method; // The one that the callable has.
 		};
 
 		// Method of a type which isn't an object, called with arguments that don't need to be converted.
@@ -414,10 +437,10 @@ public:
 		// Entries are never modified nor removed after being added, so it's safe to read them from any thread.
 		static constexpr int MAX_ENTRIES = 8;
 		static constexpr int MAX_MISSES = 32;
-		std::atomic<const Entry *> first = nullptr;
-		std::atomic<const Entry *> first_callable = nullptr;
+		// Most of the time there's just one entry. It's right here because looking for it somewhere else is slow if it isn't in the CPU cache.
+		Entry first;
+		std::atomic<const CallableEntry *> first_callable = nullptr;
 		std::atomic<const BuiltinMethod *> first_builtin_method = nullptr;
-		std::atomic<uint8_t> miss_count = 0;
 
 		bool _can_add();
 
@@ -426,13 +449,23 @@ public:
 		static MethodBind *_get_native_getter(const Object *p_object, const StringName &p_name);
 		static MethodBind *_get_native_setter(const Object *p_object, const StringName &p_name);
 		static bool _find_call(const Object *p_object, const StringName &p_name, Entry &r_entry);
-		static void _add(std::atomic<const Entry *> &r_first, const Entry &p_entry);
-		void _add(const Entry &p_entry) { _add(first, p_entry); }
+		void _add(const Entry &p_entry);
 
 		_FORCE_INLINE_ static bool _get_layout_id(const Object *p_object, uint64_t &r_layout_id);
 
 	public:
 		_FORCE_INLINE_ const Entry *find(const Object *p_object) const;
+
+		// There's always another one after each cache, which belongs to the piece of code that comes next. So that's most likely
+		// the next one to be used, and what it points to can already be loaded from memory. It doesn't matter if it's not.
+		_FORCE_INLINE_ void load_next_early() const {
+			const Entry &entry = this[1].first;
+			if (likely(entry.is_set.load(std::memory_order_acquire))) {
+				// Loading an address which doesn't exist would take longer than loading one that isn't needed.
+				prefetch_read(entry.function ? static_cast<const void *>(entry.function) : &entry);
+				prefetch_read(entry.function_code ? entry.function_code : &entry);
+			}
+		}
 
 		// These are meant to be called after `find()` fails.
 		void add_get(const Object *p_object, const StringName &p_name);
@@ -471,6 +504,48 @@ private:
 	friend class GDScriptByteCodeGenerator;
 	friend class GDScriptLanguage;
 
+	// What's needed to begin running the function is together, as it's rarely in the CPU cache if there are lots of functions.
+	int *_code_ptr = nullptr;
+	GDScript *_script = nullptr;
+	int _argument_count = 0;
+	int _default_arg_count = 0;
+	int _vararg_index = -1;
+	int _stack_size = 0;
+	int _instruction_args_size = 0;
+	int _initial_line = 0;
+	// The type (`Variant::Type`) that each argument must have to be used as is. `VARIANT_MAX` means that anything goes,
+	// while `NIL` is used if there's more to check.
+	const uint8_t *_argument_fast_types_ptr = nullptr;
+	const Pair<int, Variant::Type> *_temporary_slots_ptr = nullptr;
+	int _temporary_slots_count = 0;
+	InlineCache *_inline_caches_ptr = nullptr;
+	mutable Variant *_constants_ptr = nullptr;
+	MethodBind **_methods_ptr = nullptr;
+	// Used by the pointers above if there aren't too many of them.
+	uint8_t _few_argument_fast_types[8] = {};
+	Pair<int, Variant::Type> _few_temporary_slots[4];
+
+	const StringName *_global_names_ptr = nullptr;
+	const Variant::ValidatedOperatorEvaluator *_operator_funcs_ptr = nullptr;
+	const Variant::ValidatedConstructor *_constructors_ptr = nullptr;
+	const Variant::ValidatedUtilityFunction *_utilities_ptr = nullptr;
+	const Variant::ValidatedBuiltInMethod *_builtin_methods_ptr = nullptr;
+	const Variant::ValidatedSetter *_setters_ptr = nullptr;
+	const Variant::ValidatedGetter *_getters_ptr = nullptr;
+	const Variant::ValidatedKeyedSetter *_keyed_setters_ptr = nullptr;
+	const Variant::ValidatedKeyedGetter *_keyed_getters_ptr = nullptr;
+	const Variant::ValidatedIndexedSetter *_indexed_setters_ptr = nullptr;
+	const Variant::ValidatedIndexedGetter *_indexed_getters_ptr = nullptr;
+	const void *const *_utility_handles_ptr = nullptr;
+	const GDScriptUtilityFunctions::FunctionPtr *_gds_utilities_ptr = nullptr;
+	GDScriptFunction **_lambdas_ptr = nullptr;
+	const int *_default_arg_ptr = nullptr;
+	// Most of the pointers above point to this. The vectors that they pointed to while compiling are empty, except for the lambdas.
+	void *_data_block = nullptr;
+
+	void _move_data_together();
+	int _get_allocated_inline_cache_count() const { return _inline_caches_count ? _inline_caches_count + 1 : 0; } // See `InlineCache::load_next_early()`.
+
 	StringName name;
 	StringName source;
 	bool _static = false;
@@ -479,24 +554,15 @@ private:
 	MethodInfo method_info;
 	Variant rpc_config;
 
-	GDScript *_script = nullptr;
-	int _initial_line = 0;
-	int _argument_count = 0;
-	int _vararg_index = -1;
-	int _stack_size = 0;
-	int _instruction_args_size = 0;
-
 	SelfList<GDScriptFunction> function_list{ this };
-	// The type that each argument must have to be used as is. `VARIANT_MAX` means that anything goes, while
-	// `NIL` is used if there's more to check.
-	TightLocalVector<Variant::Type> argument_fast_types;
+	TightLocalVector<uint8_t> argument_fast_types;
 	mutable Variant nil;
 	TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
 	List<StackDebug> stack_debug;
 
 	Vector<int> code;
 	Vector<int> default_arguments;
-	Vector<Variant> constants;
+	Vector<Variant> constants; // Only while compiling.
 	Vector<StringName> constant_names; // The strings in the constants share the memory of these names. It allows comparing them faster.
 	HashMap<StringName, Variant> constant_map;
 	Vector<StringName> global_names;
@@ -516,7 +582,6 @@ private:
 	Vector<GDScriptFunction *> lambdas;
 
 	int _code_size = 0;
-	int _default_arg_count = 0;
 	int _constant_count = 0;
 	int _global_names_count = 0;
 	int _operator_funcs_count = 0;
@@ -534,26 +599,6 @@ private:
 	int _methods_count = 0;
 	int _lambdas_count = 0;
 	int _inline_caches_count = 0;
-
-	int *_code_ptr = nullptr;
-	const int *_default_arg_ptr = nullptr;
-	mutable Variant *_constants_ptr = nullptr;
-	const StringName *_global_names_ptr = nullptr;
-	const Variant::ValidatedOperatorEvaluator *_operator_funcs_ptr = nullptr;
-	const Variant::ValidatedSetter *_setters_ptr = nullptr;
-	const Variant::ValidatedGetter *_getters_ptr = nullptr;
-	const Variant::ValidatedKeyedSetter *_keyed_setters_ptr = nullptr;
-	const Variant::ValidatedKeyedGetter *_keyed_getters_ptr = nullptr;
-	const Variant::ValidatedIndexedSetter *_indexed_setters_ptr = nullptr;
-	const Variant::ValidatedIndexedGetter *_indexed_getters_ptr = nullptr;
-	const Variant::ValidatedBuiltInMethod *_builtin_methods_ptr = nullptr;
-	const Variant::ValidatedConstructor *_constructors_ptr = nullptr;
-	const Variant::ValidatedUtilityFunction *_utilities_ptr = nullptr;
-	const void *const *_utility_handles_ptr = nullptr;
-	const GDScriptUtilityFunctions::FunctionPtr *_gds_utilities_ptr = nullptr;
-	MethodBind **_methods_ptr = nullptr;
-	GDScriptFunction **_lambdas_ptr = nullptr;
-	InlineCache *_inline_caches_ptr = nullptr;
 
 #ifdef DEBUG_ENABLED
 	CharString func_cname;
