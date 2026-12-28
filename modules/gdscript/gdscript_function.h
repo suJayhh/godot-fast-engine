@@ -151,6 +151,13 @@ public:
 	~GDScriptDataType() {}
 };
 
+// MSVC stops optimizing functions which are too large, and doesn't share the stack between their variables anymore. That makes each call of a
+// GDScript function need many times as much of it, so recursive scripts would crash. The simple operators, which are most of the code, are
+// moved to functions of their own there. Other compilers don't have this limit, and can jump from each instruction right to the next one.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define GDSCRIPT_SEPARATE_OPERATORS
+#endif
+
 class GDScriptFunction {
 public:
 	enum Opcode {
@@ -595,6 +602,34 @@ private:
 	static bool _set_static_variable(const Object *p_object, const StringName &p_name, InlineCache &p_cache, const Variant *p_value);
 	static void _call_bound(const CallableCustomBind *p_bind, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
 	static void _call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
+	static void _call_other_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
+
+#ifdef GDSCRIPT_SEPARATE_OPERATORS
+	struct OperatorsState {
+		int *stopped_at = nullptr;
+		bool failed = false; // Otherwise, the generic operator has to be used.
+		int *line = nullptr;
+#ifdef DEBUG_ENABLED
+		const size_t *variant_address_limits = nullptr;
+		const GDScriptInstance *instance = nullptr;
+		String *err_text = nullptr;
+#endif
+	};
+	int *_run_typed_operators(int *p_ip, const uintptr_t *p_variant_addresses, OperatorsState &r_state) const;
+	int *_run_untyped_operators(int *p_ip, const uintptr_t *p_variant_addresses, OperatorsState &r_state) const;
+	int *_run_element_operators(int *p_ip, const uintptr_t *p_variant_addresses, OperatorsState &r_state) const;
+#endif
+
+	bool _convert_argument(int p_index, const Variant *p_value, Variant *r_argument, Callable::CallError &r_err) const;
+	String _get_function_call_error(const StringName &p_function, const Variant **p_args, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
+	String _get_static_call_error(const StringName &p_function, const String &p_type, const Variant **p_args, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
+#ifdef DEBUG_ENABLED
+	String _get_utility_call_error(const char *p_kind, const String &p_function, const Variant **p_args, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
+	String _get_method_call_error(const StringName &p_method, const Variant *p_base, const Variant **p_args, int p_argcount, const Variant &p_ret, Callable::CallError p_err) const;
+	String _get_method_bind_call_error(const MethodBind *p_method, const Variant *p_base, const Variant **p_args, int p_argcount, const Variant &p_ret, Callable::CallError p_err) const;
+	static void _adjust_type(Variant *r_variant, Opcode p_opcode);
+#endif
+
 	Variant _get_default_variant_for_data_type(const GDScriptDataType &p_data_type);
 
 public:
@@ -636,6 +671,11 @@ public:
 
 #ifdef DEBUG_ENABLED
 	void _profile_native_call(uint64_t p_t_taken, const String &p_function_name, const String &p_instance_class_name = String());
+	uint64_t _profile_method_call(const MethodBind *p_method, uint64_t p_start_time);
+	uint64_t _profile_method_call(const Object *p_object, const StringName &p_class, const StringName &p_method, uint64_t p_start_time);
+	void _profile_finished_call(uint64_t p_start_time, uint64_t p_call_time);
+	void _print_stack_overflow(const GDScriptInstance *p_instance) const;
+	void _print_script_error(const GDScriptInstance *p_instance, const GDScript *p_script, int p_line, int p_last_opcode, String &r_err_text) const;
 	void disassemble(const Vector<String> &p_code_lines) const;
 #endif
 

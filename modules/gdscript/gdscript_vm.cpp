@@ -47,6 +47,21 @@ static _FORCE_INLINE_ bool _is_container_type(const ContainerTypeValidate &p_typ
 
 #ifdef DEBUG_ENABLED
 
+// These aren't inlined, because they're used by each and every instruction.
+_NO_INLINE_ static void _set_address_error(String &r_err_text, uint32_t p_address_type, const GDScriptInstance *p_instance) {
+	if (p_address_type >= GDScriptFunction::ADDR_TYPE_MAX) {
+		r_err_text = "Bad address type.";
+	} else if (p_address_type == GDScriptFunction::ADDR_TYPE_MEMBER && !p_instance) {
+		r_err_text = "Cannot access member without instance.";
+	} else {
+		r_err_text = "Bad address index.";
+	}
+}
+
+_NO_INLINE_ static void _print_break_error(int p_line, const char *p_message) {
+	_err_print_error("GDScriptFunction::call_to", __FILE__, p_line, p_message);
+}
+
 static bool _profile_count_as_native(const Object *p_base_obj, const StringName &p_methodname) {
 	if (!p_base_obj) {
 		return false;
@@ -117,6 +132,115 @@ static _NO_INLINE_ String _get_out_of_bounds_error(const char *p_access, const V
 	return vformat("Out of bounds %s index '%s' (on base: '%s')", p_access, p_index->operator String(), _get_var_type(p_base));
 }
 
+// The functions below aren't inlined either, as the interpreter would need more stack for each call of a script function because of them.
+
+_NO_INLINE_ static String _get_operands_error(Variant::Operator p_operator, const Variant *p_left, const Variant *p_right, const Variant *p_result = nullptr) {
+	if (p_result && p_result->get_type() == Variant::STRING) {
+		// Return a string when invalid with the error.
+		return p_result->operator String() + " in operator '" + Variant::get_operator_name(p_operator) + "'.";
+	}
+	return "Invalid operands '" + Variant::get_type_name(p_left->get_type()) + "' and '" + Variant::get_type_name(p_right->get_type()) + "' in operator '" + Variant::get_operator_name(p_operator) + "'.";
+}
+
+static String _get_quoted_key(const Variant *p_key) {
+	String key = p_key->operator String();
+	if (!key.is_empty()) {
+		return "'" + key + "'";
+	}
+	return "of type '" + _get_var_type(p_key) + "'";
+}
+
+_NO_INLINE_ static String _get_set_keyed_validated_error(const Variant *p_base, const Variant *p_key, const Variant *p_value) {
+	if (p_base->is_read_only()) {
+		return "Invalid assignment on read-only value (on base: '" + _get_var_type(p_base) + "').";
+	}
+	return "Invalid assignment of property or key " + _get_quoted_key(p_key) + " with value of type '" + _get_var_type(p_value) + "' on a base object of type '" + _get_var_type(p_base) + "'.";
+}
+
+static bool _is_read_only_property(const Variant *p_base, const StringName &p_name) {
+	Object *obj = p_base->get_validated_object();
+	return obj && ClassDB::has_property(obj->get_class_name(), p_name) && ClassDB::get_property_setter(obj->get_class_name(), p_name) == StringName();
+}
+
+_NO_INLINE_ static String _get_set_keyed_error(const Variant *p_base, const Variant *p_key, const Variant *p_value, Variant::VariantSetError p_error) {
+	if (!p_base->is_read_only()) {
+		const String key = p_key->operator String();
+		if (_is_read_only_property(p_base, key)) {
+			return vformat(R"(Cannot set value into property "%s" (on base "%s") because it is read-only.)", key, _get_var_type(p_base));
+		}
+		if (p_error == Variant::VariantSetError::SET_INDEXED_ERR) {
+			return "Invalid assignment of index " + _get_quoted_key(p_key) + " (on base: '" + _get_var_type(p_base) + "') with value of type '" + _get_var_type(p_value) + "'.";
+		}
+	}
+	return _get_set_keyed_validated_error(p_base, p_key, p_value);
+}
+
+_NO_INLINE_ static String _get_set_named_error(const Variant *p_base, const StringName &p_name, const Variant *p_value) {
+	if (p_base->is_read_only()) {
+		return "Invalid assignment on read-only value (on base: '" + _get_var_type(p_base) + "').";
+	}
+	if (_is_read_only_property(p_base, p_name)) {
+		return vformat(R"(Cannot set value into property "%s" (on base "%s") because it is read-only.)", String(p_name), _get_var_type(p_base));
+	}
+	return "Invalid assignment of property or key '" + String(p_name) + "' with value of type '" + _get_var_type(p_value) + "' on a base object of type '" + _get_var_type(p_base) + "'.";
+}
+
+_NO_INLINE_ static String _get_set_indexed_error(const Variant *p_base, const Variant *p_index) {
+	if (p_base->is_read_only()) {
+		return "Invalid assignment on read-only value (on base: '" + _get_var_type(p_base) + "').";
+	}
+	return "Out of bounds set index " + _get_quoted_key(p_index) + " (on base: '" + _get_var_type(p_base) + "')";
+}
+
+_NO_INLINE_ static String _get_get_keyed_error(const Variant *p_base, const Variant *p_key, Variant::VariantGetError p_error) {
+	if (p_error == Variant::VariantGetError::GET_INDEXED_ERR) {
+		return "Invalid access of index " + _get_quoted_key(p_key) + " on a base object of type: '" + _get_var_type(p_base) + "'.";
+	}
+	return "Invalid access to property or key " + _get_quoted_key(p_key) + " on a base object of type '" + _get_var_type(p_base) + "'.";
+}
+
+_NO_INLINE_ static String _get_get_named_error(const Variant *p_base, const StringName &p_name) {
+	return "Invalid access to property or key '" + p_name.operator String() + "' on a base object of type '" + _get_var_type(p_base) + "'.";
+}
+
+_NO_INLINE_ static String _get_get_indexed_error(const Variant *p_base, const Variant *p_index) {
+	return "Out of bounds get index " + _get_quoted_key(p_index) + " (on base: '" + _get_var_type(p_base) + "')";
+}
+
+_NO_INLINE_ static String _get_assign_error(const String &p_from, const String &p_to) {
+	return "Trying to assign value of type '" + p_from + "' to a variable of type '" + p_to + "'.";
+}
+
+_NO_INLINE_ static String _get_script_file(const Script *p_script) {
+	return p_script->get_path().get_file();
+}
+
+_NO_INLINE_ static String _get_assign_non_object_error(const Script *p_script) {
+	return "Trying to assign a non-object value to a variable of type '" + _get_script_file(p_script) + "'.";
+}
+
+_NO_INLINE_ static String _get_assign_array_error(const char *p_kind, const Variant *p_value, Variant::Type p_type, const StringName &p_native_type, const Variant &p_script_type) {
+	return vformat(R"(Trying to assign %s of type "%s" to a variable of type "Array[%s]".)", p_kind, _get_var_type(p_value), _get_element_type(p_type, p_native_type, p_script_type));
+}
+
+_NO_INLINE_ static String _get_assign_dictionary_error(const char *p_kind, const Variant *p_value, Variant::Type p_key_type, const StringName &p_key_native_type, const Variant &p_key_script_type, Variant::Type p_value_type, const StringName &p_value_native_type, const Variant &p_value_script_type) {
+	return vformat(R"(Trying to assign %s of type "%s" to a variable of type "Dictionary[%s, %s]".)", p_kind, _get_var_type(p_value),
+			_get_element_type(p_key_type, p_key_native_type, p_key_script_type), _get_element_type(p_value_type, p_value_native_type, p_value_script_type));
+}
+
+_NO_INLINE_ static String _get_return_error(const Variant *p_value, const String &p_type) {
+	return vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)", _get_var_type(p_value), p_type);
+}
+
+_NO_INLINE_ static String _get_return_array_error(const Variant *p_value, Variant::Type p_type, const StringName &p_native_type, const Variant &p_script_type) {
+	return vformat(R"(Trying to return a value of type "%s" from a function whose return type is "Array[%s]".)", _get_var_type(p_value), _get_element_type(p_type, p_native_type, p_script_type));
+}
+
+_NO_INLINE_ static String _get_return_dictionary_error(const Variant *p_value, Variant::Type p_key_type, const StringName &p_key_native_type, const Variant &p_key_script_type, Variant::Type p_value_type, const StringName &p_value_native_type, const Variant &p_value_script_type) {
+	return vformat(R"(Trying to return a value of type "%s" from a function whose return type is "Dictionary[%s, %s]".)", _get_var_type(p_value),
+			_get_element_type(p_key_type, p_key_native_type, p_key_script_type), _get_element_type(p_value_type, p_value_native_type, p_value_script_type));
+}
+
 void GDScriptFunction::_profile_native_call(uint64_t p_t_taken, const String &p_func_name, const String &p_instance_class_name) {
 	HashMap<String, Profile::NativeProfile>::Iterator inner_prof = profile.native_calls.find(p_func_name);
 	if (inner_prof) {
@@ -126,6 +250,75 @@ void GDScriptFunction::_profile_native_call(uint64_t p_t_taken, const String &p_
 		inner_prof = profile.native_calls.insert(p_func_name, Profile::NativeProfile{ 1, 0, sig });
 	}
 	inner_prof->value.total_time += p_t_taken;
+}
+
+_NO_INLINE_ uint64_t GDScriptFunction::_profile_method_call(const MethodBind *p_method, uint64_t p_start_time) {
+	const uint64_t time_taken = OS::get_singleton()->get_ticks_usec() - p_start_time;
+	_profile_native_call(time_taken, p_method->get_name(), p_method->get_instance_class());
+	return time_taken;
+}
+
+_NO_INLINE_ uint64_t GDScriptFunction::_profile_method_call(const Object *p_object, const StringName &p_class, const StringName &p_method, uint64_t p_start_time) {
+	const uint64_t time_taken = OS::get_singleton()->get_ticks_usec() - p_start_time;
+	if (GDScriptLanguage::get_singleton()->profile_native_calls && _profile_count_as_native(p_object, p_method)) {
+		_profile_native_call(time_taken, p_method, p_class);
+	}
+	return time_taken;
+}
+
+_NO_INLINE_ void GDScriptFunction::_profile_finished_call(uint64_t p_start_time, uint64_t p_call_time) {
+	const uint64_t time_taken = OS::get_singleton()->get_ticks_usec() - p_start_time;
+	profile.total_time.add(time_taken);
+	profile.self_time.add(time_taken - p_call_time);
+	profile.frame_total_time.add(time_taken);
+	profile.frame_self_time.add(time_taken - p_call_time);
+	if (Thread::get_caller_id() == Thread::get_main_id()) {
+		GDScriptLanguage::get_singleton()->script_frame_time += time_taken - p_call_time;
+	}
+}
+
+_NO_INLINE_ void GDScriptFunction::_print_stack_overflow(const GDScriptInstance *p_instance) const {
+	String err_file;
+	if (p_instance && ObjectDB::get_instance(p_instance->owner_id) != nullptr && p_instance->script->is_valid() && !p_instance->script->path.is_empty()) {
+		err_file = p_instance->script->path;
+	} else if (_script) {
+		err_file = _script->path;
+	}
+	if (err_file.is_empty()) {
+		err_file = "<built-in>";
+	}
+	String err_func = name;
+	if (p_instance && ObjectDB::get_instance(p_instance->owner_id) != nullptr && p_instance->script->is_valid() && p_instance->script->local_name != StringName()) {
+		err_func = p_instance->script->local_name.operator String() + "." + err_func;
+	}
+	int err_line = _initial_line;
+	const char *err_text = "Stack overflow. Check for infinite recursion in your script.";
+	_err_print_error(err_func.utf8().get_data(), err_file.utf8().get_data(), err_line, err_text, false, ERR_HANDLER_SCRIPT);
+	GDScriptLanguage::get_singleton()->debug_break(err_text, false);
+}
+
+// Function, file, line, error, explanation.
+_NO_INLINE_ void GDScriptFunction::_print_script_error(const GDScriptInstance *p_instance, const GDScript *p_script, int p_line, int p_last_opcode, String &r_err_text) const {
+	String err_file;
+	bool instance_valid_with_script = p_instance && ObjectDB::get_instance(p_instance->owner_id) != nullptr && p_instance->script->is_valid();
+	if (instance_valid_with_script && !get_script()->path.is_empty()) {
+		err_file = get_script()->path;
+	} else if (p_script) {
+		err_file = p_script->path;
+	}
+	if (err_file.is_empty()) {
+		err_file = "<built-in>";
+	}
+	String err_func = name;
+	if (instance_valid_with_script && p_instance->script->local_name != StringName()) {
+		err_func = p_instance->script->local_name.operator String() + "." + err_func;
+	}
+	if (r_err_text.is_empty()) {
+		r_err_text = "Internal script error! Opcode: " + itos(p_last_opcode) + " (please report).";
+	}
+
+	_err_print_error(err_func.utf8().get_data(), err_file.utf8().get_data(), p_line, r_err_text.utf8().get_data(), false, ERR_HANDLER_SCRIPT);
+	GDScriptLanguage::get_singleton()->debug_break(r_err_text, false);
 }
 
 #endif // DEBUG_ENABLED
@@ -221,6 +414,86 @@ String GDScriptFunction::_get_callable_call_error(const String &p_where, const C
 		return _get_call_error(p_where, (const Variant **)argptrs.ptr(), argptrs.size(), p_ret, p_err);
 	}
 }
+
+_NO_INLINE_ String GDScriptFunction::_get_function_call_error(const StringName &p_function, const Variant **p_args, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const {
+	return _get_call_error("function '" + String(p_function) + "'", p_args, p_argcount, p_ret, p_err);
+}
+
+_NO_INLINE_ String GDScriptFunction::_get_static_call_error(const StringName &p_function, const String &p_type, const Variant **p_args, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const {
+	return _get_call_error("static function '" + String(p_function) + "' in type '" + p_type + "'", p_args, p_argcount, p_ret, p_err);
+}
+
+#ifdef DEBUG_ENABLED
+_NO_INLINE_ String GDScriptFunction::_get_utility_call_error(const char *p_kind, const String &p_function, const Variant **p_args, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const {
+	if (p_ret.get_type() == Variant::STRING && !p_ret.operator String().is_empty()) {
+		// Call provided error string.
+		return vformat(R"*(Error calling %s "%s()": %s)*", p_kind, p_function, p_ret);
+	}
+	return _get_call_error(vformat(R"*(%s "%s()")*", p_kind, p_function), p_args, p_argcount, p_ret, p_err);
+}
+
+_NO_INLINE_ String GDScriptFunction::_get_method_call_error(const StringName &p_method, const Variant *p_base, const Variant **p_args, int p_argcount, const Variant &p_ret, Callable::CallError p_err) const {
+	String methodstr = p_method;
+	String basestr = _get_var_type(p_base);
+	bool is_callable = false;
+
+	if (methodstr == "call") {
+		if (p_argcount >= 1 && p_base->get_type() != Variant::CALLABLE) {
+			methodstr = String(*p_args[0]) + " (via call)";
+			if (p_err.error == Callable::CallError::CALL_ERROR_INVALID_ARGUMENT) {
+				p_err.argument += 1;
+			}
+		} else {
+			methodstr = p_base->operator String() + " (Callable)";
+			is_callable = true;
+		}
+	} else if (methodstr == "free") {
+		if (p_err.error == Callable::CallError::CALL_ERROR_INVALID_METHOD) {
+			if (p_base->is_ref_counted()) {
+				return "Attempted to free a RefCounted object.";
+			} else if (p_base->get_type() == Variant::OBJECT) {
+				return "Attempted to free a locked object (calling or emitting).";
+			}
+		}
+	} else if (methodstr == "call_recursive" && basestr == "TreeItem") {
+		if (p_argcount >= 1) {
+			methodstr = String(*p_args[0]) + " (via TreeItem.call_recursive)";
+			if (p_err.error == Callable::CallError::CALL_ERROR_INVALID_ARGUMENT) {
+				p_err.argument += 1;
+			}
+		}
+	}
+
+	if (is_callable) {
+		return _get_callable_call_error(vformat("function '%s'", methodstr), *p_base, p_args, p_argcount, p_ret, p_err);
+	} else {
+		return _get_call_error(vformat("function '%s' in base '%s'", methodstr, basestr), p_args, p_argcount, p_ret, p_err);
+	}
+}
+
+_NO_INLINE_ String GDScriptFunction::_get_method_bind_call_error(const MethodBind *p_method, const Variant *p_base, const Variant **p_args, int p_argcount, const Variant &p_ret, Callable::CallError p_err) const {
+	String methodstr = p_method->get_name();
+	String basestr = _get_var_type(p_base);
+
+	if (methodstr == "call") {
+		if (p_argcount >= 1) {
+			methodstr = String(*p_args[0]) + " (via call)";
+			if (p_err.error == Callable::CallError::CALL_ERROR_INVALID_ARGUMENT) {
+				p_err.argument += 1;
+			}
+		}
+	} else if (methodstr == "free") {
+		if (p_err.error == Callable::CallError::CALL_ERROR_INVALID_METHOD) {
+			if (p_base->is_ref_counted()) {
+				return "Attempted to free a RefCounted object.";
+			} else if (p_base->get_type() == Variant::OBJECT) {
+				return "Attempted to free a locked object (calling or emitting).";
+			}
+		}
+	}
+	return _get_call_error("function '" + methodstr + "' in base '" + basestr + "'", p_args, p_argcount, p_ret, p_err);
+}
+#endif // DEBUG_ENABLED
 
 void (*type_init_function_table[])(Variant *) = {
 	nullptr, // NIL (shouldn't be called).
@@ -753,6 +1026,11 @@ _FORCE_INLINE_ static void _assign_string(Variant *r_dst, String &&p_string) {
 	*VariantInternal::get_string(r_dst) = std::move(p_string);
 }
 
+// The inlined one needs a lot of code and stack because of all the types, so it's only used where the type usually has to be set.
+_NO_INLINE_ static void _initialize_rarely(Variant *r_dst, Variant::Type p_type) {
+	VariantInternal::initialize(r_dst, p_type);
+}
+
 // Assigns a value from or to an element of a container, in case that clearing the previous value has side effects
 // on the container.
 _FORCE_INLINE_ static void _assign_element(Variant *r_dst, const Variant &p_element) {
@@ -882,8 +1160,8 @@ _NO_INLINE_ void GDScriptFunction::_call_bound(const CallableCustomBind *p_bind,
 	p_bind->call_if_valid(p_args, p_argcount, r_ret, r_err);
 }
 
-// Same as calling the method through `Variant::callp()`. The returned value has to be null initially.
-_FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
+// The part of `_call_method()` which isn't inlined, as every call of a script function would need more stack because of it.
+_NO_INLINE_ void GDScriptFunction::_call_other_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
 	if (p_base->get_type() == Variant::OBJECT) {
 		Object *obj = *VariantInternal::get_object(p_base);
 #ifdef DEBUG_ENABLED
@@ -892,22 +1170,9 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 		}
 #endif
 		if (likely(obj)) {
-			const InlineCache::Entry *entry = p_cache.find(obj);
-			if (likely(entry)) {
-#ifdef DEBUG_ENABLED
-				_ObjectDebugLock debug_lock(obj);
-#endif
-				if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
-					entry->function->call_to(r_ret, static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
-				} else {
-					r_err.error = Callable::CallError::CALL_OK;
-					memnew_placement(&r_ret, Variant(entry->method->call(obj, p_args, p_argcount, r_err)));
-				}
-				return;
-			}
 			if (&obj->get_gdtype() == &GDScript::get_gdtype_static() && !obj->get_script_instance()) {
 				GDScript *base_script = static_cast<GDScript *>(obj);
-				entry = p_cache.find_class_call(base_script);
+				const InlineCache::Entry *entry = p_cache.find_class_call(base_script);
 				if (likely(entry)) {
 					if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
 						entry->function->call_to(r_ret, nullptr, p_args, p_argcount, r_err);
@@ -1000,6 +1265,34 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 	p_base->callp(p_method, p_args, p_argcount, r_ret, r_err);
 }
 
+// Same as calling the method through `Variant::callp()`. The returned value has to be null initially.
+_FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
+	if (p_base->get_type() == Variant::OBJECT) {
+		Object *obj = *VariantInternal::get_object(p_base);
+#ifdef DEBUG_ENABLED
+		if (obj && EngineDebugger::is_active()) {
+			obj = p_base->get_validated_object();
+		}
+#endif
+		if (likely(obj)) {
+			const InlineCache::Entry *entry = p_cache.find(obj);
+			if (likely(entry)) {
+#ifdef DEBUG_ENABLED
+				_ObjectDebugLock debug_lock(obj);
+#endif
+				if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+					entry->function->call_to(r_ret, static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
+				} else {
+					r_err.error = Callable::CallError::CALL_OK;
+					memnew_placement(&r_ret, Variant(entry->method->call(obj, p_args, p_argcount, r_err)));
+				}
+				return;
+			}
+		}
+	}
+	_call_other_method(p_base, p_method, p_cache, p_args, p_argcount, r_ret, r_err);
+}
+
 // Instructions are used through pointers instead of indices, because the pointer to the current one is needed all the time
 // and there wouldn't be enough registers to also keep the start of the code in one of them.
 struct Code {
@@ -1009,6 +1302,155 @@ struct Code {
 	_FORCE_INLINE_ int *operator+(int p_index) const { return start + p_index; }
 	_FORCE_INLINE_ int get_index(const int *p_instruction) const { return int(p_instruction - start); }
 };
+
+// Calls the methods of an object which is used as an iterator, and returns whether there's another element. It isn't inlined because every
+// call of a script function would need more stack.
+_NO_INLINE_ static bool _iterate_object(Object *p_object, const StringName &p_method, const Variant *p_container, Variant *r_counter, Variant *r_iterator, [[maybe_unused]] String &r_err_text) {
+	Array ref = { *r_counter };
+	Variant vref;
+	VariantInternal::initialize(&vref, Variant::ARRAY);
+	*VariantInternal::get_array(&vref) = ref;
+
+	const Variant *args[] = { &vref };
+
+	Callable::CallError ce;
+	Variant has_next = p_object->callp(p_method, args, 1, ce);
+
+#ifdef DEBUG_ENABLED
+	if (ref.size() != 1 || ce.error != Callable::CallError::CALL_OK) {
+		r_err_text = vformat(R"(There was an error calling "_iter_next" on iterator object of type %s.)", *p_container);
+		return false;
+	}
+#endif
+	if (!has_next.booleanize()) {
+		return false;
+	}
+	*r_counter = ref[0];
+
+	*r_iterator = p_object->callp(CoreStringName(_iter_get), (const Variant **)&r_counter, 1, ce);
+#ifdef DEBUG_ENABLED
+	if (ce.error != Callable::CallError::CALL_OK) {
+		r_err_text = vformat(R"(There was an error calling "_iter_get" on iterator object of type %s.)", *p_container);
+	}
+#endif
+	return true;
+}
+
+// Instructions which change the type of a variable that a native function is going to write to: name, type in C++.
+#define GDSCRIPT_TYPE_ADJUSTMENTS(X) \
+	X(BOOL, bool) \
+	X(INT, int64_t) \
+	X(FLOAT, double) \
+	X(STRING, String) \
+	X(VECTOR2, Vector2) \
+	X(VECTOR2I, Vector2i) \
+	X(RECT2, Rect2) \
+	X(RECT2I, Rect2i) \
+	X(VECTOR3, Vector3) \
+	X(VECTOR3I, Vector3i) \
+	X(TRANSFORM2D, Transform2D) \
+	X(VECTOR4, Vector4) \
+	X(VECTOR4I, Vector4i) \
+	X(PLANE, Plane) \
+	X(QUATERNION, Quaternion) \
+	X(AABB, AABB) \
+	X(BASIS, Basis) \
+	X(TRANSFORM3D, Transform3D) \
+	X(PROJECTION, Projection) \
+	X(COLOR, Color) \
+	X(STRING_NAME, StringName) \
+	X(NODE_PATH, NodePath) \
+	X(RID, RID) \
+	X(OBJECT, Object *) \
+	X(CALLABLE, Callable) \
+	X(SIGNAL, Signal) \
+	X(DICTIONARY, Dictionary) \
+	X(ARRAY, Array) \
+	X(PACKED_BYTE_ARRAY, PackedByteArray) \
+	X(PACKED_INT32_ARRAY, PackedInt32Array) \
+	X(PACKED_INT64_ARRAY, PackedInt64Array) \
+	X(PACKED_FLOAT32_ARRAY, PackedFloat32Array) \
+	X(PACKED_FLOAT64_ARRAY, PackedFloat64Array) \
+	X(PACKED_STRING_ARRAY, PackedStringArray) \
+	X(PACKED_VECTOR2_ARRAY, PackedVector2Array) \
+	X(PACKED_VECTOR3_ARRAY, PackedVector3Array) \
+	X(PACKED_COLOR_ARRAY, PackedColorArray) \
+	X(PACKED_VECTOR4_ARRAY, PackedVector4Array)
+
+#ifdef DEBUG_ENABLED
+#define OPCODE_OF_TYPE_ADJUSTMENT(m_v_type, m_c_type) OPCODE(OPCODE_TYPE_ADJUST_##m_v_type)
+
+// All of the instructions above in one, as each of them would need a lot of code in the interpreter with the debug checks.
+_NO_INLINE_ void GDScriptFunction::_adjust_type(Variant *r_variant, Opcode p_opcode) {
+#define ADJUST_TYPE(m_v_type, m_c_type) \
+	case OPCODE_TYPE_ADJUST_##m_v_type: { \
+		VariantTypeAdjust<m_c_type>::adjust(r_variant); \
+	} break;
+
+	switch (p_opcode) {
+		GDSCRIPT_TYPE_ADJUSTMENTS(ADJUST_TYPE)
+		default:
+			break;
+	}
+#undef ADJUST_TYPE
+}
+#endif // DEBUG_ENABLED
+
+// Which of the operators are part of the interpreter itself, and which ones of the separate functions. See `GDSCRIPT_SEPARATE_OPERATORS`.
+#define NO_OPERATORS(X)
+#ifndef GDSCRIPT_SEPARATE_OPERATORS
+#define INLINED_ARITHMETIC_OPERATORS GDSCRIPT_FAST_ARITHMETIC_OPERATORS
+#define INLINED_INTEGER_DIVISION_OPERATORS GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS
+#define INLINED_COMPARISON_OPERATORS GDSCRIPT_FAST_COMPARISON_OPERATORS
+#elif defined(DEBUG_ENABLED) // They need a lot more code because of the checks.
+#define INLINED_ARITHMETIC_OPERATORS NO_OPERATORS
+#define INLINED_INTEGER_DIVISION_OPERATORS NO_OPERATORS
+#define INLINED_COMPARISON_OPERATORS NO_OPERATORS
+#define SEPARATE_ARITHMETIC_OPERATORS GDSCRIPT_FAST_ARITHMETIC_OPERATORS
+#define SEPARATE_INTEGER_DIVISION_OPERATORS GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS
+#define SEPARATE_COMPARISON_OPERATORS GDSCRIPT_FAST_COMPARISON_OPERATORS
+#else
+#define INLINED_ARITHMETIC_OPERATORS GDSCRIPT_FAST_NUMBER_ARITHMETIC_OPERATORS
+#define INLINED_INTEGER_DIVISION_OPERATORS GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS
+#define INLINED_COMPARISON_OPERATORS GDSCRIPT_FAST_NUMBER_COMPARISON_OPERATORS
+#define SEPARATE_ARITHMETIC_OPERATORS GDSCRIPT_FAST_VECTOR_ARITHMETIC_OPERATORS
+#define SEPARATE_INTEGER_DIVISION_OPERATORS NO_OPERATORS
+#define SEPARATE_COMPARISON_OPERATORS GDSCRIPT_FAST_OTHER_COMPARISON_OPERATORS
+#endif
+
+// Creates an argument from a value of another type, if that's possible. It isn't inlined because every call would need more stack.
+_NO_INLINE_ bool GDScriptFunction::_convert_argument(int p_index, const Variant *p_value, Variant *r_argument, Callable::CallError &r_err) const {
+	const GDScriptDataType &type = argument_types[p_index];
+	if (type.is_type(*p_value, true)) {
+		if (type.kind != GDScriptDataType::BUILTIN) {
+			memnew_placement(r_argument, Variant(*p_value));
+			return true;
+		}
+		if (type.builtin_type == Variant::DICTIONARY && type.has_container_element_types()) {
+			const GDScriptDataType &key_type = type.get_container_element_type_or_variant(0);
+			const GDScriptDataType &value_type = type.get_container_element_type_or_variant(1);
+			Dictionary dict(p_value->operator Dictionary(), key_type.builtin_type, key_type.native_type, key_type.script_type, value_type.builtin_type, value_type.native_type, value_type.script_type);
+			memnew_placement(r_argument, Variant(dict));
+			return true;
+		}
+		if (type.builtin_type == Variant::ARRAY && type.has_container_element_type(0)) {
+			const GDScriptDataType &element_type = type.container_element_types[0];
+			Array array(p_value->operator Array(), element_type.builtin_type, element_type.native_type, element_type.script_type);
+			memnew_placement(r_argument, Variant(array));
+			return true;
+		}
+		Variant variant;
+		Variant::construct(type.builtin_type, variant, &p_value, 1, r_err);
+		if (likely(!r_err.error)) {
+			memnew_placement(r_argument, Variant(variant));
+			return true;
+		}
+	}
+	r_err.error = Callable::CallError::CALL_ERROR_INVALID_ARGUMENT;
+	r_err.argument = p_index;
+	r_err.expected = type.builtin_type;
+	return false;
+}
 
 Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state) {
 	Variant ret;
@@ -1040,23 +1482,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	if (unlikely(++call_depth > MAX_CALL_DEPTH)) {
 		call_depth--;
 #ifdef DEBUG_ENABLED
-		String err_file;
-		if (p_instance && ObjectDB::get_instance(p_instance->owner_id) != nullptr && p_instance->script->is_valid() && !p_instance->script->path.is_empty()) {
-			err_file = p_instance->script->path;
-		} else if (_script) {
-			err_file = _script->path;
-		}
-		if (err_file.is_empty()) {
-			err_file = "<built-in>";
-		}
-		String err_func = name;
-		if (p_instance && ObjectDB::get_instance(p_instance->owner_id) != nullptr && p_instance->script->is_valid() && p_instance->script->local_name != StringName()) {
-			err_func = p_instance->script->local_name.operator String() + "." + err_func;
-		}
-		int err_line = _initial_line;
-		const char *err_text = "Stack overflow. Check for infinite recursion in your script.";
-		_err_print_error(err_func.utf8().get_data(), err_file.utf8().get_data(), err_line, err_text, false, ERR_HANDLER_SCRIPT);
-		GDScriptLanguage::get_singleton()->debug_break(err_text, false);
+		_print_stack_overflow(p_instance);
 #endif
 		r_ret = _get_default_variant_for_data_type(return_type);
 		return;
@@ -1126,39 +1552,10 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				memnew_placement(&stack[i + FIXED_ADDRESSES_MAX], Variant(*p_args[i]));
 				continue;
 			}
-			if (!argument_types[i].is_type(*p_args[i], true)) {
-				r_err.error = Callable::CallError::CALL_ERROR_INVALID_ARGUMENT;
-				r_err.argument = i;
-				r_err.expected = argument_types[i].builtin_type;
+			if (unlikely(!_convert_argument(i, p_args[i], &stack[i + FIXED_ADDRESSES_MAX], r_err))) {
 				call_depth--;
 				r_ret = _get_default_variant_for_data_type(return_type);
 				return;
-			}
-			if (argument_types[i].kind == GDScriptDataType::BUILTIN) {
-				if (argument_types[i].builtin_type == Variant::DICTIONARY && argument_types[i].has_container_element_types()) {
-					const GDScriptDataType &arg_key_type = argument_types[i].get_container_element_type_or_variant(0);
-					const GDScriptDataType &arg_value_type = argument_types[i].get_container_element_type_or_variant(1);
-					Dictionary dict(p_args[i]->operator Dictionary(), arg_key_type.builtin_type, arg_key_type.native_type, arg_key_type.script_type, arg_value_type.builtin_type, arg_value_type.native_type, arg_value_type.script_type);
-					memnew_placement(&stack[i + FIXED_ADDRESSES_MAX], Variant(dict));
-				} else if (argument_types[i].builtin_type == Variant::ARRAY && argument_types[i].has_container_element_type(0)) {
-					const GDScriptDataType &arg_type = argument_types[i].container_element_types[0];
-					Array array(p_args[i]->operator Array(), arg_type.builtin_type, arg_type.native_type, arg_type.script_type);
-					memnew_placement(&stack[i + FIXED_ADDRESSES_MAX], Variant(array));
-				} else {
-					Variant variant;
-					Variant::construct(argument_types[i].builtin_type, variant, &p_args[i], 1, r_err);
-					if (unlikely(r_err.error)) {
-						r_err.error = Callable::CallError::CALL_ERROR_INVALID_ARGUMENT;
-						r_err.argument = i;
-						r_err.expected = argument_types[i].builtin_type;
-						call_depth--;
-						r_ret = _get_default_variant_for_data_type(return_type);
-						return;
-					}
-					memnew_placement(&stack[i + FIXED_ADDRESSES_MAX], Variant(variant));
-				}
-			} else {
-				memnew_placement(&stack[i + FIXED_ADDRESSES_MAX], Variant(*p_args[i]));
 			}
 		}
 		for (int i = non_vararg_arg_count + FIXED_ADDRESSES_MAX; i < _stack_size; i++) {
@@ -1211,7 +1608,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 #define GD_ERR_BREAK(m_cond) \
 	{ \
 		if (unlikely(m_cond)) { \
-			_err_print_error(FUNCTION_STR, __FILE__, __LINE__, "Condition ' " _STR(m_cond) " ' is true. Breaking..:"); \
+			_print_break_error(__LINE__, "Condition ' " _STR(m_cond) " ' is true. Breaking..:"); \
 			OPCODE_BREAK; \
 		} \
 	}
@@ -1224,16 +1621,8 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	{ \
 		const uint32_t address = _code_ptr[ip + 1 + (m_code_ofs)]; \
 		const uint32_t address_type = address & ADDR_TYPE_MASK; \
-		if (unlikely(address_type >= ADDR_TYPE_MAX)) { \
-			err_text = "Bad address type."; \
-			OPCODE_BREAK; \
-		} \
-		if (unlikely(address - address_type >= variant_address_limits[address_type])) { \
-			if (address_type == ADDR_TYPE_MEMBER && !p_instance) { \
-				err_text = "Cannot access member without instance."; \
-			} else { \
-				err_text = "Bad address index."; \
-			} \
+		if (unlikely(address_type >= ADDR_TYPE_MAX || address - address_type >= variant_address_limits[address_type])) { \
+			_set_address_error(err_text, address_type, p_instance); \
 			OPCODE_BREAK; \
 		} \
 		m_v = reinterpret_cast<Variant *>(variant_addresses[address_type] + address); \
@@ -1287,6 +1676,16 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 		reinterpret_cast<uintptr_t>(p_instance ? p_instance->members.ptrw() : nullptr) - ADDR_TYPE_MEMBER,
 	};
 
+#ifdef GDSCRIPT_SEPARATE_OPERATORS
+	OperatorsState operators_state;
+	operators_state.line = &line;
+#ifdef DEBUG_ENABLED
+	operators_state.variant_address_limits = variant_address_limits;
+	operators_state.instance = p_instance;
+	operators_state.err_text = &err_text;
+#endif
+#endif
+
 #ifdef DEBUG_ENABLED
 	OPCODE_WHILE(_code_ptr.get_index(ip) < _code_size) {
 		int last_opcode = _code_ptr[ip];
@@ -1334,13 +1733,13 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 					if (unlikely(!op_func)) {
 #ifdef DEBUG_ENABLED
-						err_text = "Invalid operands '" + Variant::get_type_name(a->get_type()) + "' and '" + Variant::get_type_name(b->get_type()) + "' in operator '" + Variant::get_operator_name(op) + "'.";
+						err_text = _get_operands_error(op, a, b);
 #endif
 						initializer_mutex.unlock();
 						OPCODE_BREAK;
 					} else {
 						Variant::Type ret_type = Variant::get_operator_return_type(op, a_type, b_type);
-						VariantInternal::initialize(dst, ret_type);
+						_initialize_rarely(dst, ret_type);
 						op_func(a, b, dst);
 
 						// Check again in case another thread already set it.
@@ -1372,13 +1771,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 #endif
 #ifdef DEBUG_ENABLED
 					if (!valid) {
-						if (ret.get_type() == Variant::STRING) {
-							//return a string when invalid with the error
-							err_text = ret;
-							err_text += " in operator '" + Variant::get_operator_name(op) + "'.";
-						} else {
-							err_text = "Invalid operands '" + Variant::get_type_name(a->get_type()) + "' and '" + Variant::get_type_name(b->get_type()) + "' in operator '" + Variant::get_operator_name(op) + "'.";
-						}
+						err_text = _get_operands_error(op, a, b, &ret);
 						OPCODE_BREAK;
 					}
 					*dst = ret;
@@ -1433,7 +1826,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	} \
 	DISPATCH_OPCODE;
 
-			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(OPCODES_FAST_ARITHMETIC)
+			INLINED_ARITHMETIC_OPERATORS(OPCODES_FAST_ARITHMETIC)
 
 // Division by zero is an error, and dividing the minimum value by -1 overflows (which is trapped by some CPUs).
 #ifdef DEBUG_ENABLED
@@ -1476,7 +1869,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	} \
 	DISPATCH_OPCODE;
 
-			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(OPCODES_FAST_INTEGER_DIVISION)
+			INLINED_INTEGER_DIVISION_OPERATORS(OPCODES_FAST_INTEGER_DIVISION)
 
 #define OPCODES_FAST_COMPARISON(m_name, m_op, m_left, m_right, m_expression) \
 	OPCODE(OPCODE_OPERATOR_FAST_##m_name) { \
@@ -1513,12 +1906,14 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	} \
 	DISPATCH_OPCODE;
 
-			GDSCRIPT_FAST_COMPARISON_OPERATORS(OPCODES_FAST_COMPARISON)
+			INLINED_COMPARISON_OPERATORS(OPCODES_FAST_COMPARISON)
+
+#define USE_GENERIC_OPERATOR goto generic_operator
 
 // Same as the ones above, except that the types of the operands have to be checked first.
 #define CHECK_OPERAND_TYPES(m_left, m_right) \
 	if (unlikely(a->get_type() != Variant::m_left || b->get_type() != Variant::m_right)) { \
-		goto generic_operator; \
+		USE_GENERIC_OPERATOR; \
 	}
 
 #define OPCODES_GUARDED_ARITHMETIC(m_name, m_op, m_left, m_right, m_result, m_expression) \
@@ -1537,7 +1932,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
 		[[maybe_unused]] const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
 		if (unlikely(!(m_check))) { \
-			goto generic_operator; \
+			USE_GENERIC_OPERATOR; \
 		} \
 		const auto result = m_expression; \
 		GET_VARIANT_PTR(dst, 2); \
@@ -1554,7 +1949,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 		const auto l = *VariantInternal::OP_GET_##m_left((const Variant *)a); \
 		[[maybe_unused]] const auto r = *VariantInternal::OP_GET_##m_right((const Variant *)b); \
 		if (unlikely(!(m_check))) { \
-			goto generic_operator; \
+			USE_GENERIC_OPERATOR; \
 		} \
 		const auto result = m_expression; \
 		GET_VARIANT_PTR(dst, 2); \
@@ -1567,8 +1962,8 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	} \
 	DISPATCH_OPCODE;
 
-			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(OPCODES_GUARDED_ARITHMETIC)
-			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(OPCODES_GUARDED_INTEGER_DIVISION)
+			INLINED_ARITHMETIC_OPERATORS(OPCODES_GUARDED_ARITHMETIC)
+			INLINED_INTEGER_DIVISION_OPERATORS(OPCODES_GUARDED_INTEGER_DIVISION)
 
 #define OPCODES_GUARDED_COMPARISON(m_name, m_op, m_left, m_right, m_expression) \
 	OPCODE(OPCODE_OPERATOR_GUARDED_##m_name) { \
@@ -1610,7 +2005,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	} \
 	DISPATCH_OPCODE;
 
-			GDSCRIPT_FAST_COMPARISON_OPERATORS(OPCODES_GUARDED_COMPARISON)
+			INLINED_COMPARISON_OPERATORS(OPCODES_GUARDED_COMPARISON)
 
 #define OPCODES_OBJECT_EQUALITY(m_name, m_op, m_equal) \
 	OPCODE(OPCODE_OPERATOR_GUARDED_##m_name) { \
@@ -1618,7 +2013,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 		GET_VARIANT_PTR(a, 0); \
 		GET_VARIANT_PTR(b, 1); \
 		if (unlikely(!_is_object_or_null(a) || !_is_object_or_null(b))) { \
-			goto generic_operator; \
+			USE_GENERIC_OPERATOR; \
 		} \
 		const bool result = _is_same_object(a, b) == m_equal; \
 		GET_VARIANT_PTR(dst, 2); \
@@ -1636,7 +2031,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 		GET_VARIANT_PTR(a, 0); \
 		GET_VARIANT_PTR(b, 1); \
 		if (unlikely(!_is_object_or_null(a) || !_is_object_or_null(b))) { \
-			goto generic_operator; \
+			USE_GENERIC_OPERATOR; \
 		} \
 		const bool result = _is_same_object(a, b) == m_equal; \
 		GET_VARIANT_PTR(dst, 2); \
@@ -1652,7 +2047,9 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	} \
 	DISPATCH_OPCODE;
 
+#ifndef GDSCRIPT_SEPARATE_OPERATORS
 			GDSCRIPT_OBJECT_EQUALITY_OPERATORS(OPCODES_OBJECT_EQUALITY)
+#endif
 
 #define OPCODES_STRING_CONCATENATION(m_name, m_size, m_left_is_unused, m_check_types) \
 	OPCODE(OPCODE_##m_name) { \
@@ -1698,7 +2095,9 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 			// The temporary isn't updated when it's assigned right away, because having another reference to the string would
 			// prevent from appending to it later. It isn't used after that.
+#ifndef GDSCRIPT_SEPARATE_OPERATORS
 			GDSCRIPT_STRING_CONCATENATIONS(OPCODES_STRING_CONCATENATION)
+#endif
 
 			OPCODE(OPCODE_TYPE_TEST_BUILTIN) {
 				CHECK_SPACE(4);
@@ -1850,29 +2249,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 #endif
 #ifdef DEBUG_ENABLED
 				if (!valid) {
-					if (dst->is_read_only()) {
-						err_text = "Invalid assignment on read-only value (on base: '" + _get_var_type(dst) + "').";
-					} else {
-						Object *obj = dst->get_validated_object();
-						String v = index->operator String();
-						bool read_only_property = false;
-						if (obj) {
-							read_only_property = ClassDB::has_property(obj->get_class_name(), v) && (ClassDB::get_property_setter(obj->get_class_name(), v) == StringName());
-						}
-						if (read_only_property) {
-							err_text = vformat(R"(Cannot set value into property "%s" (on base "%s") because it is read-only.)", v, _get_var_type(dst));
-						} else {
-							if (!v.is_empty()) {
-								v = "'" + v + "'";
-							} else {
-								v = "of type '" + _get_var_type(index) + "'";
-							}
-							err_text = "Invalid assignment of property or key " + v + " with value of type '" + _get_var_type(value) + "' on a base object of type '" + _get_var_type(dst) + "'.";
-							if (err_code == Variant::VariantSetError::SET_INDEXED_ERR) {
-								err_text = "Invalid assignment of index " + v + " (on base: '" + _get_var_type(dst) + "') with value of type '" + _get_var_type(value) + "'.";
-							}
-						}
-					}
+					err_text = _get_set_keyed_error(dst, index, value, err_code);
 					OPCODE_BREAK;
 				}
 #endif
@@ -1896,17 +2273,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (!valid) {
-					if (dst->is_read_only()) {
-						err_text = "Invalid assignment on read-only value (on base: '" + _get_var_type(dst) + "').";
-					} else {
-						String v = index->operator String();
-						if (!v.is_empty()) {
-							v = "'" + v + "'";
-						} else {
-							v = "of type '" + _get_var_type(index) + "'";
-						}
-						err_text = "Invalid assignment of property or key " + v + " with value of type '" + _get_var_type(value) + "' on a base object of type '" + _get_var_type(dst) + "'.";
-					}
+					err_text = _get_set_keyed_validated_error(dst, index, value);
 					OPCODE_BREAK;
 				}
 #endif
@@ -1971,7 +2338,9 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	} \
 	DISPATCH_OPCODE;
 
+#ifndef GDSCRIPT_SEPARATE_OPERATORS
 			GDSCRIPT_FAST_PACKED_ARRAYS(OPCODES_FAST_PACKED_ARRAY)
+#endif
 
 // All of these types are stored right at the beginning of the data of the variant.
 #define OPCODES_FAST_COMPONENT(m_name, m_number, m_variant) \
@@ -1994,7 +2363,60 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	} \
 	DISPATCH_OPCODE;
 
+#ifndef GDSCRIPT_SEPARATE_OPERATORS
 			GDSCRIPT_FAST_COMPONENTS(OPCODES_FAST_COMPONENT)
+#endif
+
+#ifdef GDSCRIPT_SEPARATE_OPERATORS
+#define CASE(m_opcode) case m_opcode:
+#define CASES_FAST_ARITHMETIC(m_name, ...) GDSCRIPT_FAST_ARITHMETIC_OPCODES(CASE, m_name)
+#define CASES_FAST_COMPARISON(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(CASE, m_name)
+#define CASES_GUARDED_ARITHMETIC(m_name, ...) GDSCRIPT_GUARDED_ARITHMETIC_OPCODES(CASE, m_name)
+#define CASES_GUARDED_COMPARISON(m_name, ...) GDSCRIPT_GUARDED_COMPARISON_OPCODES(CASE, m_name)
+#define CASES_STRING_CONCATENATION(m_name, ...) GDSCRIPT_STRING_CONCATENATION_OPCODES(CASE, m_name)
+#define CASES_FAST_PACKED_ARRAY(m_name, ...) GDSCRIPT_FAST_PACKED_ARRAY_OPCODES(CASE, m_name)
+#define CASES_FAST_COMPONENT(m_name, ...) GDSCRIPT_FAST_COMPONENT_OPCODES(CASE, m_name)
+#define CASES_PACKED_ARRAY_ITERATION(m_var_type, ...) \
+	CASE(OPCODE_ITERATE_BEGIN_PACKED_##m_var_type##_ARRAY) \
+	CASE(OPCODE_ITERATE_PACKED_##m_var_type##_ARRAY)
+#define RUN_OPERATORS(m_function) \
+	{ \
+		int *next = m_function(ip, variant_addresses, operators_state); \
+		if (unlikely(!next)) { \
+			goto operators_stopped; \
+		} \
+		ip = next; /* It isn't passed by reference, so that it can be kept in a register. */ \
+	} \
+	DISPATCH_OPCODE;
+			// clang-format off
+			SEPARATE_ARITHMETIC_OPERATORS(CASES_FAST_ARITHMETIC)
+			SEPARATE_INTEGER_DIVISION_OPERATORS(CASES_FAST_ARITHMETIC)
+			SEPARATE_COMPARISON_OPERATORS(CASES_FAST_COMPARISON)
+			RUN_OPERATORS(_run_typed_operators)
+
+			SEPARATE_ARITHMETIC_OPERATORS(CASES_GUARDED_ARITHMETIC)
+			SEPARATE_INTEGER_DIVISION_OPERATORS(CASES_GUARDED_ARITHMETIC)
+			SEPARATE_COMPARISON_OPERATORS(CASES_GUARDED_COMPARISON)
+			GDSCRIPT_OBJECT_EQUALITY_OPERATORS(CASES_GUARDED_COMPARISON)
+			RUN_OPERATORS(_run_untyped_operators)
+
+			GDSCRIPT_STRING_CONCATENATIONS(CASES_STRING_CONCATENATION)
+			GDSCRIPT_FAST_PACKED_ARRAYS(CASES_FAST_PACKED_ARRAY)
+			GDSCRIPT_FAST_COMPONENTS(CASES_FAST_COMPONENT)
+			GDSCRIPT_PACKED_ARRAY_ITERATIONS(CASES_PACKED_ARRAY_ITERATION)
+			RUN_OPERATORS(_run_element_operators)
+			// clang-format on
+
+		operators_stopped:
+			ip = operators_state.stopped_at;
+			if (!operators_state.failed) {
+				goto generic_operator;
+			}
+#ifdef DEBUG_ENABLED
+			last_opcode = _code_ptr[ip];
+#endif
+			OPCODE_BREAK;
+#endif // GDSCRIPT_SEPARATE_OPERATORS
 
 			OPCODE(OPCODE_SET_INDEXED_FAST_ARRAY) {
 				CHECK_SPACE(5);
@@ -2036,17 +2458,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (oob) {
-					if (dst->is_read_only()) {
-						err_text = "Invalid assignment on read-only value (on base: '" + _get_var_type(dst) + "').";
-					} else {
-						String v = index->operator String();
-						if (!v.is_empty()) {
-							v = "'" + v + "'";
-						} else {
-							v = "of type '" + _get_var_type(index) + "'";
-						}
-						err_text = "Out of bounds set index " + v + " (on base: '" + _get_var_type(dst) + "')";
-					}
+					err_text = _get_set_indexed_error(dst, index);
 					OPCODE_BREAK;
 				}
 #endif
@@ -2101,16 +2513,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 #endif
 #ifdef DEBUG_ENABLED
 				if (!valid) {
-					String v = index->operator String();
-					if (!v.is_empty()) {
-						v = "'" + v + "'";
-					} else {
-						v = "of type '" + _get_var_type(index) + "'";
-					}
-					err_text = "Invalid access to property or key " + v + " on a base object of type '" + _get_var_type(src) + "'.";
-					if (err_code == Variant::VariantGetError::GET_INDEXED_ERR) {
-						err_text = "Invalid access of index " + v + " on a base object of type: '" + _get_var_type(src) + "'.";
-					}
+					err_text = _get_get_keyed_error(src, index, err_code);
 					OPCODE_BREAK;
 				}
 				*dst = ret;
@@ -2140,13 +2543,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 #endif
 #ifdef DEBUG_ENABLED
 				if (!valid) {
-					String v = key->operator String();
-					if (!v.is_empty()) {
-						v = "'" + v + "'";
-					} else {
-						v = "of type '" + _get_var_type(key) + "'";
-					}
-					err_text = "Invalid access to property or key " + v + " on a base object of type '" + _get_var_type(src) + "'.";
+					err_text = _get_get_keyed_error(src, key, Variant::VariantGetError::GET_KEYED_ERR);
 					OPCODE_BREAK;
 				}
 				*dst = ret;
@@ -2193,13 +2590,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (oob) {
-					String v = index->operator String();
-					if (!v.is_empty()) {
-						v = "'" + v + "'";
-					} else {
-						v = "of type '" + _get_var_type(index) + "'";
-					}
-					err_text = "Out of bounds get index " + v + " (on base: '" + _get_var_type(src) + "')";
+					err_text = _get_get_indexed_error(src, index);
 					OPCODE_BREAK;
 				}
 #endif
@@ -2289,20 +2680,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (!valid) {
-					if (dst->is_read_only()) {
-						err_text = "Invalid assignment on read-only value (on base: '" + _get_var_type(dst) + "').";
-					} else {
-						Object *obj = dst->get_validated_object();
-						bool read_only_property = false;
-						if (obj) {
-							read_only_property = ClassDB::has_property(obj->get_class_name(), *index) && (ClassDB::get_property_setter(obj->get_class_name(), *index) == StringName());
-						}
-						if (read_only_property) {
-							err_text = vformat(R"(Cannot set value into property "%s" (on base "%s") because it is read-only.)", String(*index), _get_var_type(dst));
-						} else {
-							err_text = "Invalid assignment of property or key '" + String(*index) + "' with value of type '" + _get_var_type(value) + "' on a base object of type '" + _get_var_type(dst) + "'.";
-						}
-					}
+					err_text = _get_set_named_error(dst, *index, value);
 					OPCODE_BREAK;
 				}
 #endif
@@ -2364,7 +2742,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 										entry->method->validated_call(obj, nullptr, dst);
 									} else {
 										Variant ret;
-										VariantInternal::initialize(&ret, type);
+										_initialize_rarely(&ret, type);
 										entry->method->validated_call(obj, nullptr, &ret);
 										*dst = std::move(ret);
 									}
@@ -2429,7 +2807,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 #endif
 #ifdef DEBUG_ENABLED
 				if (!valid) {
-					err_text = "Invalid access to property or key '" + index->operator String() + "' on a base object of type '" + _get_var_type(src) + "'.";
+					err_text = _get_get_named_error(src, *index);
 					OPCODE_BREAK;
 				}
 				*dst = ret;
@@ -2501,7 +2879,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				if (likely(entry)) {
 					const Variant::Type type = entry->method->get_argument_type(-1);
 					if (unlikely(dst->get_type() != type)) {
-						VariantInternal::initialize(dst, type);
+						_initialize_rarely(dst, type);
 					}
 					entry->method->validated_call(p_instance->owner, nullptr, dst);
 					ip += 4;
@@ -2615,8 +2993,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 						Variant::construct(var_type, *dst, const_cast<const Variant **>(&src), 1, ce);
 					} else {
 #ifdef DEBUG_ENABLED
-						err_text = "Trying to assign value of type '" + Variant::get_type_name(src->get_type()) +
-								"' to a variable of type '" + Variant::get_type_name(var_type) + "'.";
+						err_text = _get_assign_error(Variant::get_type_name(src->get_type()), Variant::get_type_name(var_type));
 						OPCODE_BREAK;
 					}
 				} else {
@@ -2657,8 +3034,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				if (src->get_type() != Variant::ARRAY) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to assign a value of type "%s" to a variable of type "Array[%s]".)",
-							_get_var_type(src), _get_element_type(builtin_type, native_type, *script_type));
+					err_text = _get_assign_array_error("a value", src, builtin_type, native_type, *script_type);
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -2667,8 +3043,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				if (unlikely(!_is_container_type(ArrayInternal::get_type(*array), builtin_type, native_type, *script_type))) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to assign an array of type "%s" to a variable of type "Array[%s]".)",
-							_get_var_type(src), _get_element_type(builtin_type, native_type, *script_type));
+					err_text = _get_assign_array_error("an array", src, builtin_type, native_type, *script_type);
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -2698,9 +3073,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				if (src->get_type() != Variant::DICTIONARY) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to assign a value of type "%s" to a variable of type "Dictionary[%s, %s]".)",
-							_get_var_type(src), _get_element_type(key_builtin_type, key_native_type, *key_script_type),
-							_get_element_type(value_builtin_type, value_native_type, *value_script_type));
+					err_text = _get_assign_dictionary_error("a value", src, key_builtin_type, key_native_type, *key_script_type, value_builtin_type, value_native_type, *value_script_type);
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -2710,9 +3083,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				if (unlikely(!_is_container_type(dictionary->get_key_validator(), key_builtin_type, key_native_type, *key_script_type) ||
 							!_is_container_type(dictionary->get_value_validator(), value_builtin_type, value_native_type, *value_script_type))) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to assign a dictionary of type "%s" to a variable of type "Dictionary[%s, %s]".)",
-							_get_var_type(src), _get_element_type(key_builtin_type, key_native_type, *key_script_type),
-							_get_element_type(value_builtin_type, value_native_type, *value_script_type));
+					err_text = _get_assign_dictionary_error("a dictionary", src, key_builtin_type, key_native_type, *key_script_type, value_builtin_type, value_native_type, *value_script_type);
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -2733,8 +3104,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				GDScriptNativeClass *nc = Object::cast_to<GDScriptNativeClass>(type->operator Object *());
 				GD_ERR_BREAK(!nc);
 				if (src->get_type() != Variant::OBJECT && src->get_type() != Variant::NIL) {
-					err_text = "Trying to assign value of type '" + Variant::get_type_name(src->get_type()) +
-							"' to a variable of type '" + nc->get_name() + "'.";
+					err_text = _get_assign_error(Variant::get_type_name(src->get_type()), nc->get_name());
 					OPCODE_BREAK;
 				}
 
@@ -2747,8 +3117,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 					}
 
 					if (src_obj && !ClassDB::is_parent_class(src_obj->get_class_name(), nc->get_name())) {
-						err_text = "Trying to assign value of type '" + src_obj->get_class_name() +
-								"' to a variable of type '" + nc->get_name() + "'.";
+						err_text = _get_assign_error(src_obj->get_class_name(), nc->get_name());
 						OPCODE_BREAK;
 					}
 				}
@@ -2771,7 +3140,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				GD_ERR_BREAK(!base_type);
 
 				if (src->get_type() != Variant::OBJECT && src->get_type() != Variant::NIL) {
-					err_text = "Trying to assign a non-object value to a variable of type '" + base_type->get_path().get_file() + "'.";
+					err_text = _get_assign_non_object_error(base_type);
 					OPCODE_BREAK;
 				}
 
@@ -2786,14 +3155,12 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 					if (val_obj) { // src is not null
 						ScriptInstance *scr_inst = val_obj->get_script_instance();
 						if (!scr_inst) {
-							err_text = "Trying to assign value of type '" + val_obj->get_class_name() +
-									"' to a variable of type '" + base_type->get_path().get_file() + "'.";
+							err_text = _get_assign_error(val_obj->get_class_name(), _get_script_file(base_type));
 							OPCODE_BREAK;
 						}
 
 						if (!GDScriptInstance::has_script(val_obj, base_type)) {
-							err_text = "Trying to assign value of type '" + val_obj->get_script_instance()->get_script()->get_path().get_file() +
-									"' to a variable of type '" + base_type->get_path().get_file() + "'.";
+							err_text = _get_assign_error(_get_script_file(val_obj->get_script_instance()->get_script().ptr()), _get_script_file(base_type));
 							OPCODE_BREAK;
 						}
 					}
@@ -2882,7 +3249,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 					OPCODE_BREAK;
 				}
 				if (src->get_type() != Variant::OBJECT && src->get_type() != Variant::NIL) {
-					err_text = "Trying to assign a non-object value to a variable of type '" + base_type->get_path().get_file() + "'.";
+					err_text = _get_assign_non_object_error(base_type);
 					OPCODE_BREAK;
 				}
 #endif
@@ -2989,7 +3356,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 						continue;
 					}
 					if (builtin_type != Variant::NIL && builtin_type != Variant::OBJECT) {
-						VariantInternal::initialize(&elements[i], builtin_type);
+						_initialize_rarely(&elements[i], builtin_type);
 					}
 					// Use .set instead of operator[] to handle type conversion / validation.
 					array.set(i, element);
@@ -3103,9 +3470,9 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				Variant temp_ret;
 				Callable::CallError err;
+				_call_method(base, *methodname, _inline_caches_ptr[_code_ptr[ip + 3]], (const Variant **)argptrs, argc, temp_ret, err);
 				if (call_ret) {
 					GET_INSTRUCTION_ARG(ret, argc + 1);
-					_call_method(base, *methodname, _inline_caches_ptr[_code_ptr[ip + 3]], (const Variant **)argptrs, argc, temp_ret, err);
 #ifdef DEBUG_ENABLED
 					if (unlikely(err.error != Callable::CallError::CALL_OK)) {
 						*ret = temp_ret; // It can contain the error message, which is needed below.
@@ -3141,58 +3508,15 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 						}
 					}
 #endif
-				} else {
-					_call_method(base, *methodname, _inline_caches_ptr[_code_ptr[ip + 3]], (const Variant **)argptrs, argc, temp_ret, err);
 				}
 #ifdef DEBUG_ENABLED
 
 				if (GDScriptLanguage::get_singleton()->profiling) {
-					uint64_t t_taken = OS::get_singleton()->get_ticks_usec() - call_time;
-					if (GDScriptLanguage::get_singleton()->profile_native_calls && _profile_count_as_native(base_obj, *methodname)) {
-						_profile_native_call(t_taken, *methodname, base_class);
-					}
-					function_call_time += t_taken;
+					function_call_time += _profile_method_call(base_obj, base_class, *methodname, call_time);
 				}
 
 				if (err.error != Callable::CallError::CALL_OK) {
-					String methodstr = *methodname;
-					String basestr = _get_var_type(base);
-					bool is_callable = false;
-
-					if (methodstr == "call") {
-						if (argc >= 1 && base->get_type() != Variant::CALLABLE) {
-							methodstr = String(*argptrs[0]) + " (via call)";
-							if (err.error == Callable::CallError::CALL_ERROR_INVALID_ARGUMENT) {
-								err.argument += 1;
-							}
-						} else {
-							methodstr = base->operator String() + " (Callable)";
-							is_callable = true;
-						}
-					} else if (methodstr == "free") {
-						if (err.error == Callable::CallError::CALL_ERROR_INVALID_METHOD) {
-							if (base->is_ref_counted()) {
-								err_text = "Attempted to free a RefCounted object.";
-								OPCODE_BREAK;
-							} else if (base->get_type() == Variant::OBJECT) {
-								err_text = "Attempted to free a locked object (calling or emitting).";
-								OPCODE_BREAK;
-							}
-						}
-					} else if (methodstr == "call_recursive" && basestr == "TreeItem") {
-						if (argc >= 1) {
-							methodstr = String(*argptrs[0]) + " (via TreeItem.call_recursive)";
-							if (err.error == Callable::CallError::CALL_ERROR_INVALID_ARGUMENT) {
-								err.argument += 1;
-							}
-						}
-					}
-
-					if (is_callable) {
-						err_text = _get_callable_call_error(vformat("function '%s'", methodstr), *base, (const Variant **)argptrs, argc, temp_ret, err);
-					} else {
-						err_text = _get_call_error(vformat("function '%s' in base '%s'", methodstr, basestr), (const Variant **)argptrs, argc, temp_ret, err);
-					}
+					err_text = _get_method_call_error(*methodname, base, (const Variant **)argptrs, argc, temp_ret, err);
 					OPCODE_BREAK;
 				}
 #endif // DEBUG_ENABLED
@@ -3257,34 +3581,11 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 #ifdef DEBUG_ENABLED
 
 				if (GDScriptLanguage::get_singleton()->profiling && GDScriptLanguage::get_singleton()->profile_native_calls) {
-					uint64_t t_taken = OS::get_singleton()->get_ticks_usec() - call_time;
-					_profile_native_call(t_taken, method->get_name(), method->get_instance_class());
-					function_call_time += t_taken;
+					function_call_time += _profile_method_call(method, call_time);
 				}
 
 				if (err.error != Callable::CallError::CALL_OK) {
-					String methodstr = method->get_name();
-					String basestr = _get_var_type(base);
-
-					if (methodstr == "call") {
-						if (argc >= 1) {
-							methodstr = String(*argptrs[0]) + " (via call)";
-							if (err.error == Callable::CallError::CALL_ERROR_INVALID_ARGUMENT) {
-								err.argument += 1;
-							}
-						}
-					} else if (methodstr == "free") {
-						if (err.error == Callable::CallError::CALL_ERROR_INVALID_METHOD) {
-							if (base->is_ref_counted()) {
-								err_text = "Attempted to free a RefCounted object.";
-								OPCODE_BREAK;
-							} else if (base->get_type() == Variant::OBJECT) {
-								err_text = "Attempted to free a locked object (calling or emitting).";
-								OPCODE_BREAK;
-							}
-						}
-					}
-					err_text = _get_call_error("function '" + methodstr + "' in base '" + basestr + "'", (const Variant **)argptrs, argc, temp_ret, err);
+					err_text = _get_method_bind_call_error(method, base, (const Variant **)argptrs, argc, temp_ret, err);
 					OPCODE_BREAK;
 				}
 #endif
@@ -3319,7 +3620,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (err.error != Callable::CallError::CALL_OK) {
-					err_text = _get_call_error("static function '" + methodname->operator String() + "' in type '" + Variant::get_type_name(builtin_type) + "'", argptrs, argc, *ret, err);
+					err_text = _get_static_call_error(*methodname, Variant::get_type_name(builtin_type), argptrs, argc, *ret, err);
 					OPCODE_BREAK;
 				}
 #endif
@@ -3358,14 +3659,12 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (GDScriptLanguage::get_singleton()->profiling && GDScriptLanguage::get_singleton()->profile_native_calls) {
-					uint64_t t_taken = OS::get_singleton()->get_ticks_usec() - call_time;
-					_profile_native_call(t_taken, method->get_name(), method->get_instance_class());
-					function_call_time += t_taken;
+					function_call_time += _profile_method_call(method, call_time);
 				}
 #endif
 
 				if (err.error != Callable::CallError::CALL_OK) {
-					err_text = _get_call_error("static function '" + method->get_name().operator String() + "' in type '" + method->get_instance_class().operator String() + "'", argptrs, argc, *ret, err);
+					err_text = _get_static_call_error(method->get_name(), method->get_instance_class(), argptrs, argc, *ret, err);
 					OPCODE_BREAK;
 				}
 
@@ -3401,9 +3700,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (GDScriptLanguage::get_singleton()->profiling && GDScriptLanguage::get_singleton()->profile_native_calls) {
-					uint64_t t_taken = OS::get_singleton()->get_ticks_usec() - call_time;
-					_profile_native_call(t_taken, method->get_name(), method->get_instance_class());
-					function_call_time += t_taken;
+					function_call_time += _profile_method_call(method, call_time);
 				}
 #endif
 
@@ -3439,9 +3736,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (GDScriptLanguage::get_singleton()->profiling && GDScriptLanguage::get_singleton()->profile_native_calls) {
-					uint64_t t_taken = OS::get_singleton()->get_ticks_usec() - call_time;
-					_profile_native_call(t_taken, method->get_name(), method->get_instance_class());
-					function_call_time += t_taken;
+					function_call_time += _profile_method_call(method, call_time);
 				}
 #endif
 
@@ -3493,9 +3788,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (GDScriptLanguage::get_singleton()->profiling && GDScriptLanguage::get_singleton()->profile_native_calls) {
-					uint64_t t_taken = OS::get_singleton()->get_ticks_usec() - call_time;
-					_profile_native_call(t_taken, method->get_name(), method->get_instance_class());
-					function_call_time += t_taken;
+					function_call_time += _profile_method_call(method, call_time);
 				}
 #endif
 
@@ -3545,9 +3838,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (GDScriptLanguage::get_singleton()->profiling && GDScriptLanguage::get_singleton()->profile_native_calls) {
-					uint64_t t_taken = OS::get_singleton()->get_ticks_usec() - call_time;
-					_profile_native_call(t_taken, method->get_name(), method->get_instance_class());
-					function_call_time += t_taken;
+					function_call_time += _profile_method_call(method, call_time);
 				}
 #endif
 
@@ -3599,13 +3890,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (err.error != Callable::CallError::CALL_OK) {
-					String methodstr = _global_names_ptr[_code_ptr[ip + 2]];
-					if (dst->get_type() == Variant::STRING && !dst->operator String().is_empty()) {
-						// Call provided error string.
-						err_text = vformat(R"*(Error calling utility function "%s()": %s)*", methodstr, *dst);
-					} else {
-						err_text = _get_call_error(vformat(R"*(utility function "%s()")*", methodstr), (const Variant **)argptrs, argc, *dst, err);
-					}
+					err_text = _get_utility_call_error("utility function", _global_names_ptr[_code_ptr[ip + 2]], (const Variant **)argptrs, argc, *dst, err);
 					OPCODE_BREAK;
 				}
 #endif
@@ -3656,13 +3941,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 				if (err.error != Callable::CallError::CALL_OK) {
-					String methodstr = gds_utilities_names[_code_ptr[ip + 2]];
-					if (dst->get_type() == Variant::STRING && !dst->operator String().is_empty()) {
-						// Call provided error string.
-						err_text = vformat(R"*(Error calling GDScript utility function "%s()": %s)*", methodstr, *dst);
-					} else {
-						err_text = _get_call_error(vformat(R"*(GDScript utility function "%s()")*", methodstr), (const Variant **)argptrs, argc, *dst, err);
-					}
+					err_text = _get_utility_call_error("GDScript utility function", gds_utilities_names[_code_ptr[ip + 2]], (const Variant **)argptrs, argc, *dst, err);
 					OPCODE_BREAK;
 				}
 #endif
@@ -3705,7 +3984,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 					}
 
 					if (unlikely(err.error != Callable::CallError::CALL_OK)) {
-						err_text = _get_call_error("function '" + String(*methodname) + "'", (const Variant **)argptrs, argc, *dst, err);
+						err_text = _get_function_call_error(*methodname, (const Variant **)argptrs, argc, *dst, err);
 						OPCODE_BREAK;
 					}
 
@@ -3749,8 +4028,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				}
 
 				if (err.error != Callable::CallError::CALL_OK) {
-					String methodstr = *methodname;
-					err_text = _get_call_error("function '" + methodstr + "'", (const Variant **)argptrs, argc, *dst, err);
+					err_text = _get_function_call_error(*methodname, (const Variant **)argptrs, argc, *dst, err);
 
 					OPCODE_BREAK;
 				}
@@ -4042,8 +4320,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 						Variant::construct(ret_type, r_ret, const_cast<const Variant **>(&r), 1, ce);
 					} else {
 #ifdef DEBUG_ENABLED
-						err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
-								_get_var_type(r), Variant::get_type_name(ret_type));
+						err_text = _get_return_error(r, Variant::get_type_name(ret_type));
 #endif // DEBUG_ENABLED
 
 						// Construct a base type anyway so type constraints are met.
@@ -4072,8 +4349,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				if (r->get_type() != Variant::ARRAY) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "Array[%s]".)",
-							_get_var_type(r), Variant::get_type_name(builtin_type));
+					err_text = _get_return_array_error(r, builtin_type, StringName(), Variant());
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -4082,8 +4358,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				if (unlikely(!_is_container_type(ArrayInternal::get_type(*array), builtin_type, native_type, *script_type))) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "Array[%s]".)",
-							_get_var_type(r), _get_element_type(builtin_type, native_type, *script_type));
+					err_text = _get_return_array_error(r, builtin_type, native_type, *script_type);
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -4114,9 +4389,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				if (r->get_type() != Variant::DICTIONARY) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "Dictionary[%s, %s]".)",
-							_get_var_type(r), _get_element_type(key_builtin_type, key_native_type, *key_script_type),
-							_get_element_type(value_builtin_type, value_native_type, *value_script_type));
+					err_text = _get_return_dictionary_error(r, key_builtin_type, key_native_type, *key_script_type, value_builtin_type, value_native_type, *value_script_type);
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -4126,9 +4399,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				if (unlikely(!_is_container_type(dictionary->get_key_validator(), key_builtin_type, key_native_type, *key_script_type) ||
 							!_is_container_type(dictionary->get_value_validator(), value_builtin_type, value_native_type, *value_script_type))) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "Dictionary[%s, %s]".)",
-							_get_var_type(r), _get_element_type(key_builtin_type, key_native_type, *key_script_type),
-							_get_element_type(value_builtin_type, value_native_type, *value_script_type));
+					err_text = _get_return_dictionary_error(r, key_builtin_type, key_native_type, *key_script_type, value_builtin_type, value_native_type, *value_script_type);
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -4151,8 +4422,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				if (r->get_type() != Variant::OBJECT && r->get_type() != Variant::NIL) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
-							_get_var_type(r), nc->get_name());
+					err_text = _get_return_error(r, nc->get_name());
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -4170,8 +4440,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 #endif // DEBUG_ENABLED
 				if (ret_obj && !ClassDB::is_parent_class(ret_obj->get_class_name(), nc->get_name())) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
-							_get_var_type(r), nc->get_name());
+					err_text = _get_return_error(r, nc->get_name());
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -4193,8 +4462,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				if (r->get_type() != Variant::OBJECT && r->get_type() != Variant::NIL) {
 #ifdef DEBUG_ENABLED
-					err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
-							_get_var_type(r), GDScript::debug_get_script_name(Ref<Script>(base_type)));
+					err_text = _get_return_error(r, GDScript::debug_get_script_name(Ref<Script>(base_type)));
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
@@ -4215,16 +4483,14 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 					ScriptInstance *ret_inst = ret_obj->get_script_instance();
 					if (!ret_inst) {
 #ifdef DEBUG_ENABLED
-						err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
-								_get_var_type(r), GDScript::debug_get_script_name(Ref<GDScript>(base_type)));
+						err_text = _get_return_error(r, GDScript::debug_get_script_name(Ref<GDScript>(base_type)));
 #endif // DEBUG_ENABLED
 						OPCODE_BREAK;
 					}
 
 					if (!GDScriptInstance::has_script(ret_obj, base_type)) {
 #ifdef DEBUG_ENABLED
-						err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
-								_get_var_type(r), GDScript::debug_get_script_name(Ref<GDScript>(base_type)));
+						err_text = _get_return_error(r, GDScript::debug_get_script_name(Ref<GDScript>(base_type)));
 #endif // DEBUG_ENABLED
 						OPCODE_BREAK;
 					}
@@ -4541,18 +4807,11 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 			ip = _code_ptr + jumpto; \
 		} \
 	} \
-	DISPATCH_OPCODE
+	DISPATCH_OPCODE;
 
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(BYTE, uint8_t, get_byte_array, INT, int64_t, get_int);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(INT32, int32_t, get_int32_array, INT, int64_t, get_int);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(INT64, int64_t, get_int64_array, INT, int64_t, get_int);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(FLOAT32, float, get_float32_array, FLOAT, double, get_float);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(FLOAT64, double, get_float64_array, FLOAT, double, get_float);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(STRING, String, get_string_array, STRING, String, get_string);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(VECTOR2, Vector2, get_vector2_array, VECTOR2, Vector2, get_vector2);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(VECTOR3, Vector3, get_vector3_array, VECTOR3, Vector3, get_vector3);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(COLOR, Color, get_color_array, COLOR, Color, get_color);
-			OPCODE_ITERATE_BEGIN_PACKED_ARRAY(VECTOR4, Vector4, get_vector4_array, VECTOR4, Vector4, get_vector4);
+#ifndef GDSCRIPT_SEPARATE_OPERATORS
+			GDSCRIPT_PACKED_ARRAY_ITERATIONS(OPCODE_ITERATE_BEGIN_PACKED_ARRAY)
+#endif
 
 			OPCODE(OPCODE_ITERATE_BEGIN_OBJECT) {
 				CHECK_SPACE(4);
@@ -4574,39 +4833,20 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				Object *obj = *VariantInternal::get_object(container);
 #endif
 
+				GET_VARIANT_PTR(iterator, 2);
+
 				*counter = Variant();
-				Array ref = { *counter };
-				Variant vref;
-				VariantInternal::initialize(&vref, Variant::ARRAY);
-				*VariantInternal::get_array(&vref) = ref;
-
-				const Variant *args[] = { &vref };
-
-				Callable::CallError ce;
-				Variant has_next = obj->callp(CoreStringName(_iter_init), args, 1, ce);
-
+				const bool has_next = _iterate_object(obj, CoreStringName(_iter_init), container, counter, iterator, err_text);
 #ifdef DEBUG_ENABLED
-				if (ref.size() != 1 || ce.error != Callable::CallError::CALL_OK) {
-					err_text = vformat(R"(There was an error calling "_iter_next" on iterator object of type %s.)", *container);
+				if (unlikely(!err_text.is_empty())) {
 					OPCODE_BREAK;
 				}
 #endif
-				if (!has_next.booleanize()) {
+				if (!has_next) {
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
 					ip = _code_ptr + jumpto;
 				} else {
-					*counter = ref[0];
-
-					GET_VARIANT_PTR(iterator, 2);
-					*iterator = obj->callp(CoreStringName(_iter_get), (const Variant **)&counter, 1, ce);
-#ifdef DEBUG_ENABLED
-					if (ce.error != Callable::CallError::CALL_OK) {
-						err_text = vformat(R"(There was an error calling "_iter_get" on iterator object of type %s.)", *container);
-						OPCODE_BREAK;
-					}
-#endif
-
 					ip += 5; // Loop again.
 				}
 			}
@@ -4909,7 +5149,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 			}
 			DISPATCH_OPCODE;
 
-#define OPCODE_ITERATE_PACKED_ARRAY(m_var_type, m_elem_type, m_get_func, m_ret_get_func) \
+#define OPCODE_ITERATE_PACKED_ARRAY(m_var_type, m_elem_type, m_get_func, m_var_ret_type, m_ret_type, m_ret_get_func) \
 	OPCODE(OPCODE_ITERATE_PACKED_##m_var_type##_ARRAY) { \
 		CHECK_SPACE(4); \
 		GET_VARIANT_PTR(counter, 0); \
@@ -4927,18 +5167,11 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 			ip = _code_ptr + jumpto; \
 		} \
 	} \
-	DISPATCH_OPCODE
+	DISPATCH_OPCODE;
 
-			OPCODE_ITERATE_PACKED_ARRAY(BYTE, uint8_t, get_byte_array, get_int);
-			OPCODE_ITERATE_PACKED_ARRAY(INT32, int32_t, get_int32_array, get_int);
-			OPCODE_ITERATE_PACKED_ARRAY(INT64, int64_t, get_int64_array, get_int);
-			OPCODE_ITERATE_PACKED_ARRAY(FLOAT32, float, get_float32_array, get_float);
-			OPCODE_ITERATE_PACKED_ARRAY(FLOAT64, double, get_float64_array, get_float);
-			OPCODE_ITERATE_PACKED_ARRAY(STRING, String, get_string_array, get_string);
-			OPCODE_ITERATE_PACKED_ARRAY(VECTOR2, Vector2, get_vector2_array, get_vector2);
-			OPCODE_ITERATE_PACKED_ARRAY(VECTOR3, Vector3, get_vector3_array, get_vector3);
-			OPCODE_ITERATE_PACKED_ARRAY(COLOR, Color, get_color_array, get_color);
-			OPCODE_ITERATE_PACKED_ARRAY(VECTOR4, Vector4, get_vector4_array, get_vector4);
+#ifndef GDSCRIPT_SEPARATE_OPERATORS
+			GDSCRIPT_PACKED_ARRAY_ITERATIONS(OPCODE_ITERATE_PACKED_ARRAY)
+#endif
 
 			OPCODE(OPCODE_ITERATE_OBJECT) {
 				CHECK_SPACE(4);
@@ -4960,36 +5193,17 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				Object *obj = *VariantInternal::get_object(container);
 #endif
 
-				Array ref = { *counter };
-				Variant vref;
-				VariantInternal::initialize(&vref, Variant::ARRAY);
-				*VariantInternal::get_array(&vref) = ref;
+				GET_VARIANT_PTR(iterator, 2);
 
-				const Variant *args[] = { &vref };
-
-				Callable::CallError ce;
-				Variant has_next = obj->callp(CoreStringName(_iter_next), args, 1, ce);
-
+				const bool has_next = _iterate_object(obj, CoreStringName(_iter_next), container, counter, iterator, err_text);
 #ifdef DEBUG_ENABLED
-				if (ref.size() != 1 || ce.error != Callable::CallError::CALL_OK) {
-					err_text = vformat(R"(There was an error calling "_iter_next" on iterator object of type %s.)", *container);
+				if (unlikely(!err_text.is_empty())) {
 					OPCODE_BREAK;
 				}
 #endif
-				if (!has_next.booleanize()) {
+				if (!has_next) {
 					ip += 5; // Finished.
 				} else {
-					*counter = ref[0];
-
-					GET_VARIANT_PTR(iterator, 2);
-					*iterator = obj->callp(CoreStringName(_iter_get), (const Variant **)&counter, 1, ce);
-#ifdef DEBUG_ENABLED
-					if (ce.error != Callable::CallError::CALL_OK) {
-						err_text = vformat(R"(There was an error calling "_iter_get" on iterator object of type %s.)", *container);
-						OPCODE_BREAK;
-					}
-#endif
-
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
 					ip = _code_ptr + jumpto; // Loop again.
@@ -5053,6 +5267,15 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 			}
 			DISPATCH_OPCODE;
 
+#ifdef DEBUG_ENABLED
+			GDSCRIPT_TYPE_ADJUSTMENTS(OPCODE_OF_TYPE_ADJUSTMENT) {
+				CHECK_SPACE(2);
+				GET_VARIANT_PTR(arg, 0);
+				_adjust_type(arg, (Opcode)_code_ptr[ip]);
+				ip += 2;
+			}
+			DISPATCH_OPCODE;
+#else
 #define OPCODE_TYPE_ADJUST(m_v_type, m_c_type) \
 	OPCODE(OPCODE_TYPE_ADJUST_##m_v_type) { \
 		CHECK_SPACE(2); \
@@ -5060,46 +5283,10 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 		VariantTypeAdjust<m_c_type>::adjust(arg); \
 		ip += 2; \
 	} \
-	DISPATCH_OPCODE
+	DISPATCH_OPCODE;
 
-			OPCODE_TYPE_ADJUST(BOOL, bool);
-			OPCODE_TYPE_ADJUST(INT, int64_t);
-			OPCODE_TYPE_ADJUST(FLOAT, double);
-			OPCODE_TYPE_ADJUST(STRING, String);
-			OPCODE_TYPE_ADJUST(VECTOR2, Vector2);
-			OPCODE_TYPE_ADJUST(VECTOR2I, Vector2i);
-			OPCODE_TYPE_ADJUST(RECT2, Rect2);
-			OPCODE_TYPE_ADJUST(RECT2I, Rect2i);
-			OPCODE_TYPE_ADJUST(VECTOR3, Vector3);
-			OPCODE_TYPE_ADJUST(VECTOR3I, Vector3i);
-			OPCODE_TYPE_ADJUST(TRANSFORM2D, Transform2D);
-			OPCODE_TYPE_ADJUST(VECTOR4, Vector4);
-			OPCODE_TYPE_ADJUST(VECTOR4I, Vector4i);
-			OPCODE_TYPE_ADJUST(PLANE, Plane);
-			OPCODE_TYPE_ADJUST(QUATERNION, Quaternion);
-			OPCODE_TYPE_ADJUST(AABB, AABB);
-			OPCODE_TYPE_ADJUST(BASIS, Basis);
-			OPCODE_TYPE_ADJUST(TRANSFORM3D, Transform3D);
-			OPCODE_TYPE_ADJUST(PROJECTION, Projection);
-			OPCODE_TYPE_ADJUST(COLOR, Color);
-			OPCODE_TYPE_ADJUST(STRING_NAME, StringName);
-			OPCODE_TYPE_ADJUST(NODE_PATH, NodePath);
-			OPCODE_TYPE_ADJUST(RID, RID);
-			OPCODE_TYPE_ADJUST(OBJECT, Object *);
-			OPCODE_TYPE_ADJUST(CALLABLE, Callable);
-			OPCODE_TYPE_ADJUST(SIGNAL, Signal);
-			OPCODE_TYPE_ADJUST(DICTIONARY, Dictionary);
-			OPCODE_TYPE_ADJUST(ARRAY, Array);
-			OPCODE_TYPE_ADJUST(PACKED_BYTE_ARRAY, PackedByteArray);
-			OPCODE_TYPE_ADJUST(PACKED_INT32_ARRAY, PackedInt32Array);
-			OPCODE_TYPE_ADJUST(PACKED_INT64_ARRAY, PackedInt64Array);
-			OPCODE_TYPE_ADJUST(PACKED_FLOAT32_ARRAY, PackedFloat32Array);
-			OPCODE_TYPE_ADJUST(PACKED_FLOAT64_ARRAY, PackedFloat64Array);
-			OPCODE_TYPE_ADJUST(PACKED_STRING_ARRAY, PackedStringArray);
-			OPCODE_TYPE_ADJUST(PACKED_VECTOR2_ARRAY, PackedVector2Array);
-			OPCODE_TYPE_ADJUST(PACKED_VECTOR3_ARRAY, PackedVector3Array);
-			OPCODE_TYPE_ADJUST(PACKED_COLOR_ARRAY, PackedColorArray);
-			OPCODE_TYPE_ADJUST(PACKED_VECTOR4_ARRAY, PackedVector4Array);
+			GDSCRIPT_TYPE_ADJUSTMENTS(OPCODE_TYPE_ADJUST)
+#endif
 
 			OPCODE(OPCODE_ASSERT) {
 				CHECK_SPACE(3);
@@ -5192,29 +5379,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 		if (exit_ok) {
 			OPCODE_OUT;
 		}
-		//error
-		// function, file, line, error, explanation
-		String err_file;
-		bool instance_valid_with_script = p_instance && ObjectDB::get_instance(p_instance->owner_id) != nullptr && p_instance->script->is_valid();
-		if (instance_valid_with_script && !get_script()->path.is_empty()) {
-			err_file = get_script()->path;
-		} else if (script) {
-			err_file = script->path;
-		}
-		if (err_file.is_empty()) {
-			err_file = "<built-in>";
-		}
-		String err_func = name;
-		if (instance_valid_with_script && p_instance->script->local_name != StringName()) {
-			err_func = p_instance->script->local_name.operator String() + "." + err_func;
-		}
-		int err_line = line;
-		if (err_text.is_empty()) {
-			err_text = "Internal script error! Opcode: " + itos(last_opcode) + " (please report).";
-		}
-
-		_err_print_error(err_func.utf8().get_data(), err_file.utf8().get_data(), err_line, err_text.utf8().get_data(), false, ERR_HANDLER_SCRIPT);
-		GDScriptLanguage::get_singleton()->debug_break(err_text, false);
+		_print_script_error(p_instance, script, line, last_opcode, err_text);
 
 		// Get a default return type in case of failure
 		r_ret = _get_default_variant_for_data_type(return_type);
@@ -5226,14 +5391,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	OPCODES_OUT
 #ifdef DEBUG_ENABLED
 	if (GDScriptLanguage::get_singleton()->profiling) {
-		uint64_t time_taken = OS::get_singleton()->get_ticks_usec() - function_start_time;
-		profile.total_time.add(time_taken);
-		profile.self_time.add(time_taken - function_call_time);
-		profile.frame_total_time.add(time_taken);
-		profile.frame_self_time.add(time_taken - function_call_time);
-		if (Thread::get_caller_id() == Thread::get_main_id()) {
-			GDScriptLanguage::get_singleton()->script_frame_time += time_taken - function_call_time;
-		}
+		_profile_finished_call(function_start_time, function_call_time);
 	}
 #endif
 
@@ -5263,3 +5421,102 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 	call_depth--;
 }
+
+#ifdef GDSCRIPT_SEPARATE_OPERATORS
+
+// Each of these functions runs instructions until there's one that isn't part of it, and returns where that one is. They return null if the
+// instruction failed or has to be done by the generic operator. The names of the variables are the ones used by the macros above.
+
+#undef USE_GENERIC_OPERATOR
+#define USE_GENERIC_OPERATOR \
+	{ \
+		r_state.stopped_at = ip; \
+		r_state.failed = false; \
+		return nullptr; \
+	}
+
+#ifdef DEBUG_ENABLED
+#define OPERATORS_WHILE OPCODE_WHILE(_code_ptr.get_index(ip) < _code_size)
+#define OPERATORS_DEBUG_VARIABLES \
+	const size_t *variant_address_limits = r_state.variant_address_limits; \
+	const GDScriptInstance *p_instance = r_state.instance; \
+	String &err_text = *r_state.err_text;
+#else
+#define OPERATORS_WHILE OPCODE_WHILE(true)
+#define OPERATORS_DEBUG_VARIABLES
+#endif
+
+// clang-format off
+
+#define OPERATORS_BEGIN \
+	GODOT_MSVC_WARNING_PUSH_AND_IGNORE(4458) /* Declaration hides class member. */ \
+	const Code _code_ptr = { this->_code_ptr }; \
+	GODOT_MSVC_WARNING_POP \
+	OPERATORS_DEBUG_VARIABLES \
+	OPERATORS_WHILE { \
+		OPCODE_SWITCH(_code_ptr[ip]) {
+// Lines and jumps are between most of the operators, so having to leave the function for them would take time.
+#ifdef DEBUG_ENABLED
+#define OPCODES_BETWEEN_OPERATORS \
+			OPCODE(OPCODE_LINE) { \
+				if (unlikely(EngineDebugger::is_active())) { \
+					return ip; \
+				} \
+				CHECK_SPACE(2); \
+				*r_state.line = _code_ptr[ip + 1]; \
+				ip += 2; \
+			} \
+			DISPATCH_OPCODE; \
+			OPCODE(OPCODE_JUMP) { \
+				CHECK_SPACE(2); \
+				const int to = _code_ptr[ip + 1]; \
+				GD_ERR_BREAK(to < 0 || to > _code_size); \
+				ip = _code_ptr + to; \
+			} \
+			DISPATCH_OPCODE;
+#else // Lines usually aren't tracked.
+#define OPCODES_BETWEEN_OPERATORS
+#endif
+
+#define OPERATORS_END \
+			OPCODES_BETWEEN_OPERATORS \
+			default: \
+				return ip; \
+		} \
+		/* Only errors leave the switch. */ \
+		r_state.stopped_at = ip; \
+		r_state.failed = true; \
+		return nullptr; \
+	} \
+	return ip;
+
+int *GDScriptFunction::_run_typed_operators(int *ip, const uintptr_t *variant_addresses, OperatorsState &r_state) const {
+	OPERATORS_BEGIN
+	SEPARATE_ARITHMETIC_OPERATORS(OPCODES_FAST_ARITHMETIC)
+	SEPARATE_INTEGER_DIVISION_OPERATORS(OPCODES_FAST_INTEGER_DIVISION)
+	SEPARATE_COMPARISON_OPERATORS(OPCODES_FAST_COMPARISON)
+	OPERATORS_END
+}
+
+int *GDScriptFunction::_run_untyped_operators(int *ip, const uintptr_t *variant_addresses, OperatorsState &r_state) const {
+	OPERATORS_BEGIN
+	SEPARATE_ARITHMETIC_OPERATORS(OPCODES_GUARDED_ARITHMETIC)
+	SEPARATE_INTEGER_DIVISION_OPERATORS(OPCODES_GUARDED_INTEGER_DIVISION)
+	SEPARATE_COMPARISON_OPERATORS(OPCODES_GUARDED_COMPARISON)
+	GDSCRIPT_OBJECT_EQUALITY_OPERATORS(OPCODES_OBJECT_EQUALITY)
+	OPERATORS_END
+}
+
+int *GDScriptFunction::_run_element_operators(int *ip, const uintptr_t *variant_addresses, OperatorsState &r_state) const {
+	OPERATORS_BEGIN
+	GDSCRIPT_STRING_CONCATENATIONS(OPCODES_STRING_CONCATENATION)
+	GDSCRIPT_FAST_PACKED_ARRAYS(OPCODES_FAST_PACKED_ARRAY)
+	GDSCRIPT_FAST_COMPONENTS(OPCODES_FAST_COMPONENT)
+	GDSCRIPT_PACKED_ARRAY_ITERATIONS(OPCODE_ITERATE_BEGIN_PACKED_ARRAY)
+	GDSCRIPT_PACKED_ARRAY_ITERATIONS(OPCODE_ITERATE_PACKED_ARRAY)
+	OPERATORS_END
+}
+
+// clang-format on
+
+#endif // GDSCRIPT_SEPARATE_OPERATORS
