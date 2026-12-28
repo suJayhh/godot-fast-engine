@@ -23,13 +23,8 @@ namespace Godot
         // which would otherwise create the same StringName again for each call.
         private static readonly StringConversionCache<StringName> _conversionCache = new(static name => new StringName(name) { _isShared = true });
 
-        // Others may get this instance for the same string, so it can only be disposed by the finalizer.
+        // Others may get this instance for the same string, so it can only be disposed when it was collected.
         private bool _isShared;
-
-        ~StringName()
-        {
-            Dispose(false);
-        }
 
         /// <summary>
         /// Disposes of this <see cref="StringName"/>.
@@ -40,7 +35,6 @@ namespace Godot
                 return;
 
             Dispose(true);
-            GC.SuppressFinalize(this);
         }
 
         public void Dispose(bool disposing)
@@ -51,13 +45,13 @@ namespace Godot
             // Always dispose `NativeValue` even if disposing is true
             NativeValue.DangerousSelfRef.Dispose();
 
-            DisposablesTracker.UnregisterDisposable(ref _trackerSlot);
+            DisposablesTracker.StringNames.Remove(this, ref _trackerSlot);
         }
 
         private StringName(godot_string_name nativeValueToOwn)
         {
             NativeValue = (godot_string_name.movable)nativeValueToOwn;
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.StringNames.Add(this, NativeValue);
         }
 
         // Explicit name to make it very clear
@@ -80,7 +74,7 @@ namespace Godot
             if (!string.IsNullOrEmpty(name))
             {
                 NativeValue = (godot_string_name.movable)NativeFuncs.godotsharp_string_name_new_from_string(name);
-                _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+                _trackerSlot = DisposablesTracker.StringNames.Add(this, NativeValue);
             }
         }
 

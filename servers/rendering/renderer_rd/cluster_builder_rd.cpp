@@ -77,7 +77,7 @@ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
 		cluster_render.cluster_render_shader.initialize(variants);
 		cluster_render.shader_version = cluster_render.cluster_render_shader.version_create();
 		cluster_render.shader = cluster_render.cluster_render_shader.version_get_shader(cluster_render.shader_version, shader_variant);
-		cluster_render.shader_pipelines[ClusterRender::PIPELINE_NORMAL] = RD::get_singleton()->render_pipeline_create(cluster_render.shader, fb_format, vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rasterization_state, RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
+		cluster_render.shader_pipelines[ClusterRender::PIPELINE_NORMAL].create_render_pipeline(cluster_render.shader, fb_format, vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rasterization_state, RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
 
 		// On Apple platforms, gl_HelperInvocation (simd_is_helper_thread()) is unreliable with MSAA, causing rendering artifacts.
 		// Disable the helper invocation check for the MSAA pipeline via specialization constant.
@@ -91,7 +91,7 @@ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
 			specialization_constants.push_back(sc);
 		}
 #endif
-		cluster_render.shader_pipelines[ClusterRender::PIPELINE_MSAA] = RD::get_singleton()->render_pipeline_create(cluster_render.shader, fb_format, vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rasterization_state, ms, RD::PipelineDepthStencilState(), blend_state, 0, 0, specialization_constants);
+		cluster_render.shader_pipelines[ClusterRender::PIPELINE_MSAA].create_render_pipeline(cluster_render.shader, fb_format, vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, rasterization_state, ms, RD::PipelineDepthStencilState(), blend_state, 0, 0, specialization_constants);
 	}
 	{
 		Vector<String> versions;
@@ -99,7 +99,7 @@ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
 		cluster_store.cluster_store_shader.initialize(versions);
 		cluster_store.shader_version = cluster_store.cluster_store_shader.version_create();
 		cluster_store.shader = cluster_store.cluster_store_shader.version_get_shader(cluster_store.shader_version, 0);
-		cluster_store.shader_pipeline = RD::get_singleton()->compute_pipeline_create(cluster_store.shader);
+		cluster_store.shader_pipeline.create_compute_pipeline(cluster_store.shader);
 	}
 	{
 		Vector<String> versions;
@@ -107,7 +107,7 @@ ClusterBuilderSharedDataRD::ClusterBuilderSharedDataRD() {
 		cluster_debug.cluster_debug_shader.initialize(versions);
 		cluster_debug.shader_version = cluster_debug.cluster_debug_shader.version_create();
 		cluster_debug.shader = cluster_debug.cluster_debug_shader.version_get_shader(cluster_debug.shader_version, 0);
-		cluster_debug.shader_pipeline = RD::get_singleton()->compute_pipeline_create(cluster_debug.shader);
+		cluster_debug.shader_pipeline.create_compute_pipeline(cluster_debug.shader);
 	}
 
 	{ // Sphere mesh data.
@@ -245,6 +245,12 @@ ClusterBuilderSharedDataRD::~ClusterBuilderSharedDataRD() {
 	RD::get_singleton()->free_rid(cone_index_buffer);
 	RD::get_singleton()->free_rid(box_vertex_buffer);
 	RD::get_singleton()->free_rid(box_index_buffer);
+
+	for (int i = 0; i < ClusterRender::PIPELINE_MAX; i++) {
+		cluster_render.shader_pipelines[i].free();
+	}
+	cluster_store.shader_pipeline.free();
+	cluster_debug.shader_pipeline.free();
 
 	cluster_render.cluster_render_shader.version_free(cluster_render.shader_version);
 	cluster_store.cluster_store_shader.version_free(cluster_store.shader_version);
@@ -474,7 +480,7 @@ void ClusterBuilderRD::bake_cluster() {
 			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
 			ClusterBuilderSharedDataRD::ClusterRender::PushConstant push_constant = {};
 
-			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, shared->cluster_render.shader_pipelines[use_msaa ? ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_MSAA : ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_NORMAL]);
+			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, shared->cluster_render.shader_pipelines[use_msaa ? ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_MSAA : ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_NORMAL].get_rid());
 			RD::get_singleton()->draw_list_bind_uniform_set(draw_list, cluster_render_uniform_set, 0);
 
 			for (uint32_t i = 0; i < render_element_count;) {
@@ -520,7 +526,7 @@ void ClusterBuilderRD::bake_cluster() {
 
 		{
 			RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, shared->cluster_store.shader_pipeline);
+			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, shared->cluster_store.shader_pipeline.get_rid());
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, cluster_store_uniform_set, 0);
 
 			ClusterBuilderSharedDataRD::ClusterStore::PushConstant push_constant;
@@ -548,7 +554,7 @@ void ClusterBuilderRD::bake_cluster() {
 void ClusterBuilderRD::debug(ElementType p_element) {
 	ERR_FAIL_COND(debug_uniform_set.is_null());
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, shared->cluster_debug.shader_pipeline);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, shared->cluster_debug.shader_pipeline.get_rid());
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, debug_uniform_set, 0);
 
 	ClusterBuilderSharedDataRD::ClusterDebug::PushConstant push_constant;

@@ -38,7 +38,7 @@ namespace Godot.Collections
         public Array()
         {
             NativeValue = (godot_array.movable)NativeFuncs.godotsharp_array_new();
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Arrays.Add(this, NativeValue);
         }
 
         /// <summary>
@@ -70,7 +70,7 @@ namespace Godot.Collections
             ArgumentNullException.ThrowIfNull(array);
 
             NativeValue = (godot_array.movable)NativeFuncs.godotsharp_array_new();
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Arrays.Add(this, NativeValue);
 
             int length = array.Length;
 
@@ -90,7 +90,7 @@ namespace Godot.Collections
         public Array(scoped ReadOnlySpan<StringName> span)
         {
             NativeValue = (godot_array.movable)NativeFuncs.godotsharp_array_new();
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Arrays.Add(this, NativeValue);
 
             int length = span.Length;
 
@@ -114,7 +114,7 @@ namespace Godot.Collections
         public Array(scoped ReadOnlySpan<NodePath> span)
         {
             NativeValue = (godot_array.movable)NativeFuncs.godotsharp_array_new();
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Arrays.Add(this, NativeValue);
 
             int length = span.Length;
 
@@ -138,7 +138,7 @@ namespace Godot.Collections
         public Array(scoped ReadOnlySpan<Rid> span)
         {
             NativeValue = (godot_array.movable)NativeFuncs.godotsharp_array_new();
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Arrays.Add(this, NativeValue);
 
             int length = span.Length;
 
@@ -162,7 +162,7 @@ namespace Godot.Collections
         public Array(scoped ReadOnlySpan<GodotObject> span)
         {
             NativeValue = (godot_array.movable)NativeFuncs.godotsharp_array_new();
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Arrays.Add(this, NativeValue);
 
             int length = span.Length;
 
@@ -177,17 +177,12 @@ namespace Godot.Collections
             NativeValue = (godot_array.movable)(nativeValueToOwn.IsAllocated ?
                 nativeValueToOwn :
                 NativeFuncs.godotsharp_array_new());
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Arrays.Add(this, NativeValue);
         }
 
         // Explicit name to make it very clear
         internal static Array CreateTakingOwnershipOfDisposableValue(godot_array nativeValueToOwn)
             => new Array(nativeValueToOwn);
-
-        ~Array()
-        {
-            Dispose(false);
-        }
 
         /// <summary>
         /// Disposes of this <see cref="Array"/>.
@@ -195,7 +190,6 @@ namespace Godot.Collections
         public void Dispose()
         {
             Dispose(true);
-            GC.SuppressFinalize(this);
         }
 
         public void Dispose(bool disposing)
@@ -203,7 +197,7 @@ namespace Godot.Collections
             // Always dispose `NativeValue` even if disposing is true
             NativeValue.DangerousSelfRef.Dispose();
 
-            DisposablesTracker.UnregisterDisposable(ref _trackerSlot);
+            DisposablesTracker.Arrays.Remove(this, ref _trackerSlot);
         }
 
         /// <summary>

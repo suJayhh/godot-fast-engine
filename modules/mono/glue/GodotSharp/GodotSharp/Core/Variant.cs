@@ -15,6 +15,7 @@ public partial struct Variant : IDisposable
     private object? _obj;
     private Disposer? _disposer;
 
+    // Frees the value when it's disposed. When there are no copies of the variant left it's freed by the tracker.
     private sealed class Disposer : IDisposable
     {
         private godot_variant.movable _native;
@@ -24,25 +25,14 @@ public partial struct Variant : IDisposable
         public Disposer(in godot_variant.movable nativeVar)
         {
             _native = nativeVar;
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
-        }
-
-        ~Disposer()
-        {
-            Dispose(false);
+            _trackerSlot = DisposablesTracker.Variants.Add(this, _native);
         }
 
         public void Dispose()
         {
-            Dispose(true);
-            GC.SuppressFinalize(this);
-        }
-
-        private void Dispose(bool disposing)
-        {
             _native.DangerousSelfRef.Dispose();
 
-            DisposablesTracker.UnregisterDisposable(ref _trackerSlot);
+            DisposablesTracker.Variants.Remove(this, ref _trackerSlot);
         }
     }
 

@@ -76,6 +76,11 @@ namespace Godot.Bridge
         private static ConcurrentDictionary<IntPtr, (string? assemblyName, string classFullName)>
             _scriptDataForReload = new();
 
+        // The constructors of the native types that were created already, by the address of the name of the type.
+        // Equal names have the same address, for as long as there is one of them. That's why they are kept.
+        private static readonly ConcurrentDictionary<IntPtr, (StringName name, Func<IntPtr, GodotObject> constructor)>
+            _nativeTypeConstructors = new();
+
         [UnmanagedCallersOnly]
         internal static void FrameCallback()
         {
@@ -94,11 +99,26 @@ namespace Godot.Bridge
         {
             try
             {
-                using var stringName = StringName.CreateTakingOwnershipOfDisposableValue(
-                    NativeFuncs.godotsharp_string_name_new_copy(CustomUnsafe.AsRef(nativeTypeName)));
-                string nativeTypeNameStr = stringName.ToString();
+                GodotObject instance;
 
-                var instance = Constructors.Invoke(nativeTypeNameStr, godotObject);
+                if (_nativeTypeConstructors.TryGetValue(nativeTypeName->GetAddress(), out var nativeType))
+                {
+                    instance = nativeType.constructor(godotObject);
+                }
+                else
+                {
+                    var stringName = StringName.CreateTakingOwnershipOfDisposableValue(
+                        NativeFuncs.godotsharp_string_name_new_copy(CustomUnsafe.AsRef(nativeTypeName)));
+                    string nativeTypeNameStr = stringName.ToString();
+
+                    instance = Constructors.Invoke(nativeTypeNameStr, godotObject);
+
+                    if (!_nativeTypeConstructors.TryAdd(nativeTypeName->GetAddress(),
+                        (stringName, Constructors.BuiltInMethodConstructors[nativeTypeNameStr])))
+                    {
+                        stringName.Dispose();
+                    }
+                }
 
                 return GCHandle.ToIntPtr(CustomGCHandle.AllocStrong(instance));
             }

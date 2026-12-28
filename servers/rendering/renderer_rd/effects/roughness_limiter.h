@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/roughness_limiter.glsl.gen.h"
 
 namespace RendererRD {
@@ -47,7 +48,7 @@ private:
 	RoughnessLimiterPushConstant push_constant;
 	RoughnessLimiterShaderRD shader;
 	RID shader_version;
-	RID pipeline;
+	PipelineDeferredRD pipeline;
 
 protected:
 public:

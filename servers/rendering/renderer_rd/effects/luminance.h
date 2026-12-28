@@ -31,6 +31,7 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
+#include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/luminance_reduce.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/luminance_reduce_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
@@ -61,7 +62,7 @@ private:
 	struct LuminanceReduce {
 		LuminanceReduceShaderRD shader;
 		RID shader_version;
-		RID pipelines[LUMINANCE_REDUCE_MAX];
+		PipelineDeferredRD pipelines[LUMINANCE_REDUCE_MAX];
 	} luminance_reduce;
 
 	enum LuminanceReduceRasterMode {

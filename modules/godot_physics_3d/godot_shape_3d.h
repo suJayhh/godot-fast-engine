@@ -35,6 +35,7 @@
 #include "servers/physics_3d/physics_server_3d.h"
 
 class GodotShape3D;
+struct GodotMotionShape3D;
 
 class GodotShapeOwner3D {
 public:
@@ -77,6 +78,7 @@ public:
 
 	virtual void project_range(const Vector3 &p_normal, const Transform3D &p_transform, real_t &r_min, real_t &r_max) const = 0;
 	virtual Vector3 get_support(const Vector3 &p_normal) const;
+	virtual const GodotMotionShape3D *as_motion_shape() const { return nullptr; }
 	virtual void get_supports(const Vector3 &p_normal, int p_max, Vector3 *r_supports, int &r_amount, FeatureType &r_type) const = 0;
 	virtual Vector3 get_closest_point_to(const Vector3 &p_point) const = 0;
 	virtual bool intersect_segment(const Vector3 &p_begin, const Vector3 &p_end, Vector3 &r_point, Vector3 &r_normal, int &r_face_index, bool p_hit_back_faces) const = 0;
@@ -311,7 +313,6 @@ struct GodotConcavePolygonShape3D : public GodotConcaveShape3D {
 		int indices[3] = {};
 	};
 
-	Vector<Face> faces;
 	Vector<Vector3> vertices;
 
 	// The nodes are stored in the order in which they're visited, so there's no need for a stack or recursion:
@@ -323,10 +324,17 @@ struct GodotConcavePolygonShape3D : public GodotConcaveShape3D {
 		int32_t face_index = -1; // Only valid in the leaves.
 	};
 
-	Vector<BVH> bvh;
+	// The faces and the nodes can be built by another thread. These don't belong to the shape,
+	// so it can be freed or changed without having to wait.
+	struct Tree;
+	Tree *tree = nullptr;
 	AABB faces_aabb;
 
 	bool backface_collision = false;
+
+	const Tree *_get_tree() const;
+	void _set_tree(Tree *p_tree);
+	static void _build_tree_task(void *p_tree);
 
 	struct _BVHBuildParams;
 	static void _build_bvh(_BVHBuildParams &p_params, uint32_t p_from, uint32_t p_size, int p_sorted_axis);
@@ -352,7 +360,11 @@ public:
 	virtual void set_data(const Variant &p_data) override;
 	virtual Variant get_data() const override;
 
+	// Waits for the trees that are still being built for shapes that may not exist anymore.
+	static void finish_tree_tasks();
+
 	GodotConcavePolygonShape3D();
+	~GodotConcavePolygonShape3D();
 };
 
 struct GodotHeightMapShape3D : public GodotConcaveShape3D {
@@ -449,6 +461,8 @@ struct GodotMotionShape3D : public GodotShape3D {
 	Vector3 motion;
 
 	virtual PhysicsServer3D::ShapeType get_type() const override { return PhysicsServer3D::SHAPE_CONVEX_POLYGON; }
+
+	virtual const GodotMotionShape3D *as_motion_shape() const override { return this; }
 
 	virtual void project_range(const Vector3 &p_normal, const Transform3D &p_transform, real_t &r_min, real_t &r_max) const override {
 		Vector3 cast = p_transform.basis.xform(motion);

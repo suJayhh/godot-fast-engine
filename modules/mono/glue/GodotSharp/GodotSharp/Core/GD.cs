@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Godot.NativeInterop;
 
@@ -335,7 +336,9 @@ namespace Godot
             NativeFuncs.godotsharp_printt(godotStr);
         }
 
+        // This method and its callers can't be inlined, because it counts the frames of the stack to find the method that prints the error.
         [StackTraceHidden]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static void ErrPrintError(string message, godot_error_handler_type type = godot_error_handler_type.ERR_HANDLER_ERROR)
         {
             // Skip 1 frame to avoid current method.
@@ -361,6 +364,7 @@ namespace Godot
         /// </code>
         /// </example>
         /// <param name="message">Error message.</param>
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void PushError(string message)
         {
             ErrPrintError(message);
@@ -377,6 +381,7 @@ namespace Godot
         /// </code>
         /// </example>
         /// <param name="what">Arguments that form the error message.</param>
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void PushError(params object[] what)
         {
             ErrPrintError(AppendPrintParams(what));
@@ -391,6 +396,7 @@ namespace Godot
         /// </code>
         /// </example>
         /// <param name="message">Warning message.</param>
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void PushWarning(string message)
         {
             ErrPrintError(message, type: godot_error_handler_type.ERR_HANDLER_WARNING);
@@ -405,6 +411,7 @@ namespace Godot
         /// </code>
         /// </example>
         /// <param name="what">Arguments that form the warning message.</param>
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void PushWarning(params object[] what)
         {
             ErrPrintError(AppendPrintParams(what), type: godot_error_handler_type.ERR_HANDLER_WARNING);

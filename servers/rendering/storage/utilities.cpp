@@ -54,9 +54,10 @@ Dependency::~Dependency() {
 #ifdef DEBUG_ENABLED
 	if (instances.size()) {
 		WARN_PRINT("Leaked instance dependency: Bug - did not call instance_notify_deleted when freeing.");
-		for (const KeyValue<DependencyTracker *, bool> &E : instances) {
-			E.key->dependency_deleted(this);
-		}
 	}
 #endif
+	// Otherwise the instances that weren't freed would use it after it's freed, when exiting.
+	for (const KeyValue<DependencyTracker *, bool> &E : instances) {
+		E.key->dependency_deleted(this);
+	}
 }
