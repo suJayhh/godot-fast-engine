@@ -458,7 +458,8 @@ void RendererMeshStorage::update_interpolation_frame(bool p_process) {
 				const float *pf_curr = mmi->_data_curr.ptr();
 				float *pf_int = mmi->_data_interpolated.ptrw();
 
-				bool use_lerp = mmi->quality == 0;
+				// The other method only supports 3D transforms.
+				bool use_lerp = mmi->quality == 0 || mmi->_vf_size_xform != 12;
 
 				// Temporary transform (needed for swizzling).
 				Transform3D tp, tc, tr; // (transform prev, curr and result)

@@ -40,6 +40,8 @@
 _FORCE_INLINE_ void prefetch_read(const void *p_address) {
 #if defined(__GNUC__) || defined(__clang__)
 	__builtin_prefetch(p_address);
+	// Functions that only prefetch would be considered free of side effects otherwise, and calls to them would be removed.
+	__asm__ volatile("" : : "r"(p_address));
 #elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 	_mm_prefetch((const char *)p_address, _MM_HINT_T0);
 #endif

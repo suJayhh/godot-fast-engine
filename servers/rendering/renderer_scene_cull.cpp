@@ -313,12 +313,11 @@ void RendererSceneCull::_instance_unpair(Instance *p_A, Instance *p_B) {
 		InstanceLightData *light = static_cast<InstanceLightData *>(B->base_data);
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(A->base_data);
 
-		if (!(light->cull_mask & A->layer_mask)) {
-			// Early return if the object's layer mask doesn't match the light's cull mask.
+		if (!geom->lights.erase(B)) {
+			// Early return if they were never paired because the object's layer mask didn't match the light's cull mask.
+			// The masks can't be checked here because the layer mask of the object may have changed since then.
 			return;
 		}
-
-		geom->lights.erase(B);
 		light->geometries.erase(A);
 
 		if (geom->can_cast_shadows) {
@@ -526,9 +525,10 @@ void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RI
 
 /* INSTANCING API */
 
-void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies) const {
+void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies, bool p_only_transform_changed) const {
 	if (p_update_aabb) {
 		p_instance->update_aabb = true;
+		p_instance->update_base_aabb = p_instance->update_base_aabb || !p_only_transform_changed;
 	}
 	if (p_update_dependencies) {
 		p_instance->update_dependencies = true;
@@ -1003,7 +1003,7 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 
 #endif
 	instance->transform = p_transform;
-	_instance_queue_update(instance, true);
+	_instance_queue_update(instance, true, false, true);
 }
 
 void RendererSceneCull::instance_attach_object_instance_id(RID p_instance, ObjectID p_id) {
@@ -1115,6 +1115,7 @@ void RendererSceneCull::instance_set_custom_aabb(RID p_instance, AABB p_aabb) {
 		}
 	}
 
+	instance->update_base_aabb = true; // Always, in case only the transform changes afterwards.
 	if (instance->scenario) {
 		_instance_queue_update(instance, true, false);
 	}
@@ -2018,6 +2019,16 @@ void RendererSceneCull::_update_instance_aabb(Instance *p_instance) const {
 	AABB new_aabb;
 
 	ERR_FAIL_COND(p_instance->base_type != RSE::INSTANCE_NONE && !p_instance->base.is_valid());
+
+	if (p_instance->base_type == RSE::INSTANCE_MESH && p_instance->skeleton.is_null()) {
+		// Instances are notified when the AABB of their mesh changes, except when it's updated for the skeleton of another instance.
+		const uint64_t update_count = RSG::mesh_storage->get_skeleton_aabb_update_count();
+		if (!p_instance->update_base_aabb && p_instance->skeleton_aabb_update_count == update_count) {
+			return;
+		}
+		p_instance->skeleton_aabb_update_count = update_count;
+	}
+	p_instance->update_base_aabb = false;
 
 	switch (p_instance->base_type) {
 		case RSE::INSTANCE_NONE: {
@@ -2924,6 +2935,7 @@ void RendererSceneCull::Scenario::update_instance_group_bounds(uint32_t p_group)
 
 	InstanceBounds bounds = instance_aabbs[from];
 	bool can_cull = true;
+	bool ignores_culling = false;
 	for (uint64_t i = from; i < to; i++) {
 		const InstanceBounds &instance_bounds = instance_aabbs[i];
 		for (uint32_t j = 0; j < 3; j++) {
@@ -2932,10 +2944,10 @@ void RendererSceneCull::Scenario::update_instance_group_bounds(uint32_t p_group)
 			// Invalid instances aren't culled either.
 			can_cull = can_cull && !Math::is_nan(instance_bounds.bounds[j]) && !Math::is_nan(instance_bounds.bounds[j + 3]);
 		}
-		can_cull = can_cull && !(instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING);
+		ignores_culling = ignores_culling || (instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING);
 	}
 
-	if (!can_cull) {
+	if (!can_cull || ignores_culling) {
 		for (uint32_t j = 0; j < 3; j++) {
 			bounds.bounds[j] = -Math::INF;
 			bounds.bounds[j + 3] = Math::INF;
@@ -2943,6 +2955,7 @@ void RendererSceneCull::Scenario::update_instance_group_bounds(uint32_t p_group)
 	}
 
 	instance_groups[p_group].bounds = bounds;
+	instance_groups[p_group].ignores_culling = ignores_culling;
 	instance_groups[p_group].dirty = false;
 }
 
@@ -2964,6 +2977,9 @@ void RendererSceneCull::_instance_groups_cull(const CullData &p_cull_data) {
 
 		VisibleInstanceGroup group;
 		group.index = i;
+		if (scenario->instance_groups[i].ignores_culling) {
+			group.tests |= VisibleInstanceGroup::IGNORES_CULLING;
+		}
 		if (bounds.in_frustum(c.frustum)) {
 			group.tests |= VisibleInstanceGroup::IN_CAMERA;
 		}
@@ -3028,7 +3044,37 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 		const bool group_in_sdfgi = group.tests & VisibleInstanceGroup::IN_SDFGI;
 		const uint64_t group_shadows = group.tests >> VisibleInstanceGroup::SHADOWS_SHIFT;
 
+		// Check the bounds of the whole group first. The pages are larger than the groups, so their instances are consecutive in memory.
+		const InstanceBoundsGroup group_bounds(&cull_data.scenario->instance_aabbs[group_from], group_to - group_from);
+		const uint32_t in_camera = group_in_camera ? group_bounds.get_in_frustum(cull_data.cull->frustum) : 0;
+		uint32_t in_shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS][RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+		uint32_t in_any_shadow = 0;
+		for (uint32_t j = 0; group_shadows != 0 && j < cull_data.cull->shadow_count; j++) {
+			for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
+				uint32_t in_shadow = 0;
+				if ((group_shadows >> (j * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES + k)) & 1) {
+					in_shadow = group_bounds.get_in_frustum(cull_data.cull->shadows[j].cascades[k].frustum);
+					if (in_shadow != 0) {
+						in_shadow = light_culler->cull_directional_light(group_bounds, in_shadow, j, k); // pass the cascade index
+					}
+				}
+				in_shadows[j][k] = in_shadow;
+				in_any_shadow |= in_shadow;
+			}
+		}
+
+		// The other instances would be skipped by all the checks, so avoid reading their data.
+		uint32_t can_be_visible = in_camera | in_any_shadow;
+		if (group_in_sdfgi || (group.tests & VisibleInstanceGroup::IGNORES_CULLING)) {
+			can_be_visible = 0xFFFFFFFF;
+		}
+
 		for (uint64_t i = group_from; i < group_to; i++) {
+			const uint32_t instance_bit = uint32_t(1) << (i - group_from);
+			if (!(can_be_visible & instance_bit)) {
+				continue;
+			}
+
 			bool mesh_visible = false;
 
 			InstanceData &idata = cull_data.scenario->instance_data[i];
@@ -3037,14 +3083,13 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 #define HIDDEN_BY_VISIBILITY_CHECKS (visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE || visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN)
 #define LAYER_CHECK (cull_data.visible_layers & idata.layer_mask)
-#define IN_FRUSTUM(f) (cull_data.scenario->instance_aabbs[i].in_frustum(f))
 #define VIS_RANGE_CHECK ((idata.visibility_index == -1) || _visibility_range_check<false>(cull_data.scenario->instance_visibility[idata.visibility_index], cull_data.cam_transform.origin, cull_data.visibility_viewport_mask) == 0)
 #define VIS_PARENT_CHECK (_visibility_parent_check(cull_data, idata))
 #define VIS_CHECK (visibility_check < 0 ? (visibility_check = (visibility_flags != InstanceData::FLAG_VISIBILITY_DEPENDENCY_NEEDS_CHECK || (VIS_RANGE_CHECK && VIS_PARENT_CHECK))) : visibility_check)
 #define OCCLUSION_CULLED (cull_data.occlusion_buffer != nullptr && (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_OCCLUSION_CULLING) == 0 && cull_data.occlusion_buffer->is_occluded(cull_data.scenario->instance_aabbs[i].bounds, cull_data.cam_transform.origin, inv_cam_transform, *cull_data.camera_matrix, z_near, is_orthogonal, cull_data.scenario->instance_data[i].occlusion_timeout))
 
 			if (!HIDDEN_BY_VISIBILITY_CHECKS) {
-				if ((group_in_camera && LAYER_CHECK && IN_FRUSTUM(cull_data.cull->frustum) && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
+				if (((in_camera & instance_bit) && LAYER_CHECK && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
 					uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 					if (base_type == RSE::INSTANCE_LIGHT) {
 						cull_result.lights.push_back(idata.instance);
@@ -3354,16 +3399,9 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 					}
 				}
 
-				for (uint32_t j = 0; group_shadows != 0 && j < cull_data.cull->shadow_count; j++) {
+				for (uint32_t j = 0; (in_any_shadow & instance_bit) && j < cull_data.cull->shadow_count; j++) {
 					for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
-						// The order of these checks doesn't matter for the result, so the fastest one goes first.
-						if (!((group_shadows >> (j * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES + k)) & 1) || !IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum)) {
-							continue;
-						}
-						if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
-							continue;
-						}
-						if (VIS_CHECK) {
+						if ((in_shadows[j][k] & instance_bit) && VIS_CHECK) {
 							uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 
 							if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask)) {
@@ -3377,7 +3415,6 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 #undef HIDDEN_BY_VISIBILITY_CHECKS
 #undef LAYER_CHECK
-#undef IN_FRUSTUM
 #undef VIS_RANGE_CHECK
 #undef VIS_PARENT_CHECK
 #undef VIS_CHECK

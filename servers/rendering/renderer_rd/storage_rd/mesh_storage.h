@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/prefetch.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
 #include "core/templates/self_list.h"
@@ -39,6 +40,8 @@
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/mesh_storage.h"
 #include "servers/rendering/storage/utilities.h"
+
+#include <atomic>
 
 namespace RendererRD {
 
@@ -77,25 +80,11 @@ private:
 
 	struct Mesh {
 		struct Surface {
-			RSE::PrimitiveType primitive = RSE::PRIMITIVE_POINTS;
-			uint64_t format = 0;
-
-			uint32_t vertex_count = 0;
-			RID vertex_buffer;
-			uint32_t vertex_buffer_size = 0;
-
-			RID attribute_buffer;
-			uint32_t attribute_buffer_size = 0;
-
-			RID skin_buffer;
-			uint32_t skin_buffer_size = 0;
-
 			// A different pipeline needs to be allocated
 			// depending on the inputs available in the
 			// material.
 			// There are never that many geometry/material
-			// combinations, so a simple array is the most
-			// cache-efficient structure.
+			// combinations, so a simple list is enough.
 
 			struct Version {
 				uint64_t input_mask = 0;
@@ -105,16 +94,54 @@ private:
 				bool point_size_emulated = false;
 				RD::VertexFormatID vertex_format = 0;
 				RID vertex_array;
+				bool is_local = false; // Part of the surface itself.
+				std::atomic<Version *> next = nullptr;
 			};
 
-			SpinLock version_lock; //needed to access versions
-			Version *versions = nullptr; //allocated on demand
-			uint32_t version_count = 0;
+			// Versions are only added while the surface exists, so finding one doesn't need a lock.
+			class VersionList {
+				std::atomic<Version *> first = nullptr;
 
-			RID index_buffer;
-			uint32_t index_buffer_size = 0;
-			RID index_array;
-			uint32_t index_count = 0;
+			public:
+				_FORCE_INLINE_ const Version *get_first() const { return first.load(std::memory_order_acquire); }
+
+				_FORCE_INLINE_ const Version *find(uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0) const {
+					// There will never be more than, at most, 3 or 4 versions, so iterating is the fastest way.
+					for (const Version *version = get_first(); version != nullptr; version = version->next.load(std::memory_order_acquire)) {
+						if (version->input_mask == p_input_mask && version->input_motion_vectors == p_input_motion_vectors && version->point_size_emulated == p_point_size_emulated && version->current_buffer == p_current_buffer && version->previous_buffer == p_previous_buffer) {
+							return version;
+						}
+					}
+					return nullptr;
+				}
+
+				// Must be called with `version_lock` locked.
+				void add(Version *p_version) {
+					std::atomic<Version *> *last = &first;
+					while (Version *version = last->load(std::memory_order_relaxed)) {
+						last = &version->next;
+					}
+					last->store(p_version, std::memory_order_release);
+				}
+
+				// The surface can't be in use anymore.
+				void clear() {
+					Version *version = first.exchange(nullptr, std::memory_order_relaxed);
+					while (version != nullptr) {
+						Version *next = version->next.load(std::memory_order_relaxed);
+						if (!version->is_local) {
+							memdelete(version);
+						}
+						version = next;
+					}
+				}
+
+				VersionList() = default;
+				// Doesn't copy the versions themselves.
+				VersionList(const VersionList &p_other) :
+						first(p_other.first.load(std::memory_order_relaxed)) {}
+				void operator=(const VersionList &p_other) { first.store(p_other.first.load(std::memory_order_relaxed), std::memory_order_relaxed); }
+			};
 
 			struct LOD {
 				float edge_length = 0.0;
@@ -124,8 +151,34 @@ private:
 				RID index_array;
 			};
 
+			// The members used for each draw go first to be in one cache line.
+			VersionList versions;
 			LOD *lods = nullptr;
 			uint32_t lod_count = 0;
+			uint32_t index_count = 0;
+			RID index_array;
+			uint32_t vertex_count = 0;
+			RSE::PrimitiveType primitive = RSE::PRIMITIVE_POINTS;
+			uint64_t format = 0;
+
+			// Few materials need more versions than these, so there's usually nothing to look for in other parts of the memory.
+			static constexpr uint32_t MAX_LOCAL_VERSIONS = 3;
+			Version local_versions[MAX_LOCAL_VERSIONS];
+			uint32_t local_version_count = 0;
+
+			SpinLock version_lock; // Needed to add versions.
+
+			RID vertex_buffer;
+			uint32_t vertex_buffer_size = 0;
+
+			RID attribute_buffer;
+			uint32_t attribute_buffer_size = 0;
+
+			RID skin_buffer;
+			uint32_t skin_buffer_size = 0;
+
+			RID index_buffer;
+			uint32_t index_buffer_size = 0;
 
 			AABB aabb;
 
@@ -193,8 +246,7 @@ private:
 			uint32_t previous_buffer = 0;
 			uint64_t last_change = 0;
 
-			Mesh::Surface::Version *versions = nullptr; //allocated on demand
-			uint32_t version_count = 0;
+			Mesh::Surface::VersionList versions;
 		};
 		LocalVector<Surface> surfaces;
 		LocalVector<float> blend_weights;
@@ -213,6 +265,7 @@ private:
 
 	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
+	const Mesh::Surface::Version *_mesh_surface_add_version(Mesh::Surface::VersionList &p_list, Mesh::Surface *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *p_instance_surface = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
 
 	void _mesh_instance_clear(MeshInstance *mi);
@@ -508,36 +561,40 @@ public:
 		}
 	}
 
+	// Loads what's needed for drawing in advance. These have to be called in this order, and some time apart.
+	_FORCE_INLINE_ void mesh_surface_prefetch(const void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		prefetch_read(s);
+		for (const Mesh::Surface::Version &version : s->local_versions) {
+			prefetch_read(&version);
+		}
+		prefetch_read(&s->local_versions[Mesh::Surface::MAX_LOCAL_VERSIONS - 1].next);
+	}
+
+	_FORCE_INLINE_ void mesh_surface_prefetch_lod(const void *p_surface, uint32_t p_lod) const {
+		if (p_lod > 0) {
+			prefetch_read(&reinterpret_cast<const Mesh::Surface *>(p_surface)->lods[p_lod - 1].index_array);
+		}
+	}
+
+	_FORCE_INLINE_ void mesh_surface_prefetch_arrays(void *p_surface, uint32_t p_lod, uint64_t p_input_mask) const {
+		const Mesh::Surface::Version *version = reinterpret_cast<const Mesh::Surface *>(p_surface)->versions.find(p_input_mask, false, false);
+		if (version != nullptr) {
+			RD::get_singleton()->vertex_array_prefetch(version->vertex_array);
+		}
+		RD::get_singleton()->index_array_prefetch(mesh_surface_get_index_array(p_surface, p_lod));
+	}
+
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
-		s->version_lock.lock();
-
-		//there will never be more than, at much, 3 or 4 versions, so iterating is the fastest way
-
-		for (uint32_t i = 0; i < s->version_count; i++) {
-			if (s->versions[i].input_mask != p_input_mask || s->versions[i].input_motion_vectors != p_input_motion_vectors || s->versions[i].point_size_emulated != p_point_size_emulated) {
-				// Find the version that matches the inputs required.
-				continue;
-			}
-
-			//we have this version, hooray
-			r_vertex_format = s->versions[i].vertex_format;
-			r_vertex_array_rd = s->versions[i].vertex_array;
-			s->version_lock.unlock();
-			return;
+		const Mesh::Surface::Version *version = s->versions.find(p_input_mask, p_input_motion_vectors, p_point_size_emulated);
+		if (unlikely(version == nullptr)) {
+			version = _mesh_surface_add_version(s->versions, s, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
 		}
 
-		uint32_t version = s->version_count;
-		s->version_count++;
-		s->versions = (Mesh::Surface::Version *)memrealloc(s->versions, sizeof(Mesh::Surface::Version) * s->version_count);
-
-		_mesh_surface_generate_version_for_input_mask(s->versions[version], s, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
-
-		r_vertex_format = s->versions[version].vertex_format;
-		r_vertex_array_rd = s->versions[version].vertex_array;
-
-		s->version_lock.unlock();
+		r_vertex_format = version->vertex_format;
+		r_vertex_array_rd = version->vertex_array;
 	}
 
 	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(RID p_mesh_instance, uint64_t p_surface_index, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
@@ -553,38 +610,13 @@ public:
 		// Using the previous buffer is only allowed if the surface was updated this frame and motion vectors are required.
 		uint32_t previous_buffer = p_input_motion_vectors && (RSG::rasterizer->get_frame_number() == mis->last_change) ? mis->previous_buffer : current_buffer;
 
-		s->version_lock.lock();
-
-		//there will never be more than, at much, 3 or 4 versions, so iterating is the fastest way
-
-		for (uint32_t i = 0; i < mis->version_count; i++) {
-			if (mis->versions[i].input_mask != p_input_mask || mis->versions[i].input_motion_vectors != p_input_motion_vectors) {
-				// Find the version that matches the inputs required.
-				continue;
-			}
-
-			if (mis->versions[i].current_buffer != current_buffer || mis->versions[i].previous_buffer != previous_buffer) {
-				// Find the version that corresponds to the correct buffers that should be used.
-				continue;
-			}
-
-			//we have this version, hooray
-			r_vertex_format = mis->versions[i].vertex_format;
-			r_vertex_array_rd = mis->versions[i].vertex_array;
-			s->version_lock.unlock();
-			return;
+		const Mesh::Surface::Version *version = mis->versions.find(p_input_mask, p_input_motion_vectors, p_point_size_emulated, current_buffer, previous_buffer);
+		if (unlikely(version == nullptr)) {
+			version = _mesh_surface_add_version(mis->versions, s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, mis, current_buffer, previous_buffer);
 		}
 
-		uint32_t version = mis->version_count;
-		mis->version_count++;
-		mis->versions = (Mesh::Surface::Version *)memrealloc(mis->versions, sizeof(Mesh::Surface::Version) * mis->version_count);
-
-		_mesh_surface_generate_version_for_input_mask(mis->versions[version], s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, mis, current_buffer, previous_buffer);
-
-		r_vertex_format = mis->versions[version].vertex_format;
-		r_vertex_array_rd = mis->versions[version].vertex_array;
-
-		s->version_lock.unlock();
+		r_vertex_format = version->vertex_format;
+		r_vertex_array_rd = version->vertex_array;
 	}
 
 	_FORCE_INLINE_ RID mesh_get_default_rd_buffer(DefaultRDBuffer p_buffer) {
