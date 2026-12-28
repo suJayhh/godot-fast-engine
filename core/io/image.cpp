@@ -556,6 +556,23 @@ static void _convert_fast(int p_width, int p_height, const T *p_src, T *p_dst) {
 	}
 }
 
+static void _convert_rgb8_to_rgba8(int64_t p_pixel_count, const uint8_t *p_src, uint8_t *p_dst) {
+	int64_t i = 0;
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+	// Read the first byte of the next pixel too, and replace it with the alpha. The last pixel has no next one.
+	for (; i < p_pixel_count - 1; i++) {
+		uint32_t pixel;
+		memcpy(&pixel, p_src + i * 3, 4);
+		pixel |= 0xFF000000;
+		memcpy(p_dst + i * 4, &pixel, 4);
+	}
+#endif
+	for (; i < p_pixel_count; i++) {
+		memcpy(p_dst + i * 4, p_src + i * 3, 3);
+		p_dst[i * 4 + 3] = 255;
+	}
+}
+
 static bool _are_formats_compatible(Image::Format p_format0, Image::Format p_format1) {
 	if (p_format0 <= Image::FORMAT_RGBA8 && p_format1 <= Image::FORMAT_RGBA8) {
 		return true;
@@ -606,7 +623,16 @@ void Image::convert(Format p_new_format) {
 	}
 
 	// Convert the formats in an optimized way by removing/adding color channels if necessary.
-	Image new_img(width, height, mipmaps, p_new_format);
+	Image new_img;
+	{
+		// All of the data is written below, so it doesn't need to be cleared first.
+		int mm = 0;
+		new_img.data.resize_uninitialized(_get_dst_image_size(width, height, p_new_format, mm, mipmaps ? -1 : 0));
+		new_img.width = width;
+		new_img.height = height;
+		new_img.mipmaps = mipmaps;
+		new_img.format = p_new_format;
+	}
 
 	const int conversion_type = format | p_new_format << 8;
 
@@ -694,7 +720,7 @@ void Image::convert(Format p_new_format) {
 				_convert<3, false, 2, false, false, false>(mip_width, mip_height, rptr, wptr);
 				break;
 			case FORMAT_RGB8 | (FORMAT_RGBA8 << 8):
-				_convert<3, false, 3, true, false, false>(mip_width, mip_height, rptr, wptr);
+				_convert_rgb8_to_rgba8(int64_t(mip_width) * mip_height, rptr, wptr);
 				break;
 			case FORMAT_RGBA8 | (FORMAT_L8 << 8):
 				_convert<3, true, 1, false, false, true>(mip_width, mip_height, rptr, wptr);
