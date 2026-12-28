@@ -316,6 +316,7 @@ private:
 
 	void _validate_child_name(Node *p_child, bool p_force_human_readable = false);
 	void _generate_serial_child_name(const Node *p_child, StringName &name) const;
+	void _forget_last_serial_child_numbers();
 
 	void _propagate_enter_tree();
 	void _propagate_ready();

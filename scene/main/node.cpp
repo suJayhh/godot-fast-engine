@@ -1463,6 +1463,7 @@ void Node::set_name(const StringName &p_name) {
 
 	if (data.parent) {
 		data.parent->_validate_child_name(this, true);
+		data.parent->_forget_last_serial_child_numbers();
 		bool success = data.parent->data.children.replace_key(old_name, data.name);
 		ERR_FAIL_COND_MSG(!success, "Renaming child in hashtable failed, this is a bug.");
 	}
@@ -1632,6 +1633,9 @@ void Node::_generate_serial_child_name(const Node *p_child, StringName &name) co
 		}
 	}
 
+	const bool is_new_child = p_child->data.parent != this;
+	String first_name;
+
 	String nnsep = _get_name_num_separator();
 	int name_last_index = name_string.length() - nnsep.length() - nums.length();
 
@@ -1650,6 +1654,12 @@ void Node::_generate_serial_child_name(const Node *p_child, StringName &name) co
 
 		if (!exists) {
 			name = attempt;
+			if (is_new_child && !first_name.is_empty()) {
+				if (!data.last_serial_child_numbers) {
+					data.last_serial_child_numbers = memnew((HashMap<String, String>));
+				}
+				data.last_serial_child_numbers->insert(first_name, nums);
+			}
 			return;
 		} else {
 			if (nums.length() == 0) {
@@ -1659,7 +1669,21 @@ void Node::_generate_serial_child_name(const Node *p_child, StringName &name) co
 			} else {
 				nums = increase_numeric_string(nums);
 			}
+			if (is_new_child && first_name.is_empty()) {
+				first_name = name_string + nums;
+				const String *last_number = data.last_serial_child_numbers ? data.last_serial_child_numbers->getptr(first_name) : nullptr;
+				if (last_number) {
+					nums = *last_number;
+				}
+			}
 		}
+	}
+}
+
+void Node::_forget_last_serial_child_numbers() {
+	if (data.last_serial_child_numbers) {
+		memdelete(data.last_serial_child_numbers);
+		data.last_serial_child_numbers = nullptr;
 	}
 }
 
@@ -1779,6 +1803,7 @@ void Node::remove_child(RequiredParam<Node> rp_child) {
 	data.blocked--;
 
 	_remove_child_from_cache(p_child);
+	_forget_last_serial_child_numbers();
 	bool success = data.children.erase(p_child->data.name);
 	ERR_FAIL_COND_MSG(!success, "Children name does not match parent name in hashtable, this is a bug.");
 
@@ -4277,6 +4302,7 @@ Node::~Node() {
 	data.owned.clear();
 	data.children.clear();
 	data.children_cache.clear();
+	_forget_last_serial_child_numbers();
 
 	ERR_FAIL_COND(data.parent);
 	ERR_FAIL_COND(data.children_cache.size());
