@@ -391,9 +391,7 @@ void GodotPhysicsServer2D::area_clear_shapes(RID p_area) {
 	GodotArea2D *area = area_owner.get_or_null(p_area);
 	ERR_FAIL_NULL(area);
 
-	while (area->get_shape_count()) {
-		area->remove_shape(0);
-	}
+	area->clear_shapes();
 }
 
 void GodotPhysicsServer2D::area_attach_object_instance_id(RID p_area, ObjectID p_id) {
@@ -641,9 +639,7 @@ void GodotPhysicsServer2D::body_clear_shapes(RID p_body) {
 	GodotBody2D *body = body_owner.get_or_null(p_body);
 	ERR_FAIL_NULL(body);
 
-	while (body->get_shape_count()) {
-		body->remove_shape(0);
-	}
+	body->clear_shapes();
 }
 
 void GodotPhysicsServer2D::body_set_shape_disabled(RID p_body, int p_shape_idx, bool p_disabled) {
@@ -1236,9 +1232,7 @@ void GodotPhysicsServer2D::free_rid(RID p_rid) {
 
 		body_set_space(p_rid, RID());
 
-		while (body->get_shape_count()) {
-			body->remove_shape(0);
-		}
+		body->clear_shapes();
 
 		body_owner.free(p_rid);
 		memdelete(body);
@@ -1248,9 +1242,7 @@ void GodotPhysicsServer2D::free_rid(RID p_rid) {
 
 		area->set_space(nullptr);
 
-		while (area->get_shape_count()) {
-			area->remove_shape(0);
-		}
+		area->clear_shapes();
 
 		area_owner.free(p_rid);
 		memdelete(area);
