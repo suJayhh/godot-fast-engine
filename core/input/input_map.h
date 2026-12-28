@@ -50,6 +50,7 @@ public:
 		int id;
 		float deadzone;
 		List<Ref<InputEvent>> inputs;
+		uint32_t input_types = 0; // One bit for each `InputEventType` that `inputs` can have.
 	};
 
 	static constexpr float DEFAULT_DEADZONE = 0.2f;
@@ -62,6 +63,13 @@ private:
 	mutable HashMap<StringName, Action> input_map;
 	HashMap<String, List<Ref<InputEvent>>> default_builtin_cache;
 	HashMap<String, List<Ref<InputEvent>>> default_builtin_with_overrides_cache;
+
+	// Events only match other events of the same type.
+	_FORCE_INLINE_ static uint32_t _get_type_bit(const Ref<InputEvent> &p_event) {
+		static_assert(int(InputEventType::MAX) <= 32);
+		const InputEventType type = p_event->get_type();
+		return likely(type != InputEventType::INVALID) ? uint32_t(1) << int(type) : 0;
+	}
 
 	List<Ref<InputEvent>>::Element *_find_event(Action &p_action, const Ref<InputEvent> &p_event, bool p_exact_match = false, bool *r_pressed = nullptr, float *r_strength = nullptr, float *r_raw_strength = nullptr, int *r_event_index = nullptr) const;
 
@@ -96,6 +104,9 @@ public:
 	bool event_is_action(RequiredParam<InputEvent> rp_event, const StringName &p_action, bool p_exact_match = false) const;
 	int event_get_index(const Ref<InputEvent> &p_event, const StringName &p_action, bool p_exact_match = false) const;
 	bool event_get_action_status(const Ref<InputEvent> &p_event, const StringName &p_action, bool p_exact_match = false, bool *r_pressed = nullptr, float *r_strength = nullptr, float *r_raw_strength = nullptr, int *r_event_index = nullptr) const;
+
+	// Same as `event_is_action()` without an exact match, for events which aren't of the type `InputEventType::ACTION`.
+	bool event_matches_inputs(const Ref<InputEvent> &p_event, const Action &p_action) const;
 
 	const HashMap<StringName, Action> &get_action_map() const;
 	void load_from_project_settings();
