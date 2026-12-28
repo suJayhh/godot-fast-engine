@@ -1285,4 +1285,40 @@ TEST_CASE("[SceneTree][Control] Grow direction") {
 	memdelete(test_control);
 }
 
+TEST_CASE("[SceneTree][Control] Theme overrides") {
+	Control *control = memnew(Control);
+	SceneTree::get_singleton()->get_root()->add_child(control);
+
+	// Nothing was overridden yet.
+	CHECK_FALSE(control->has_theme_color_override("a"));
+	CHECK_FALSE(control->has_theme_constant_override("a"));
+	control->remove_theme_color_override("a");
+	const int default_constant = control->get_theme_constant("a");
+	const Color default_color = control->get_theme_color("a");
+
+	SUBCASE("Are used until they're removed") {
+		control->add_theme_constant_override("a", default_constant + 7);
+		CHECK(control->has_theme_constant_override("a"));
+		CHECK_FALSE(control->has_theme_color_override("a"));
+		CHECK(control->get_theme_constant("a") == default_constant + 7);
+		CHECK(control->get_theme_color("a") == default_color);
+
+		control->remove_theme_constant_override("a");
+		CHECK_FALSE(control->has_theme_constant_override("a"));
+		CHECK(control->get_theme_constant("a") == default_constant);
+	}
+
+	SUBCASE("Don't affect other controls") {
+		Control *other = memnew(Control);
+		SceneTree::get_singleton()->get_root()->add_child(other);
+		control->add_theme_color_override("a", Color(0.25, 0.5, 0.75));
+		CHECK(control->get_theme_color("a") == Color(0.25, 0.5, 0.75));
+		CHECK_FALSE(other->has_theme_color_override("a"));
+		CHECK(other->get_theme_color("a") == default_color);
+		memdelete(other);
+	}
+
+	memdelete(control);
+}
+
 } // namespace TestControl

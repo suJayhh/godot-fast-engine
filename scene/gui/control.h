@@ -35,6 +35,8 @@
 #include "scene/resources/theme.h"
 #include "servers/display/accessibility_server_enums.h"
 
+#include <atomic>
+
 class Label;
 class Panel;
 class ThemeContext;
@@ -304,10 +306,16 @@ private:
 		String accessibility_description;
 		AccessibilityServerEnums::AccessibilityLiveMode accessibility_live = AccessibilityServerEnums::AccessibilityLiveMode::LIVE_OFF;
 
-		TypedArray<NodePath> accessibility_controls_nodes;
-		TypedArray<NodePath> accessibility_described_by_nodes;
-		TypedArray<NodePath> accessibility_labeled_by_nodes;
-		TypedArray<NodePath> accessibility_flow_to_nodes;
+		// Even empty arrays need memory, so these are only created when they are used.
+		struct AccessibilityNodes {
+			TypedArray<NodePath> accessibility_controls_nodes;
+			TypedArray<NodePath> accessibility_described_by_nodes;
+			TypedArray<NodePath> accessibility_labeled_by_nodes;
+			TypedArray<NodePath> accessibility_flow_to_nodes;
+		};
+		mutable std::atomic<AccessibilityNodes *> accessibility_nodes = nullptr;
+
+		AccessibilityNodes &get_accessibility_nodes() const;
 
 		// Theming.
 
@@ -319,19 +327,45 @@ private:
 		bool theme_items_outdated = false; // More than the colors, since the last update of the cached items.
 		bool notifying_theme_color_override = false;
 		bool only_theme_colors_changed = false;
-		Theme::ThemeIconMap theme_icon_override;
-		Theme::ThemeStyleMap theme_style_override;
-		Theme::ThemeFontMap theme_font_override;
-		Theme::ThemeFontSizeMap theme_font_size_override;
-		Theme::ThemeColorMap theme_color_override;
-		Theme::ThemeConstantMap theme_constant_override;
 
-		mutable HashMap<StringName, Theme::ThemeIconMap> theme_icon_cache;
-		mutable HashMap<StringName, Theme::ThemeStyleMap> theme_style_cache;
-		mutable HashMap<StringName, Theme::ThemeFontMap> theme_font_cache;
-		mutable HashMap<StringName, Theme::ThemeFontSizeMap> theme_font_size_cache;
-		mutable HashMap<StringName, Theme::ThemeColorMap> theme_color_cache;
-		mutable HashMap<StringName, Theme::ThemeConstantMap> theme_constant_cache;
+		// Most of the controls don't have overrides, and many share the items they use with others, so these are only created when needed.
+		struct ThemeOverrides {
+			Theme::ThemeIconMap theme_icon_override;
+			Theme::ThemeStyleMap theme_style_override;
+			Theme::ThemeFontMap theme_font_override;
+			Theme::ThemeFontSizeMap theme_font_size_override;
+			Theme::ThemeColorMap theme_color_override;
+			Theme::ThemeConstantMap theme_constant_override;
+		};
+		static const ThemeOverrides no_theme_overrides;
+		ThemeOverrides *theme_overrides = nullptr;
+
+		_FORCE_INLINE_ const ThemeOverrides &get_overrides() const { return theme_overrides ? *theme_overrides : no_theme_overrides; }
+		ThemeOverrides &get_overrides_to_edit() {
+			if (!theme_overrides) {
+				theme_overrides = memnew(ThemeOverrides);
+			}
+			return *theme_overrides;
+		}
+
+		struct ThemeCache {
+			HashMap<StringName, Theme::ThemeIconMap> theme_icon_cache;
+			HashMap<StringName, Theme::ThemeStyleMap> theme_style_cache;
+			HashMap<StringName, Theme::ThemeFontMap> theme_font_cache;
+			HashMap<StringName, Theme::ThemeFontSizeMap> theme_font_size_cache;
+			HashMap<StringName, Theme::ThemeColorMap> theme_color_cache;
+			HashMap<StringName, Theme::ThemeConstantMap> theme_constant_cache;
+		};
+		static const ThemeCache no_theme_cache;
+		mutable ThemeCache *theme_cache = nullptr;
+
+		_FORCE_INLINE_ const ThemeCache &get_cache() const { return theme_cache ? *theme_cache : no_theme_cache; }
+		ThemeCache &get_cache_to_edit() const {
+			if (!theme_cache) {
+				theme_cache = memnew(ThemeCache);
+			}
+			return *theme_cache;
+		}
 
 		// Internationalization.
 
