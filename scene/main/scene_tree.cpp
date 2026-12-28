@@ -182,7 +182,15 @@ static _FORCE_INLINE_ void _prefetch_node(Node *const *p_nodes, int p_index, int
 	}
 }
 
+// The instances of their scripts are somewhere else, and can only be found once the nodes are there. Unlike above, the node has to exist.
+static _FORCE_INLINE_ void _prefetch_script_instance(const Node *p_node) {
+	const uint8_t *script_instance = (const uint8_t *)p_node->get_script_instance();
+	prefetch_read(script_instance);
+	prefetch_read(script_instance + 48);
+}
+
 constexpr int GROUP_PREFETCH_DISTANCE = 6;
+constexpr int SCRIPT_PREFETCH_DISTANCE = 3;
 
 // Nodes are usually removed from the beginning or the end of the list.
 static bool _erase_node(Vector<Node *> &r_nodes, Node *p_node, int &r_sorted_count) {
@@ -508,6 +516,9 @@ void SceneTree::call_group_flagsp(uint32_t p_call_flags, const StringName &p_gro
 	} else {
 		for (int i = 0; i < gr_node_count; i++) {
 			_prefetch_node(gr_nodes, i + GROUP_PREFETCH_DISTANCE, gr_node_count);
+			if (i + SCRIPT_PREFETCH_DISTANCE < gr_node_count && nodes_removed_on_group_call.is_empty()) {
+				_prefetch_script_instance(gr_nodes[i + SCRIPT_PREFETCH_DISTANCE]);
+			}
 			if (nodes_removed_on_group_call_lock && nodes_removed_on_group_call.has(gr_nodes[i])) {
 				continue;
 			}
@@ -1324,6 +1335,10 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 			prefetch_read(&next->data.tree);
 			prefetch_read(&next->data.physics_process_priority); // Next to the flags for processing.
 			prefetch_read(next + 1); // What the inheriting class adds.
+		}
+
+		if (i + SCRIPT_PREFETCH_DISTANCE < node_count && nodes_removed_on_group_call.is_empty()) {
+			_prefetch_script_instance(nodes_ptr[i + SCRIPT_PREFETCH_DISTANCE]);
 		}
 
 		Node *n = nodes_ptr[i];
