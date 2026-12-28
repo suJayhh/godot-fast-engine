@@ -313,12 +313,11 @@ void RendererSceneCull::_instance_unpair(Instance *p_A, Instance *p_B) {
 		InstanceLightData *light = static_cast<InstanceLightData *>(B->base_data);
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(A->base_data);
 
-		if (!(light->cull_mask & A->layer_mask)) {
-			// Early return if the object's layer mask doesn't match the light's cull mask.
+		if (!geom->lights.erase(B)) {
+			// Early return if they were never paired because the object's layer mask didn't match the light's cull mask.
+			// The masks can't be checked here because the layer mask of the object may have changed since then.
 			return;
 		}
-
-		geom->lights.erase(B);
 		light->geometries.erase(A);
 
 		if (geom->can_cast_shadows) {
