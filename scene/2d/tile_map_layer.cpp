@@ -935,11 +935,17 @@ void TileMapLayer::_physics_update(bool p_force_cleanup) {
 						bool flip_v = (cell_data.cell.alternative_tile & TileSetAtlasSource::TRANSFORM_FLIP_V);
 						bool transpose = (cell_data.cell.alternative_tile & TileSetAtlasSource::TRANSFORM_TRANSPOSE);
 
+						const int polygons_count = tile_data->get_collision_polygons_count(tile_set_physics_layer);
+						if (polygons_count == 0) {
+							continue;
+						}
+
+						const Vector2 cell_position = map_to_local(cell_data.coords);
 						Vector2 linear_velocity = tile_data->get_constant_linear_velocity(tile_set_physics_layer);
 						real_t angular_velocity = tile_data->get_constant_angular_velocity(tile_set_physics_layer);
 
 						// Setup polygons for merge.
-						for (int polygon_index = 0; polygon_index < tile_data->get_collision_polygons_count(tile_set_physics_layer); polygon_index++) {
+						for (int polygon_index = 0; polygon_index < polygons_count; polygon_index++) {
 							// Iterate over the polygons.
 							int shapes_count = tile_data->get_collision_polygon_shapes_count(tile_set_physics_layer, polygon_index);
 
@@ -950,12 +956,13 @@ void TileMapLayer::_physics_update(bool p_force_cleanup) {
 							physics_body_key.angular_velocity = angular_velocity;
 							physics_body_key.one_way_collision = tile_data->is_collision_polygon_one_way(tile_set_physics_layer, polygon_index);
 							physics_body_key.one_way_collision_margin = tile_data->get_collision_polygon_one_way_margin(tile_set_physics_layer, polygon_index);
-							physics_body_key.y_origin = map_to_local(cell_data.coords).y;
+							physics_body_key.y_origin = cell_position.y;
 
-							if (!physics_quadrant->bodies.has(physics_body_key)) {
+							PhysicsQuadrant::PhysicsBodyValue *body_value = physics_quadrant->bodies.getptr(physics_body_key);
+							if (!body_value) {
 								RID body = ps->body_create();
-								physics_quadrant->bodies[physics_body_key] = {};
-								physics_quadrant->bodies[physics_body_key].body = body;
+								body_value = &physics_quadrant->bodies.insert(physics_body_key, {})->value;
+								body_value->body = body;
 								bodies_coords[body] = physics_quadrant->quadrant_coords;
 
 								// Create or update the body.
@@ -988,11 +995,12 @@ void TileMapLayer::_physics_update(bool p_force_cleanup) {
 
 								// Translate the polygon.
 								Vector<Vector2> convex_polygon = shape->get_points();
+								Vector2 *convex_polygon_ptr = convex_polygon.ptrw();
 								for (int i = 0; i < convex_polygon.size(); i++) {
-									convex_polygon.set(i, convex_polygon[i] + tile_set->map_to_local(cell_data.coords) - quadrant_origin);
+									convex_polygon_ptr[i] = convex_polygon_ptr[i] + cell_position - quadrant_origin;
 								}
 
-								physics_quadrant->bodies[physics_body_key].polygons.push_back(convex_polygon);
+								body_value->polygons.push_back(convex_polygon);
 							}
 						}
 					}
