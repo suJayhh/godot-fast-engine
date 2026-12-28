@@ -2748,11 +2748,9 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		attribute_count = attributes_used;
 		group_count = attributeGroups(attribute_count);
 		vertex_attributes = allocator.allocate<float>(vertex_count * group_count * kAttributeGroup);
-		rescaleAttributes(vertex_attributes, vertex_attributes_data, vertex_count, vertex_attributes_stride, attribute_weights, attribute_count, group_count * kAttributeGroup, attribute_remap, sparse_remap);
 	}
 
 	Quadric* vertex_quadrics = allocator.allocate<Quadric>(vertex_count);
-	memset(vertex_quadrics, 0, vertex_count * sizeof(Quadric));
 
 	Quadric* attribute_quadrics = NULL;
 	QuadricGradGroup* attribute_gradients = NULL;
@@ -2761,16 +2759,10 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	if (attribute_count)
 	{
 		attribute_quadrics = allocator.allocate<Quadric>(vertex_count);
-		memset(attribute_quadrics, 0, vertex_count * sizeof(Quadric));
-
 		attribute_gradients = allocator.allocate<QuadricGradGroup>(vertex_count * group_count);
-		memset(attribute_gradients, 0, vertex_count * group_count * sizeof(QuadricGradGroup));
 
 		if (options & meshopt_SimplifyInternalSolve)
-		{
 			volume_gradients = allocator.allocate<QuadricGrad>(vertex_count);
-			memset(volume_gradients, 0, vertex_count * sizeof(QuadricGrad));
-		}
 	}
 
 	unsigned int* components = NULL;
@@ -2789,6 +2781,10 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		{
 			classifyVertices(vertex_kind, loop, loopback, vertex_count, adjacency, remap, wedge, vertex_lock, sparse_remap, options);
 
+			memset(vertex_quadrics, 0, vertex_count * sizeof(Quadric));
+			if (volume_gradients)
+				memset(volume_gradients, 0, vertex_count * sizeof(QuadricGrad));
+
 			fillFaceQuadrics(vertex_quadrics, volume_gradients, result, index_count, vertex_positions, remap);
 			fillVertexQuadrics(vertex_quadrics, vertex_positions, vertex_count, remap, vertex_lock, sparse_remap, options);
 			fillEdgeQuadrics(vertex_quadrics, result, index_count, vertex_positions, remap, vertex_kind, loop, loopback);
@@ -2796,7 +2792,14 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		else if (task == 1)
 		{
 			if (attribute_count)
+			{
+				rescaleAttributes(vertex_attributes, vertex_attributes_data, vertex_count, vertex_attributes_stride, attribute_weights, attribute_count, group_count * kAttributeGroup, attribute_remap, sparse_remap);
+
+				memset(attribute_quadrics, 0, vertex_count * sizeof(Quadric));
+				memset(attribute_gradients, 0, vertex_count * group_count * sizeof(QuadricGradGroup));
+
 				fillAttributeQuadrics(attribute_quadrics, attribute_gradients, result, index_count, vertex_positions, vertex_attributes, attribute_count);
+			}
 		}
 		else if (options & meshopt_SimplifyPrune)
 		{

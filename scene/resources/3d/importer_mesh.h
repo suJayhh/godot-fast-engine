@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/io/resource.h"
+#include "core/templates/local_vector.h"
 #include "core/variant/typed_array.h"
 #include "scene/resources/mesh.h"
 #include "scene/resources/navigation_mesh.h"
@@ -78,6 +79,15 @@ class ImporterMesh : public Resource {
 	Ref<ImporterMesh> shadow_mesh;
 
 	Size2i lightmap_size_hint;
+
+	struct GenerateLODsJob {
+		Surface **surfaces = nullptr;
+		const LocalVector<Transform3D> *bone_transforms = nullptr;
+		float normal_merge_angle = 0.0f;
+	};
+
+	Error _generate_surface_lods(Surface &r_surface, float p_normal_merge_angle, const LocalVector<Transform3D> &p_bone_transforms) const;
+	void _generate_small_surface_lods(uint32_t p_index, GenerateLODsJob *p_job);
 
 protected:
 	void _set_data(const Dictionary &p_data);
