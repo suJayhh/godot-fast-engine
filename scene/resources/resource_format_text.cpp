@@ -186,6 +186,31 @@ Ref<PackedScene> ResourceLoaderText::_parse_node_tag(VariantParser::ResourcePars
 	if (packed_scene.is_null()) {
 		packed_scene.instantiate();
 	}
+	const Ref<SceneState> state = packed_scene->get_state();
+
+	// Created once, as they are used for every node.
+	const String name_field = "name";
+	const String parent_field = "parent";
+	const String parent_id_path_field = "parent_id_path";
+	const String unique_id_field = "unique_id";
+	const String type_field = "type";
+	const String node_paths_field = "node_paths";
+	const String instance_field = "instance";
+	const String instance_placeholder_field = "instance_placeholder";
+	const String owner_field = "owner";
+	const String owner_uid_path_field = "owner_uid_path";
+	const String index_field = "index";
+	const String groups_field = "groups";
+	const String from_field = "from";
+	const String to_field = "to";
+	const String signal_field = "signal";
+	const String method_field = "method";
+	const String from_uid_path_field = "from_uid_path";
+	const String to_uid_path_field = "to_uid_path";
+	const String flags_field = "flags";
+	const String binds_field = "binds";
+	const String unbinds_field = "unbinds";
+	const String path_field = "path";
 
 	while (true) {
 		if (next_tag.name == "node") {
@@ -199,53 +224,53 @@ Ref<PackedScene> ResourceLoaderText::_parse_node_tag(VariantParser::ResourcePars
 
 			//int base_scene=-1;
 
-			if (next_tag.fields.has("name")) {
-				name = packed_scene->get_state()->add_name(next_tag.fields["name"]);
+			if (next_tag.fields.has(name_field)) {
+				name = state->add_name(next_tag.fields[name_field]);
 			}
 
-			if (next_tag.fields.has("parent")) {
-				NodePath np = next_tag.fields["parent"];
+			if (next_tag.fields.has(parent_field)) {
+				NodePath np = next_tag.fields[parent_field];
 				np.prepend_period();
 				PackedInt32Array np_id;
-				if (next_tag.fields.has("parent_id_path")) {
-					np_id = next_tag.fields["parent_id_path"];
+				if (next_tag.fields.has(parent_id_path_field)) {
+					np_id = next_tag.fields[parent_id_path_field];
 				}
-				parent = packed_scene->get_state()->add_node_path(np, np_id);
+				parent = state->add_node_path(np, np_id);
 			}
-			if (next_tag.fields.has("unique_id")) {
-				unique_id = next_tag.fields["unique_id"];
+			if (next_tag.fields.has(unique_id_field)) {
+				unique_id = next_tag.fields[unique_id_field];
 			}
 
-			if (next_tag.fields.has("type")) {
-				type = packed_scene->get_state()->add_name(next_tag.fields["type"]);
+			if (next_tag.fields.has(type_field)) {
+				type = state->add_name(next_tag.fields[type_field]);
 			} else {
 				type = SceneState::TYPE_INSTANTIATED; //no type? assume this was instantiated
 			}
 
 			HashSet<StringName> path_properties;
 
-			if (next_tag.fields.has("node_paths")) {
-				Vector<String> paths = next_tag.fields["node_paths"];
+			if (next_tag.fields.has(node_paths_field)) {
+				Vector<String> paths = next_tag.fields[node_paths_field];
 				for (int i = 0; i < paths.size(); i++) {
 					path_properties.insert(paths[i]);
 				}
 			}
 
-			if (next_tag.fields.has("instance")) {
-				instance = packed_scene->get_state()->add_value(next_tag.fields["instance"]);
+			if (next_tag.fields.has(instance_field)) {
+				instance = state->add_value(next_tag.fields[instance_field]);
 
-				if (packed_scene->get_state()->get_node_count() == 0 && parent == -1) {
-					packed_scene->get_state()->set_base_scene(instance);
+				if (state->get_node_count() == 0 && parent == -1) {
+					state->set_base_scene(instance);
 					instance = -1;
 				}
 			}
 
-			if (next_tag.fields.has("instance_placeholder")) {
-				String path = next_tag.fields["instance_placeholder"];
+			if (next_tag.fields.has(instance_placeholder_field)) {
+				String path = next_tag.fields[instance_placeholder_field];
 
-				int path_v = packed_scene->get_state()->add_value(path);
+				int path_v = state->add_value(path);
 
-				if (packed_scene->get_state()->get_node_count() == 0) {
+				if (state->get_node_count() == 0) {
 					error = ERR_FILE_CORRUPT;
 					error_text = "Instance Placeholder can't be used for inheritance";
 					_printerr();
@@ -255,28 +280,28 @@ Ref<PackedScene> ResourceLoaderText::_parse_node_tag(VariantParser::ResourcePars
 				instance = path_v | SceneState::FLAG_INSTANCE_IS_PLACEHOLDER;
 			}
 
-			if (next_tag.fields.has("owner")) {
+			if (next_tag.fields.has(owner_field)) {
 				PackedInt32Array np_id;
-				if (next_tag.fields.has("owner_uid_path")) {
-					np_id = next_tag.fields["owner_uid_path"];
+				if (next_tag.fields.has(owner_uid_path_field)) {
+					np_id = next_tag.fields[owner_uid_path_field];
 				}
-				owner = packed_scene->get_state()->add_node_path(next_tag.fields["owner"], np_id);
+				owner = state->add_node_path(next_tag.fields[owner_field], np_id);
 			} else {
 				if (parent != -1 && !(type == SceneState::TYPE_INSTANTIATED && instance == -1)) {
 					owner = 0; //if no owner, owner is root
 				}
 			}
 
-			if (next_tag.fields.has("index")) {
-				index = next_tag.fields["index"];
+			if (next_tag.fields.has(index_field)) {
+				index = next_tag.fields[index_field];
 			}
 
-			int node_id = packed_scene->get_state()->add_node(parent, owner, type, name, instance, index, unique_id);
+			int node_id = state->add_node(parent, owner, type, name, instance, index, unique_id);
 
-			if (next_tag.fields.has("groups")) {
-				Array groups = next_tag.fields["groups"];
+			if (next_tag.fields.has(groups_field)) {
+				Array groups = next_tag.fields[groups_field];
 				for (const Variant &group : groups) {
-					packed_scene->get_state()->add_node_group(node_id, packed_scene->get_state()->add_name(group));
+					state->add_node_group(node_id, state->add_name(group));
 				}
 			}
 
@@ -300,79 +325,79 @@ Ref<PackedScene> ResourceLoaderText::_parse_node_tag(VariantParser::ResourcePars
 
 				if (!assign.is_empty()) {
 					StringName assign_name = assign;
-					int nameidx = packed_scene->get_state()->add_name(assign_name);
-					int valueidx = packed_scene->get_state()->add_value(value);
-					packed_scene->get_state()->add_node_property(node_id, nameidx, valueidx, path_properties.has(assign_name));
+					int nameidx = state->add_name(assign_name);
+					int valueidx = state->add_value(value);
+					state->add_node_property(node_id, nameidx, valueidx, path_properties.has(assign_name));
 					//it's assignment
 				} else if (!next_tag.name.is_empty()) {
 					break;
 				}
 			}
 		} else if (next_tag.name == "connection") {
-			if (!next_tag.fields.has("from")) {
+			if (!next_tag.fields.has(from_field)) {
 				error = ERR_FILE_CORRUPT;
 				error_text = "missing 'from' field from connection tag";
 				return Ref<PackedScene>();
 			}
 
-			if (!next_tag.fields.has("to")) {
+			if (!next_tag.fields.has(to_field)) {
 				error = ERR_FILE_CORRUPT;
 				error_text = "missing 'to' field from connection tag";
 				return Ref<PackedScene>();
 			}
 
-			if (!next_tag.fields.has("signal")) {
+			if (!next_tag.fields.has(signal_field)) {
 				error = ERR_FILE_CORRUPT;
 				error_text = "missing 'signal' field from connection tag";
 				return Ref<PackedScene>();
 			}
 
-			if (!next_tag.fields.has("method")) {
+			if (!next_tag.fields.has(method_field)) {
 				error = ERR_FILE_CORRUPT;
 				error_text = "missing 'method' field from connection tag";
 				return Ref<PackedScene>();
 			}
 
-			NodePath from = next_tag.fields["from"];
-			NodePath to = next_tag.fields["to"];
-			StringName method = next_tag.fields["method"];
-			StringName signal = next_tag.fields["signal"];
+			NodePath from = next_tag.fields[from_field];
+			NodePath to = next_tag.fields[to_field];
+			StringName method = next_tag.fields[method_field];
+			StringName signal = next_tag.fields[signal_field];
 			int flags = Object::CONNECT_PERSIST;
 			int unbinds = 0;
 			Array binds;
 
 			PackedInt32Array from_id;
-			if (next_tag.fields.has("from_uid_path")) {
-				from_id = next_tag.fields["from_uid_path"];
+			if (next_tag.fields.has(from_uid_path_field)) {
+				from_id = next_tag.fields[from_uid_path_field];
 			}
 
 			PackedInt32Array to_id;
-			if (next_tag.fields.has("to_uid_path")) {
-				to_id = next_tag.fields["to_uid_path"];
+			if (next_tag.fields.has(to_uid_path_field)) {
+				to_id = next_tag.fields[to_uid_path_field];
 			}
 
-			if (next_tag.fields.has("flags")) {
-				flags = next_tag.fields["flags"];
+			if (next_tag.fields.has(flags_field)) {
+				flags = next_tag.fields[flags_field];
 			}
 
-			if (next_tag.fields.has("binds")) {
-				binds = next_tag.fields["binds"];
+			if (next_tag.fields.has(binds_field)) {
+				binds = next_tag.fields[binds_field];
 			}
 
-			if (next_tag.fields.has("unbinds")) {
-				unbinds = next_tag.fields["unbinds"];
+			if (next_tag.fields.has(unbinds_field)) {
+				unbinds = next_tag.fields[unbinds_field];
 			}
 
 			Vector<int> bind_ints;
 			for (const Variant &bind : binds) {
-				bind_ints.push_back(packed_scene->get_state()->add_value(bind));
+				bind_ints.push_back(state->add_value(bind));
 			}
 
-			packed_scene->get_state()->add_connection(
-					packed_scene->get_state()->add_node_path(from.simplified(), from_id),
-					packed_scene->get_state()->add_node_path(to.simplified(), to_id),
-					packed_scene->get_state()->add_name(signal),
-					packed_scene->get_state()->add_name(method),
+			state->add_connection(
+					state->add_node_path(from.simplified(), from_id),
+					state->add_node_path(to.simplified(), to_id),
+					state->add_name(signal),
+					state->add_name(method),
 					flags,
 					unbinds,
 					bind_ints);
@@ -389,16 +414,16 @@ Ref<PackedScene> ResourceLoaderText::_parse_node_tag(VariantParser::ResourcePars
 				}
 			}
 		} else if (next_tag.name == "editable") {
-			if (!next_tag.fields.has("path")) {
+			if (!next_tag.fields.has(path_field)) {
 				error = ERR_FILE_CORRUPT;
 				error_text = "Missing 'path' field from editable tag";
 				_printerr();
 				return Ref<PackedScene>();
 			}
 
-			NodePath path = next_tag.fields["path"];
+			NodePath path = next_tag.fields[path_field];
 
-			packed_scene->get_state()->add_editable_instance(path.simplified());
+			state->add_editable_instance(path.simplified());
 
 			error = VariantParser::parse_tag(&stream, lines, error_text, next_tag, &parser);
 
