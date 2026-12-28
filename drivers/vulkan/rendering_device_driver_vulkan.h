@@ -482,12 +482,22 @@ public:
 	/**** SHADER ****/
 	/****************/
 private:
+	// Parsing takes a while and many shaders are never used by a pipeline, so it's only done the first time it's needed.
+	struct RespvStageShader {
+		BinaryMutex mutex;
+		SafeFlag parsed;
+		PackedByteArray spirv;
+		respv::Shader shader;
+
+		const respv::Shader &get();
+	};
+
 	struct ShaderInfo {
 		String name;
 		VkShaderStageFlags vk_push_constant_stages = 0;
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
-		TightLocalVector<respv::Shader> respv_stage_shaders;
+		TightLocalVector<RespvStageShader *> respv_stage_shaders;
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
