@@ -412,16 +412,16 @@ Ref<Resource> Resource::_duplicate(const DuplicateParams &p_params) const {
 		if (E.name == "script") {
 			continue;
 		}
-		const StringName name = E.name;
+		const StringName property_name = E.name;
 
 		BEFORE_USER_CODE
-		Variant p = get(name);
+		Variant p = get(property_name);
 		AFTER_USER_CODE
 
 		p = _duplicate_recursive(p, p_params, E.usage);
 
 		BEFORE_USER_CODE
-		r->set(name, p);
+		r->set(property_name, p);
 		AFTER_USER_CODE
 	}
 
