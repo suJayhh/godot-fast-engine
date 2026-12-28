@@ -791,16 +791,8 @@ static void _sort_elements(Vector<Variant> &r_array, const Comparator &p_compara
 	SortArray<const Variant *, _PointedVariantComparator<Comparator>, true> sorter{ { p_comparator } };
 	sorter.sort(order.ptr(), size);
 
-	if (unlikely(r_array.ptr() != elements_ptr)) {
-		// It was modified, so the elements can't be reused.
-		Vector<Variant> sorted;
-		sorted.resize(size);
-		Variant *sorted_ptr = sorted.ptrw();
-		for (int64_t i = 0; i < size; i++) {
-			sorted_ptr[i] = *order[i];
-		}
-		r_array = sorted;
-		return;
+	if (unlikely(r_array.size() < size)) {
+		return; // Elements were removed while comparing them, so there's no order for the remaining ones.
 	}
 
 	elements = Vector<Variant>();
