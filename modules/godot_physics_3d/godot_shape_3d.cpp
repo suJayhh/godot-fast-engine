@@ -857,6 +857,36 @@ Vector3 GodotConvexPolygonShape3D::get_support(const Vector3 &p_normal) const {
 	real_t max_support = p_normal.dot(vertices_array[best_vertex]);
 
 	// Check the remaining extreme vertices for a better vertex.
+#ifdef MATH_SSE2
+	const __m128 normal_x = _mm_set1_ps(p_normal.x);
+	const __m128 normal_y = _mm_set1_ps(p_normal.y);
+	const __m128 normal_z = _mm_set1_ps(p_normal.z);
+	const real_t *coordinates = extreme_coordinates.ptr();
+	__m128 max_supports = _mm_set1_ps(max_support);
+	__m128i best_indices = _mm_setzero_si128();
+	__m128i indices = _mm_setr_epi32(0, 1, 2, 3);
+	for (uint32_t i = 0; i < extreme_vertices.size(); i += 4) {
+		const __m128 supports = _mm_add_ps(_mm_add_ps(_mm_mul_ps(normal_x, _mm_loadu_ps(coordinates)), _mm_mul_ps(normal_y, _mm_loadu_ps(coordinates + 4))), _mm_mul_ps(normal_z, _mm_loadu_ps(coordinates + 8)));
+		const __m128i is_better = _mm_castps_si128(_mm_cmpgt_ps(supports, max_supports));
+		max_supports = _mm_max_ps(supports, max_supports);
+		best_indices = _mm_or_si128(_mm_and_si128(is_better, indices), _mm_andnot_si128(is_better, best_indices));
+		indices = _mm_add_epi32(indices, _mm_set1_epi32(4));
+		coordinates += 12;
+	}
+	// The first one of the best ones has to be used.
+	alignas(16) real_t lane_supports[4];
+	alignas(16) int32_t lane_indices[4];
+	_mm_store_ps(lane_supports, max_supports);
+	_mm_store_si128((__m128i *)lane_indices, best_indices);
+	int32_t best_index = 0;
+	for (int i = 0; i < 4; i++) {
+		if (lane_supports[i] > max_support || (lane_supports[i] == max_support && lane_indices[i] < best_index)) {
+			max_support = lane_supports[i];
+			best_index = lane_indices[i];
+		}
+	}
+	best_vertex = extreme_vertices[best_index];
+#else
 	for (const int &vert : extreme_vertices) {
 		real_t s = p_normal.dot(vertices_array[vert]);
 		if (s > max_support) {
@@ -864,6 +894,7 @@ Vector3 GodotConvexPolygonShape3D::get_support(const Vector3 &p_normal) const {
 			max_support = s;
 		}
 	}
+#endif
 
 	// If we checked all vertices in the mesh then we're done.
 	if (extreme_vertices.size() == mesh.vertices.size()) {
@@ -1133,6 +1164,15 @@ void GodotConvexPolygonShape3D::_setup(const Vector<Vector3> &p_vertices) {
 					}
 				}
 			}
+		}
+	}
+
+	extreme_coordinates.clear();
+	if (!mesh.vertices.is_empty()) {
+		const uint32_t extreme_count = extreme_vertices.size();
+		extreme_coordinates.resize(((extreme_count + 3) / 4) * 12);
+		for (uint32_t i = 0; i < extreme_coordinates.size(); i++) {
+			extreme_coordinates[i] = mesh.vertices[extreme_vertices[MIN(i / 12 * 4 + i % 4, extreme_count - 1)]][i / 4 % 3];
 		}
 	}
 

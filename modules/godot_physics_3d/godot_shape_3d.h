@@ -279,6 +279,7 @@ public:
 struct GodotConvexPolygonShape3D : public GodotShape3D {
 	Geometry3D::MeshData mesh;
 	LocalVector<int> extreme_vertices;
+	LocalVector<real_t> extreme_coordinates; // Positions of the extreme vertices, 4 at a time (XXXXYYYYZZZZ). The last one is repeated.
 	LocalVector<int> corner_vertices; // The extreme vertices of the 8 diagonal directions.
 	LocalVector<LocalVector<int>> vertex_neighbors;
 
