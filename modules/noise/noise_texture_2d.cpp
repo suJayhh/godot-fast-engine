@@ -132,6 +132,9 @@ void NoiseTexture2D::_set_texture_image(const Ref<Image> &p_image) {
 }
 
 void NoiseTexture2D::_thread_done(const Ref<Image> &p_image) {
+	// Scripts may release the last reference as soon as they receive the "changed" signal.
+	Ref<NoiseTexture2D> self(this);
+
 	if (current_task_id != WorkerThreadPool::INVALID_TASK_ID) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(current_task_id);
 		current_task_id = WorkerThreadPool::INVALID_TASK_ID;
@@ -185,6 +188,9 @@ Ref<Image> NoiseTexture2D::_generate_texture() {
 }
 
 void NoiseTexture2D::_update_texture() {
+	// Scripts may release the last reference as soon as they receive the "changed" signal.
+	Ref<NoiseTexture2D> self(this);
+
 	bool use_thread = true;
 #ifndef THREADS_ENABLED
 	use_thread = false;

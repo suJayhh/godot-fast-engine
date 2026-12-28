@@ -121,6 +121,9 @@ void NoiseTexture3D::_set_texture_data(const TypedArray<Image> &p_data) {
 }
 
 void NoiseTexture3D::_thread_done(const TypedArray<Image> &p_data) {
+	// Scripts may release the last reference as soon as they receive the "changed" signal.
+	Ref<NoiseTexture3D> self(this);
+
 	if (current_task_id != WorkerThreadPool::INVALID_TASK_ID) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(current_task_id);
 		current_task_id = WorkerThreadPool::INVALID_TASK_ID;
@@ -180,6 +183,9 @@ TypedArray<Image> NoiseTexture3D::_generate_texture() {
 }
 
 void NoiseTexture3D::_update_texture() {
+	// Scripts may release the last reference as soon as they receive the "changed" signal.
+	Ref<NoiseTexture3D> self(this);
+
 	bool use_thread = true;
 #ifndef THREADS_ENABLED
 	use_thread = false;
