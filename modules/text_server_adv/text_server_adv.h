@@ -1137,6 +1137,7 @@ public:
 	MODBIND8C(font_draw_glyph_outline, const RID &, const RID &, int64_t, int64_t, const Vector2 &, int64_t, const Color &, float);
 #ifdef GODOT_MODULE
 	virtual void font_draw_glyphs(const RID &p_font_rid, const RID &p_canvas, int64_t p_size, int64_t p_outline_size, bool p_outline, const GlyphDraw *p_glyphs, int p_count, float p_oversampling = 0.0) const override;
+	virtual void shaped_text_get_draw_info(const RID &p_shaped, ShapedTextDrawInfo &r_info) const override;
 #endif
 
 	MODBIND2RC(bool, font_is_language_supported, const RID &, const String &);
