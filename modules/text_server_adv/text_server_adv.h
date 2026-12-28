@@ -433,6 +433,26 @@ class TextServerAdvanced : public TextServerExtension {
 		}
 	}
 	bool _ensure_cache_for_size(FontAdvanced *p_font_data, const Vector2i &p_size, FontForSizeAdvanced *&r_cache_for_size, bool p_silent = false, uint32_t p_oversampling = 0) const;
+
+	// What's the same for all of the glyphs that are drawn with a font and size, only valid while the font is locked.
+	struct GlyphRun {
+		FontAdvanced *font_data = nullptr;
+		FontForSizeAdvanced *cache = nullptr;
+		Vector2i size;
+		int64_t font_size = 0;
+		int64_t outline_size = 0;
+		double font_scale = 1.0;
+		float oversampling_factor = 1.0;
+		uint32_t viewport_oversampling = 0;
+		int32_t index_flags = 0;
+		int subpixel_steps = 0; // Number of horizontal positions within a pixel.
+		bool outline = false;
+		bool lcd_aa = false;
+		bool subpixel_shift = false;
+		bool has_font_scale = false;
+	};
+	bool _begin_glyph_run(FontAdvanced *p_font_data, int64_t p_size, int64_t p_outline_size, bool p_outline, float p_oversampling, bool p_silent, GlyphRun &r_run) const;
+	void _draw_run_glyph(GlyphRun &p_run, const RID &p_font_rid, const RID &p_canvas, const Vector2 &p_pos, int64_t p_index, const Color &p_color) const;
 	_FORCE_INLINE_ bool _font_validate(const RID &p_font_rid) const;
 	_FORCE_INLINE_ void _font_clear_cache(FontAdvanced *p_font_data);
 	static void _generateMTSDF_threaded(void *p_td, uint32_t p_y);
@@ -1115,6 +1135,9 @@ public:
 
 	MODBIND7C(font_draw_glyph, const RID &, const RID &, int64_t, const Vector2 &, int64_t, const Color &, float);
 	MODBIND8C(font_draw_glyph_outline, const RID &, const RID &, int64_t, int64_t, const Vector2 &, int64_t, const Color &, float);
+#ifdef GODOT_MODULE
+	virtual void font_draw_glyphs(const RID &p_font_rid, const RID &p_canvas, int64_t p_size, int64_t p_outline_size, bool p_outline, const GlyphDraw *p_glyphs, int p_count, float p_oversampling = 0.0) const override;
+#endif
 
 	MODBIND2RC(bool, font_is_language_supported, const RID &, const String &);
 	MODBIND3(font_set_language_support_override, const RID &, const String &, bool);

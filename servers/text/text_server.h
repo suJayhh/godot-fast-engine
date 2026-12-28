@@ -440,6 +440,14 @@ public:
 	virtual void font_draw_glyph(const RID &p_font, const RID &p_canvas, int64_t p_size, const Vector2 &p_pos, int64_t p_index, const Color &p_color = Color(1, 1, 1), float p_oversampling = 0.0) const = 0;
 	virtual void font_draw_glyph_outline(const RID &p_font, const RID &p_canvas, int64_t p_size, int64_t p_outline_size, const Vector2 &p_pos, int64_t p_index, const Color &p_color = Color(1, 1, 1), float p_oversampling = 0.0) const = 0;
 
+	struct GlyphDraw {
+		Vector2 pos;
+		Color color;
+		int64_t index = 0;
+	};
+	// Draws glyphs of the same font and size, the same as calling the methods above for each of them.
+	virtual void font_draw_glyphs(const RID &p_font, const RID &p_canvas, int64_t p_size, int64_t p_outline_size, bool p_outline, const GlyphDraw *p_glyphs, int p_count, float p_oversampling = 0.0) const;
+
 	virtual bool font_is_language_supported(const RID &p_font_rid, const String &p_language) const = 0;
 	virtual void font_set_language_support_override(const RID &p_font_rid, const String &p_language, bool p_supported) = 0;
 	virtual bool font_get_language_support_override(const RID &p_font_rid, const String &p_language) = 0;
@@ -654,6 +662,62 @@ struct Glyph {
 
 	bool operator<(const Glyph &p_a) const;
 	bool operator>(const Glyph &p_a) const;
+};
+
+// Collects glyphs which are drawn one after the other, to draw the ones with the same font and size at once.
+// Has to be flushed before drawing anything else to the same canvas item.
+class GlyphDrawBatch {
+	static constexpr int MAX_GLYPHS = 64;
+
+	const TextServer *text_server = nullptr;
+	RID canvas;
+	float oversampling = 0.0;
+
+	RID font;
+	int64_t font_size = 0;
+	int64_t outline_size = 0;
+	bool outline = false;
+
+	int count = 0;
+	alignas(TextServer::GlyphDraw) uint8_t buffer[sizeof(TextServer::GlyphDraw) * MAX_GLYPHS]; // Not initialized, as most of it isn't used.
+
+	_FORCE_INLINE_ void _add(const RID &p_font, int64_t p_size, int64_t p_outline_size, bool p_outline, const Vector2 &p_pos, int64_t p_index, const Color &p_color) {
+		if (count == MAX_GLYPHS || p_font != font || p_size != font_size || p_outline != outline || p_outline_size != outline_size) {
+			flush();
+			font = p_font;
+			font_size = p_size;
+			outline_size = p_outline_size;
+			outline = p_outline;
+		}
+		TextServer::GlyphDraw *glyph = memnew_placement(buffer + sizeof(TextServer::GlyphDraw) * count, TextServer::GlyphDraw);
+		glyph->pos = p_pos;
+		glyph->color = p_color;
+		glyph->index = p_index;
+		count++;
+	}
+
+public:
+	_FORCE_INLINE_ void add_glyph(const RID &p_font, int64_t p_size, const Vector2 &p_pos, int64_t p_index, const Color &p_color) {
+		_add(p_font, p_size, 0, false, p_pos, p_index, p_color);
+	}
+	_FORCE_INLINE_ void add_glyph_outline(const RID &p_font, int64_t p_size, int64_t p_outline_size, const Vector2 &p_pos, int64_t p_index, const Color &p_color) {
+		_add(p_font, p_size, p_outline_size, true, p_pos, p_index, p_color);
+	}
+
+	_FORCE_INLINE_ const RID &get_canvas() const { return canvas; }
+
+	void flush() {
+		if (count > 0) {
+			text_server->font_draw_glyphs(font, canvas, font_size, outline_size, outline, reinterpret_cast<const TextServer::GlyphDraw *>(buffer), count, oversampling);
+			count = 0;
+		}
+	}
+
+	GlyphDrawBatch(const TextServer *p_text_server, const RID &p_canvas, float p_oversampling = 0.0) :
+			text_server(p_text_server), canvas(p_canvas), oversampling(p_oversampling) {}
+	GlyphDrawBatch(const GlyphDrawBatch &) = delete;
+	void operator=(const GlyphDrawBatch &) = delete;
+	~GlyphDrawBatch() { flush(); }
 };
 
 struct CaretInfo {

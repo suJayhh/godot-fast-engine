@@ -1424,6 +1424,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 			Color last_color = Color(0, 0, 0, 0);
 
 			const DrawRun *run = runs.ptr();
+			GlyphDrawBatch batch(TS.ptr(), ci);
 			for (int i = 0; draw_glyphs && i < gl_size; i++) {
 				bool selected = selection.active && (sel_start != -1) && (glyphs[i].start >= sel_start) && (glyphs[i].end <= sel_end);
 				if (i >= run->end) {
@@ -1469,6 +1470,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						if (ul_started && new_ul_color != ul_color_prev) {
 							float y_off = upos;
 							float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+							batch.flush();
 							draw_line(ul_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), ul_color, underline_width);
 							ul_start = p_ofs + Vector2(off_step.x, off_step.y);
 							ul_color = new_ul_color;
@@ -1483,12 +1485,14 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						ul_started = false;
 						float y_off = upos;
 						float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+						batch.flush();
 						draw_line(ul_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), ul_color, underline_width);
 					}
 					if (run->has_hint && underline_hint) {
 						if (dot_ul_started && font_color != dot_ul_color_prev) {
 							float y_off = upos;
 							float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+							batch.flush();
 							draw_dashed_line(dot_ul_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), dot_ul_color, underline_width, MAX(2.0, underline_width * 2));
 							dot_ul_start = p_ofs + Vector2(off_step.x, off_step.y);
 							dot_ul_color_prev = font_color;
@@ -1505,6 +1509,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						dot_ul_started = false;
 						float y_off = upos;
 						float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+						batch.flush();
 						draw_dashed_line(dot_ul_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), dot_ul_color, underline_width, MAX(2.0, underline_width * 2));
 					}
 					const Color &user_st_color = run->strikethrough_color;
@@ -1519,6 +1524,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						if (st_started && new_st_color != st_color_prev) {
 							float y_off = -l_ascent + l_size.y / 2;
 							float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+							batch.flush();
 							draw_line(st_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), st_color, underline_width);
 							st_start = p_ofs + Vector2(off_step.x, off_step.y);
 							st_color = new_st_color;
@@ -1533,6 +1539,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						st_started = false;
 						float y_off = -l_ascent + l_size.y / 2;
 						float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+						batch.flush();
 						draw_line(st_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), st_color, underline_width);
 					}
 				}
@@ -1601,6 +1608,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 								charfx->color = font_color;
 								charfx->transform = char_xform;
 
+								batch.flush();
 								bool effect_status = custom_effect->_process_effect_impl(charfx);
 								custom_fx_ok = effect_status;
 
@@ -1668,6 +1676,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						if (has_fx) {
 							char_reverse_xform.set_origin(-char_off);
 							Transform2D char_final_xform = char_xform * char_reverse_xform;
+							batch.flush();
 							draw_set_transform_matrix(char_final_xform);
 						}
 					} else if (step == DRAW_STEP_SHADOW_OUTLINE || step == DRAW_STEP_SHADOW) {
@@ -1677,6 +1686,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						Transform2D char_final_xform = char_xform * char_reverse_xform;
 						char_final_xform.columns[2] += p_shadow_ofs;
 						if (has_fx || char_final_xform != Transform2D()) {
+							batch.flush();
 							draw_set_transform_matrix(char_final_xform);
 							has_transform = true;
 						}
@@ -1686,6 +1696,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						if (has_fx) {
 							char_reverse_xform.set_origin(-char_off);
 							Transform2D char_final_xform = char_xform * char_reverse_xform;
+							batch.flush();
 							draw_set_transform_matrix(char_final_xform);
 						}
 					}
@@ -1699,16 +1710,17 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 								visible_rect = _merge_or_copy_rect(visible_rect, Rect2i(fx_offset + char_off - Vector2i(0, l_ascent), Point2i(glyphs[i].advance, l_size.y)));
 								if (step == DRAW_STEP_TEXT) {
 									if (frid != RID()) {
-										TS->font_draw_glyph(frid, ci, glyphs[i].font_size, fx_offset + char_off, gl, font_color);
+										batch.add_glyph(frid, glyphs[i].font_size, fx_offset + char_off, gl, font_color);
 									} else if (((glyphs[i].flags & TextServer::GRAPHEME_IS_VIRTUAL) != TextServer::GRAPHEME_IS_VIRTUAL) && ((glyphs[i].flags & TextServer::GRAPHEME_IS_EMBEDDED_OBJECT) != TextServer::GRAPHEME_IS_EMBEDDED_OBJECT)) {
+										batch.flush();
 										TS->draw_hex_code_box(ci, glyphs[i].font_size, fx_offset + char_off, gl, font_color);
 									}
 								} else if (step == DRAW_STEP_SHADOW_OUTLINE && frid != RID()) {
-									TS->font_draw_glyph_outline(frid, ci, glyphs[i].font_size, p_shadow_outline_size, fx_offset + char_off + p_shadow_ofs, gl, font_color);
+									batch.add_glyph_outline(frid, glyphs[i].font_size, p_shadow_outline_size, fx_offset + char_off + p_shadow_ofs, gl, font_color);
 								} else if (step == DRAW_STEP_SHADOW && frid != RID()) {
-									TS->font_draw_glyph(frid, ci, glyphs[i].font_size, fx_offset + char_off + p_shadow_ofs, gl, font_color);
+									batch.add_glyph(frid, glyphs[i].font_size, fx_offset + char_off + p_shadow_ofs, gl, font_color);
 								} else if (step == DRAW_STEP_OUTLINE && frid != RID()) {
-									TS->font_draw_glyph_outline(frid, ci, glyphs[i].font_size, outline_size, fx_offset + char_off, gl, font_color);
+									batch.add_glyph_outline(frid, glyphs[i].font_size, outline_size, fx_offset + char_off, gl, font_color);
 								}
 							}
 						}
@@ -1719,24 +1731,28 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 								ul_started = false;
 								float y_off = upos;
 								float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+								batch.flush();
 								draw_line(ul_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), ul_color, underline_width);
 							}
 							if (dot_ul_started) {
 								dot_ul_started = false;
 								float y_off = upos;
 								float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+								batch.flush();
 								draw_dashed_line(dot_ul_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), dot_ul_color, underline_width, MAX(2.0, underline_width * 2));
 							}
 							if (st_started) {
 								st_started = false;
 								float y_off = -l_ascent + l_size.y / 2;
 								float underline_width = MAX(1.0, uth * theme_cache.base_scale);
+								batch.flush();
 								draw_line(st_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), st_color, underline_width);
 							}
 						}
 						off_step.x += glyphs[i].advance;
 					}
 					if (has_transform) {
+						batch.flush();
 						draw_set_transform_matrix(Transform2D());
 					}
 				}
@@ -1771,6 +1787,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 					}
 				}
 			}
+			batch.flush();
 			// Finish lines and boxes.
 			if (step == DRAW_STEP_BACKGROUND || step == DRAW_STEP_FOREGROUND) {
 				if (last_color.a > 0.0) {

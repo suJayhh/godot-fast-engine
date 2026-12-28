@@ -4207,14 +4207,8 @@ void TextServerAdvanced::_font_render_glyph(const RID &p_font_rid, const Vector2
 #endif
 }
 
-void TextServerAdvanced::_font_draw_glyph(const RID &p_font_rid, const RID &p_canvas, int64_t p_size, const Vector2 &p_pos, int64_t p_index, const Color &p_color, float p_oversampling) const {
-	if (p_index == 0) {
-		return; // Non visual character, skip.
-	}
-	FontAdvanced *fd = _get_font_data(p_font_rid);
-	ERR_FAIL_NULL(fd);
-
-	MutexLock lock(fd->mutex);
+bool TextServerAdvanced::_begin_glyph_run(FontAdvanced *p_font_data, int64_t p_size, int64_t p_outline_size, bool p_outline, float p_oversampling, bool p_silent, GlyphRun &r_run) const {
+	FontAdvanced *fd = p_font_data;
 
 	// Oversampling.
 	bool viewport_oversampling = false;
@@ -4239,16 +4233,28 @@ void TextServerAdvanced::_font_draw_glyph(const RID &p_font_rid, const RID &p_ca
 
 	Vector2i size;
 	if (skip_oversampling) {
-		size = _get_size(fd, p_size);
+		size = p_outline ? _get_size_outline(fd, Vector2i(p_size, p_outline_size)) : _get_size(fd, p_size);
 	} else {
-		size = Vector2i(p_size * 64 * oversampling_factor, 0);
+		size = Vector2i(p_size * 64 * oversampling_factor, p_outline ? p_outline_size * oversampling_factor : 0);
 	}
 
-	FontForSizeAdvanced *ffsd = nullptr;
-	ERR_FAIL_COND(!_ensure_cache_for_size(fd, size, ffsd, false, viewport_oversampling ? 64 * oversampling_factor : 0));
+	r_run.viewport_oversampling = viewport_oversampling ? 64 * oversampling_factor : 0;
+	if (!_ensure_cache_for_size(fd, size, r_run.cache, p_silent, r_run.viewport_oversampling)) {
+		return false;
+	}
 
-	int32_t index = p_index & 0xffffff; // Remove subpixel shifts.
-	bool lcd_aa = false;
+	r_run.font_data = fd;
+	r_run.size = size;
+	r_run.font_size = p_size;
+	r_run.outline_size = p_outline ? p_outline_size : 0;
+	r_run.outline = p_outline;
+	r_run.oversampling_factor = oversampling_factor;
+
+	if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
+		r_run.subpixel_steps = 4;
+	} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_HALF) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE * 64)) {
+		r_run.subpixel_steps = 2;
+	}
 
 #ifdef MODULE_FREETYPE_ENABLED
 	if (!fd->msdf && fd->face) {
@@ -4256,106 +4262,141 @@ void TextServerAdvanced::_font_draw_glyph(const RID &p_font_rid, const RID &p_ca
 		if (fd->antialiasing == FONT_ANTIALIASING_LCD) {
 			TextServer::FontLCDSubpixelLayout layout = lcd_subpixel_layout.get();
 			if (layout != FONT_LCD_SUBPIXEL_LAYOUT_NONE) {
-				lcd_aa = true;
-				index = index | (layout << 24);
+				r_run.lcd_aa = true;
+				r_run.index_flags = layout << 24;
 			}
 		}
+		r_run.subpixel_shift = true;
+	}
+#endif
+	return true;
+}
+
+void TextServerAdvanced::_draw_run_glyph(GlyphRun &p_run, const RID &p_font_rid, const RID &p_canvas, const Vector2 &p_pos, int64_t p_index, const Color &p_color) const {
+	FontAdvanced *fd = p_run.font_data;
+	FontForSizeAdvanced *ffsd = p_run.cache;
+	const int64_t font_size = p_run.font_size;
+
+	int32_t index = (p_index & 0xffffff) | p_run.index_flags; // Remove subpixel shifts.
+	if (p_run.subpixel_shift) {
 		// Subpixel X-shift, bits 27, 28
-		if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
+		if (p_run.subpixel_steps == 4) {
 			int xshift = (int)(Math::floor(4 * (p_pos.x + 0.125)) - 4 * Math::floor(p_pos.x + 0.125));
 			index = index | (xshift << 27);
-		} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_HALF) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE * 64)) {
+		} else if (p_run.subpixel_steps == 2) {
 			int xshift = (int)(Math::floor(2 * (p_pos.x + 0.25)) - 2 * Math::floor(p_pos.x + 0.25));
 			index = index | (xshift << 27);
 		}
 	}
-#endif
 
 	const FontGlyph *cached_glyph = _find_cached_glyph(ffsd, index);
 	FontGlyph new_glyph;
 	if (!cached_glyph) {
-		_ensure_glyph_in_cache(fd, ffsd, size, index, new_glyph);
+		_ensure_glyph_in_cache(fd, ffsd, p_run.size, index, new_glyph);
 	}
 	const FontGlyph &fgl = cached_glyph ? *cached_glyph : new_glyph;
 	if (!fgl.found) {
 		return; // Invalid or non-graphical glyph, do not display errors, nothing to draw.
 	}
 
-	if (fgl.found) {
-		ERR_FAIL_COND(fgl.texture_idx < -1 || fgl.texture_idx >= ffsd->textures.size());
+	ERR_FAIL_COND(fgl.texture_idx < -1 || fgl.texture_idx >= ffsd->textures.size());
+	if (fgl.texture_idx == -1) {
+		return;
+	}
 
-		if (fgl.texture_idx != -1) {
-			Color modulate = p_color;
+	Color modulate = p_color;
 #ifdef MODULE_FREETYPE_ENABLED
-			if (!fd->modulate_color_glyphs && fd->face && ffsd->textures[fgl.texture_idx].image.is_valid() && (ffsd->textures[fgl.texture_idx].image->get_format() == Image::FORMAT_RGBA8) && !lcd_aa && !fd->msdf) {
-				modulate.r = modulate.g = modulate.b = 1.0;
-			}
+	if ((p_run.outline || !fd->modulate_color_glyphs) && fd->face && ffsd->textures[fgl.texture_idx].image.is_valid() && (ffsd->textures[fgl.texture_idx].image->get_format() == Image::FORMAT_RGBA8) && !p_run.lcd_aa && !fd->msdf) {
+		modulate.r = modulate.g = modulate.b = 1.0;
+	}
 #endif
-			if (ffsd->textures[fgl.texture_idx].dirty) {
-				ShelfPackTexture &tex = ffsd->textures.write[fgl.texture_idx];
-				Ref<Image> img = tex.image;
-				if (fgl.fix_edge) {
-					// Same as the "fix alpha border" process option when importing SVGs
-					img->fix_alpha_edges();
-				}
-				if (fd->mipmaps && !img->has_mipmaps()) {
-					img = tex.image->duplicate();
-					img->generate_mipmaps();
-				}
-				if (tex.texture.is_null()) {
-					tex.texture = ImageTexture::create_from_image(img);
-				} else {
-					tex.texture->update(img);
-				}
-				tex.dirty = false;
-			}
-			if (fd->msdf) {
-				Point2 cpos = p_pos;
-				cpos += fgl.rect.position * (double)p_size / (double)fd->msdf_source_size;
-				Size2 csize = fgl.rect.size * (double)p_size / (double)fd->msdf_source_size;
-				ffsd->textures[fgl.texture_idx].texture->draw_msdf_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate, 0, fd->msdf_range, (double)p_size / (double)fd->msdf_source_size);
+	if (ffsd->textures[fgl.texture_idx].dirty) {
+		ShelfPackTexture &tex = ffsd->textures.write[fgl.texture_idx];
+		Ref<Image> img = tex.image;
+		if (fgl.fix_edge && !p_run.outline) {
+			// Same as the "fix alpha border" process option when importing SVGs
+			img->fix_alpha_edges();
+		}
+		if (fd->mipmaps && !img->has_mipmaps()) {
+			img = tex.image->duplicate();
+			img->generate_mipmaps();
+		}
+		if (tex.texture.is_null()) {
+			tex.texture = ImageTexture::create_from_image(img);
+		} else {
+			tex.texture->update(img);
+		}
+		tex.dirty = false;
+	}
+	if (fd->msdf) {
+		Point2 cpos = p_pos;
+		cpos += fgl.rect.position * (double)font_size / (double)fd->msdf_source_size;
+		Size2 csize = fgl.rect.size * (double)font_size / (double)fd->msdf_source_size;
+		ffsd->textures[fgl.texture_idx].texture->draw_msdf_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate, p_run.outline_size, fd->msdf_range, (double)font_size / (double)fd->msdf_source_size);
+		return;
+	}
+
+	Point2 cpos = p_pos;
+	if (!p_run.has_font_scale) {
+		// The size without oversampling and outline is mostly the one that's used already.
+		const Vector2i scale_size = _get_size(fd, font_size);
+		if (scale_size == p_run.size && ffsd->viewport_oversampling == 0) {
+			p_run.font_scale = _scale_cached_value(fd, ffsd->scale, p_run.size, font_size);
+		} else {
+			p_run.font_scale = _font_get_scale(p_font_rid, font_size);
+			// This activated another size of the font, which would be used for the next glyphs that aren't cached.
+			ERR_FAIL_COND(!_ensure_cache_for_size(fd, p_run.size, p_run.cache, false, p_run.viewport_oversampling));
+		}
+		p_run.has_font_scale = true;
+	}
+	double scale = p_run.font_scale / p_run.oversampling_factor;
+	if (p_run.subpixel_steps == 4) {
+		cpos.x = cpos.x + 0.125;
+	} else if (p_run.subpixel_steps == 2) {
+		cpos.x = cpos.x + 0.25;
+	}
+	if (scale == 1.0) {
+		cpos.y = Math::floor(cpos.y);
+		cpos.x = Math::floor(cpos.x);
+	}
+	Vector2 gpos = fgl.rect.position;
+	Size2 csize = fgl.rect.size;
+	if (fd->fixed_size > 0 && fd->fixed_size_scale_mode != FIXED_SIZE_SCALE_DISABLE) {
+		if (p_run.size.x != font_size * 64) {
+			if (fd->fixed_size_scale_mode == FIXED_SIZE_SCALE_ENABLED) {
+				double gl_scale = (double)font_size / (double)fd->fixed_size;
+				gpos *= gl_scale;
+				csize *= gl_scale;
 			} else {
-				Point2 cpos = p_pos;
-				// The size without oversampling and outline is mostly the one that's used already.
-				const Vector2i scale_size = _get_size(fd, p_size);
-				const double font_scale = (scale_size == size && ffsd->viewport_oversampling == 0) ? _scale_cached_value(fd, ffsd->scale, size, p_size) : _font_get_scale(p_font_rid, p_size);
-				double scale = font_scale / oversampling_factor;
-				if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
-					cpos.x = cpos.x + 0.125;
-				} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_HALF) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE * 64)) {
-					cpos.x = cpos.x + 0.25;
-				}
-				if (scale == 1.0) {
-					cpos.y = Math::floor(cpos.y);
-					cpos.x = Math::floor(cpos.x);
-				}
-				Vector2 gpos = fgl.rect.position;
-				Size2 csize = fgl.rect.size;
-				if (fd->fixed_size > 0 && fd->fixed_size_scale_mode != FIXED_SIZE_SCALE_DISABLE) {
-					if (size.x != p_size * 64) {
-						if (fd->fixed_size_scale_mode == FIXED_SIZE_SCALE_ENABLED) {
-							double gl_scale = (double)p_size / (double)fd->fixed_size;
-							gpos *= gl_scale;
-							csize *= gl_scale;
-						} else {
-							double gl_scale = Math::round((double)p_size / (double)fd->fixed_size);
-							gpos *= gl_scale;
-							csize *= gl_scale;
-						}
-					}
-				} else {
-					gpos /= oversampling_factor;
-					csize /= oversampling_factor;
-				}
-				cpos += gpos;
-				if (lcd_aa) {
-					ffsd->textures[fgl.texture_idx].texture->draw_lcd_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate);
-				} else {
-					ffsd->textures[fgl.texture_idx].texture->draw_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate, false, false);
-				}
+				double gl_scale = Math::round((double)font_size / (double)fd->fixed_size);
+				gpos *= gl_scale;
+				csize *= gl_scale;
 			}
 		}
+	} else {
+		gpos /= p_run.oversampling_factor;
+		csize /= p_run.oversampling_factor;
 	}
+	cpos += gpos;
+	if (p_run.lcd_aa) {
+		ffsd->textures[fgl.texture_idx].texture->draw_lcd_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate);
+	} else {
+		ffsd->textures[fgl.texture_idx].texture->draw_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate, false, false);
+	}
+}
+
+void TextServerAdvanced::_font_draw_glyph(const RID &p_font_rid, const RID &p_canvas, int64_t p_size, const Vector2 &p_pos, int64_t p_index, const Color &p_color, float p_oversampling) const {
+	if (p_index == 0) {
+		return; // Non visual character, skip.
+	}
+	FontAdvanced *fd = _get_font_data(p_font_rid);
+	ERR_FAIL_NULL(fd);
+
+	MutexLock lock(fd->mutex);
+
+	GlyphRun run;
+	ERR_FAIL_COND(!_begin_glyph_run(fd, p_size, 0, false, p_oversampling, false, run));
+	_draw_run_glyph(run, p_font_rid, p_canvas, p_pos, p_index, p_color);
 }
 
 void TextServerAdvanced::_font_draw_glyph_outline(const RID &p_font_rid, const RID &p_canvas, int64_t p_size, int64_t p_outline_size, const Vector2 &p_pos, int64_t p_index, const Color &p_color, float p_oversampling) const {
@@ -4367,143 +4408,42 @@ void TextServerAdvanced::_font_draw_glyph_outline(const RID &p_font_rid, const R
 
 	MutexLock lock(fd->mutex);
 
-	// Oversampling.
-	bool viewport_oversampling = false;
-	float oversampling_factor = p_oversampling;
-	if (p_oversampling <= 0.0) {
-		if (fd->oversampling_override > 0.0) {
-			oversampling_factor = fd->oversampling_override;
-		} else if (vp_oversampling > 0.0) {
-			oversampling_factor = vp_oversampling;
-			viewport_oversampling = true;
-		} else {
-			oversampling_factor = 1.0;
-		}
-	}
-	bool skip_oversampling = fd->msdf || fd->fixed_size > 0;
-	if (skip_oversampling) {
-		oversampling_factor = 1.0;
-	} else {
-		uint64_t oversampling_level = CLAMP(oversampling_factor, 0.1, 100.0) * 64;
-		oversampling_factor = double(oversampling_level) / 64.0;
-	}
-
-	Vector2i size;
-	if (skip_oversampling) {
-		size = _get_size_outline(fd, Vector2i(p_size, p_outline_size));
-	} else {
-		size = Vector2i(p_size * 64 * oversampling_factor, p_outline_size * oversampling_factor);
-	}
-
-	FontForSizeAdvanced *ffsd = nullptr;
-	ERR_FAIL_COND(!_ensure_cache_for_size(fd, size, ffsd, false, viewport_oversampling ? 64 * oversampling_factor : 0));
-
-	int32_t index = p_index & 0xffffff; // Remove subpixel shifts.
-	bool lcd_aa = false;
-
-#ifdef MODULE_FREETYPE_ENABLED
-	if (!fd->msdf && fd->face) {
-		// LCD layout, bits 24, 25, 26
-		if (fd->antialiasing == FONT_ANTIALIASING_LCD) {
-			TextServer::FontLCDSubpixelLayout layout = lcd_subpixel_layout.get();
-			if (layout != FONT_LCD_SUBPIXEL_LAYOUT_NONE) {
-				lcd_aa = true;
-				index = index | (layout << 24);
-			}
-		}
-		// Subpixel X-shift, bits 27, 28
-		if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
-			int xshift = (int)(Math::floor(4 * (p_pos.x + 0.125)) - 4 * Math::floor(p_pos.x + 0.125));
-			index = index | (xshift << 27);
-		} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_HALF) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE * 64)) {
-			int xshift = (int)(Math::floor(2 * (p_pos.x + 0.25)) - 2 * Math::floor(p_pos.x + 0.25));
-			index = index | (xshift << 27);
-		}
-	}
-#endif
-
-	const FontGlyph *cached_glyph = _find_cached_glyph(ffsd, index);
-	FontGlyph new_glyph;
-	if (!cached_glyph) {
-		_ensure_glyph_in_cache(fd, ffsd, size, index, new_glyph);
-	}
-	const FontGlyph &fgl = cached_glyph ? *cached_glyph : new_glyph;
-	if (!fgl.found) {
-		return; // Invalid or non-graphical glyph, do not display errors, nothing to draw.
-	}
-
-	if (fgl.found) {
-		ERR_FAIL_COND(fgl.texture_idx < -1 || fgl.texture_idx >= ffsd->textures.size());
-
-		if (fgl.texture_idx != -1) {
-			Color modulate = p_color;
-#ifdef MODULE_FREETYPE_ENABLED
-			if (fd->face && fd->cache[size]->textures[fgl.texture_idx].image.is_valid() && (ffsd->textures[fgl.texture_idx].image->get_format() == Image::FORMAT_RGBA8) && !lcd_aa && !fd->msdf) {
-				modulate.r = modulate.g = modulate.b = 1.0;
-			}
-#endif
-			if (ffsd->textures[fgl.texture_idx].dirty) {
-				ShelfPackTexture &tex = ffsd->textures.write[fgl.texture_idx];
-				Ref<Image> img = tex.image;
-				if (fd->mipmaps && !img->has_mipmaps()) {
-					img = tex.image->duplicate();
-					img->generate_mipmaps();
-				}
-				if (tex.texture.is_null()) {
-					tex.texture = ImageTexture::create_from_image(img);
-				} else {
-					tex.texture->update(img);
-				}
-				tex.dirty = false;
-			}
-			if (fd->msdf) {
-				Point2 cpos = p_pos;
-				cpos += fgl.rect.position * (double)p_size / (double)fd->msdf_source_size;
-				Size2 csize = fgl.rect.size * (double)p_size / (double)fd->msdf_source_size;
-				ffsd->textures[fgl.texture_idx].texture->draw_msdf_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate, p_outline_size, fd->msdf_range, (double)p_size / (double)fd->msdf_source_size);
-			} else {
-				Point2 cpos = p_pos;
-				// The size without oversampling and outline is mostly the one that's used already.
-				const Vector2i scale_size = _get_size(fd, p_size);
-				const double font_scale = (scale_size == size && ffsd->viewport_oversampling == 0) ? _scale_cached_value(fd, ffsd->scale, size, p_size) : _font_get_scale(p_font_rid, p_size);
-				double scale = font_scale / oversampling_factor;
-				if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_QUARTER) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_QUARTER_MAX_SIZE * 64)) {
-					cpos.x = cpos.x + 0.125;
-				} else if ((fd->subpixel_positioning == SUBPIXEL_POSITIONING_ONE_HALF) || (fd->subpixel_positioning == SUBPIXEL_POSITIONING_AUTO && size.x <= SUBPIXEL_POSITIONING_ONE_HALF_MAX_SIZE * 64)) {
-					cpos.x = cpos.x + 0.25;
-				}
-				if (scale == 1.0) {
-					cpos.y = Math::floor(cpos.y);
-					cpos.x = Math::floor(cpos.x);
-				}
-				Vector2 gpos = fgl.rect.position;
-				Size2 csize = fgl.rect.size;
-				if (fd->fixed_size > 0 && fd->fixed_size_scale_mode != FIXED_SIZE_SCALE_DISABLE) {
-					if (size.x != p_size * 64) {
-						if (fd->fixed_size_scale_mode == FIXED_SIZE_SCALE_ENABLED) {
-							double gl_scale = (double)p_size / (double)fd->fixed_size;
-							gpos *= gl_scale;
-							csize *= gl_scale;
-						} else {
-							double gl_scale = Math::round((double)p_size / (double)fd->fixed_size);
-							gpos *= gl_scale;
-							csize *= gl_scale;
-						}
-					}
-				} else {
-					gpos /= oversampling_factor;
-					csize /= oversampling_factor;
-				}
-				cpos += gpos;
-				if (lcd_aa) {
-					ffsd->textures[fgl.texture_idx].texture->draw_lcd_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate);
-				} else {
-					ffsd->textures[fgl.texture_idx].texture->draw_rect_region(p_canvas, Rect2(cpos, csize), fgl.uv_rect, modulate, false, false);
-				}
-			}
-		}
-	}
+	GlyphRun run;
+	ERR_FAIL_COND(!_begin_glyph_run(fd, p_size, p_outline_size, true, p_oversampling, false, run));
+	_draw_run_glyph(run, p_font_rid, p_canvas, p_pos, p_index, p_color);
 }
+
+#ifdef GODOT_MODULE
+void TextServerAdvanced::font_draw_glyphs(const RID &p_font_rid, const RID &p_canvas, int64_t p_size, int64_t p_outline_size, bool p_outline, const GlyphDraw *p_glyphs, int p_count, float p_oversampling) const {
+	FontAdvanced *fd = _get_font_data(p_font_rid);
+	if (likely(fd)) {
+		MutexLock lock(fd->mutex);
+
+		GlyphRun run;
+		bool started = false;
+		int i = 0;
+		for (; i < p_count; i++) {
+			const GlyphDraw &glyph = p_glyphs[i];
+			if (glyph.index == 0) {
+				continue; // Non visual character, skip.
+			}
+			if (!started) {
+				if (!_begin_glyph_run(fd, p_size, p_outline_size, p_outline, p_oversampling, true, run)) {
+					break;
+				}
+				started = true;
+			}
+			_draw_run_glyph(run, p_font_rid, p_canvas, glyph.pos, glyph.index, glyph.color);
+		}
+		if (likely(i == p_count)) {
+			return;
+		}
+	}
+
+	// Report the errors for each of the glyphs.
+	TextServer::font_draw_glyphs(p_font_rid, p_canvas, p_size, p_outline_size, p_outline, p_glyphs, p_count, p_oversampling);
+}
+#endif
 
 bool TextServerAdvanced::_font_is_language_supported(const RID &p_font_rid, const String &p_language) const {
 	FontAdvanced *fd = _get_font_data(p_font_rid);
