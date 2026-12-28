@@ -572,7 +572,7 @@ namespace Godot
         /// <returns>The transformed copy of the Vector3[].</returns>
         public static Vector3[] operator *(Transform3D transform, Vector3[] array)
         {
-            Vector3[] newArray = new Vector3[array.Length];
+            Vector3[] newArray = GC.AllocateUninitializedArray<Vector3>(array.Length);
 
             for (int i = 0; i < array.Length; i++)
             {
@@ -594,7 +594,7 @@ namespace Godot
         /// <returns>The inversely transformed copy of the Vector3[].</returns>
         public static Vector3[] operator *(Vector3[] array, Transform3D transform)
         {
-            Vector3[] newArray = new Vector3[array.Length];
+            Vector3[] newArray = GC.AllocateUninitializedArray<Vector3>(array.Length);
 
             for (int i = 0; i < array.Length; i++)
             {
