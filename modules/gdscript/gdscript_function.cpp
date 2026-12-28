@@ -315,6 +315,18 @@ void GDScriptFunction::InlineCache::add_get(const Object *p_object, const String
 	entry.method = _get_native_getter(p_object, p_name);
 	if (entry.method) {
 		_add(entry);
+		return;
+	}
+
+	// Signals and methods of the native class. Names that also belong to something else are left to `ClassDB::get_property()`.
+	const StringName &native_name = p_object->get_class_name();
+	if (p_object->is_extension_instance() || ClassDB::has_property(native_name, p_name) || ClassDB::has_integer_constant(native_name, p_name)) {
+		return;
+	}
+	const bool is_signal = ClassDB::has_signal(native_name, p_name);
+	if (is_signal != ClassDB::has_method(native_name, p_name)) {
+		entry.kind = is_signal ? Entry::MEMBER_SIGNAL : Entry::MEMBER_CALLABLE;
+		_add(entry);
 	}
 }
 

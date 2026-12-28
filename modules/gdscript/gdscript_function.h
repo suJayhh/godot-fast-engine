@@ -363,8 +363,8 @@ public:
 				MEMBER_VARIABLE, // Member variable of the script which can be accessed directly.
 				SCRIPT_FUNCTION, // Function (maybe a setter or getter) of the script.
 				NATIVE_METHOD, // Method (maybe a setter or getter) of the native class.
-				MEMBER_CALLABLE, // Reading a function of the script, which gives a callable.
-				MEMBER_SIGNAL, // Reading a signal of the script.
+				MEMBER_CALLABLE, // Reading a function, which gives a callable.
+				MEMBER_SIGNAL, // Reading a signal.
 			};
 
 			const Entry *next = nullptr;
