@@ -434,7 +434,26 @@ bool GodotCollisionSolver3D::solve_static(const GodotShape3D *p_shape_A, const T
 	}
 }
 
+// The distance to long and thin faces isn't precise, so these can be seen as colliding from further away.
+static _FORCE_INLINE_ bool _is_face_long_and_thin(const GodotFaceShape3D *p_face, const Transform3D &p_transform) {
+	const Vector3 edge_1 = p_transform.basis.xform(p_face->vertex[1] - p_face->vertex[0]);
+	const Vector3 edge_2 = p_transform.basis.xform(p_face->vertex[2] - p_face->vertex[0]);
+	const real_t length_squared = MAX(edge_1.length_squared(), MAX(edge_2.length_squared(), edge_1.distance_squared_to(edge_2)));
+	if (likely(length_squared < 30 * 30)) {
+		return false;
+	}
+	// The cross product is the length multiplied by the width. This is also true for NaN vertices, which height maps use for holes.
+	constexpr real_t MIN_ASPECT_RATIO = 0.05;
+	return !(edge_1.cross(edge_2).length_squared() >= length_squared * length_squared * (MIN_ASPECT_RATIO * MIN_ASPECT_RATIO));
+}
+
 static _FORCE_INLINE_ bool _is_face_separated(const _ConcaveCollisionInfo &p_info, const GodotFaceShape3D *p_face, int p_index) {
+	if (unlikely(_is_face_long_and_thin(p_face, *p_info.transform_B))) {
+		// Keep using the same calculation as for the distance, to stop at the same position.
+		Vector3 close_A, close_B;
+		return gjk_epa_calculate_distance(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B, close_A, close_B);
+	}
+
 	GodotCollisionSolver3D::SeparationCache *cache = p_info.cache;
 	if (!cache) {
 		return gjk_epa_is_face_separated(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B);
