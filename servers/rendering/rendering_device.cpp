@@ -7475,6 +7475,7 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
 	// Store the offset to return and increment the current size.
 	r_staging_offset = transfer_worker->staging_buffer_size_in_use;
 	transfer_worker->staging_buffer_size_in_use += p_transfer_size;
+	transfer_worker->last_used_frame = frames_drawn;
 
 	if (!transfer_worker->recording) {
 		// Begin the command buffer if the worker wasn't recording yet.
@@ -7649,12 +7650,43 @@ void RenderingDevice::_wait_for_transfer_workers() {
 	}
 }
 
+void RenderingDevice::_trim_transfer_workers() {
+	// There can be one for each thread, all of them as large as the largest texture that was loaded.
+	// Smaller ones are kept, so creating a few resources from time to time doesn't need new ones.
+	static constexpr uint32_t MAX_SIZE_TO_KEEP = 8 * 1024 * 1024;
+	static constexpr uint64_t FRAMES_BEFORE_FREEING = 300;
+
+	MutexLock transfer_worker_lock(transfer_worker_pool_mutex);
+	if (transfer_worker_pool_size == 0) {
+		return;
+	}
+
+	// Only check one of them per frame, as freeing them takes some time.
+	TransferWorker *worker = transfer_worker_pool[frames_drawn % transfer_worker_pool_size];
+	if (!worker->thread_mutex.try_lock()) {
+		return; // In use.
+	}
+	if (worker->staging_buffer_size_allocated > MAX_SIZE_TO_KEEP && !worker->recording && frames_drawn > worker->last_used_frame + FRAMES_BEFORE_FREEING) {
+		if (worker->submitted) {
+			// It was submitted so many frames ago that this doesn't have to wait.
+			_wait_for_transfer_worker(worker);
+		}
+		driver->buffer_free(worker->staging_buffer);
+		worker->staging_buffer = RDD::BufferID();
+		worker->staging_buffer_size_allocated = 0;
+		worker->max_transfer_size = 0;
+	}
+	worker->thread_mutex.unlock();
+}
+
 void RenderingDevice::_free_transfer_workers() {
 	MutexLock transfer_worker_lock(transfer_worker_pool_mutex);
 	for (uint32_t i = 0; i < transfer_worker_pool_size; i++) {
 		TransferWorker *worker = transfer_worker_pool[i];
 		driver->fence_free(worker->command_fence);
-		driver->buffer_free(worker->staging_buffer);
+		if (worker->staging_buffer) {
+			driver->buffer_free(worker->staging_buffer);
+		}
 		driver->command_pool_free(worker->command_pool);
 		memdelete(worker);
 	}
@@ -8331,6 +8363,8 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	// Erase pending resources.
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
 	_free_pending_resources(frame);
+
+	_trim_transfer_workers();
 
 	// Advance staging buffers if used.
 	if (upload_staging_buffers.used) {
