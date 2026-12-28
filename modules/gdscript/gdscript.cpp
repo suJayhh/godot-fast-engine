@@ -1565,6 +1565,14 @@ GDScript::~GDScript() {
 
 		script_list.remove_from_list();
 	}
+
+	{
+		// Lambdas can outlive the script, for example when they were the last ones using it.
+		MutexLock lock(func_ptrs_to_update_mutex);
+		for (UpdatableFuncPtr *updatable : func_ptrs_to_update) {
+			updatable->list_element = nullptr;
+		}
+	}
 }
 
 //////////////////////////////
