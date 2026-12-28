@@ -312,6 +312,9 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID 
 
 	cluster_render_buffer = RD::get_singleton()->storage_buffer_create(cluster_render_buffer_size);
 	cluster_buffer = RD::get_singleton()->storage_buffer_create(cluster_buffer_size);
+	for (bool &used : cluster_buffer_used) {
+		used = true; // It isn't cleared yet.
+	}
 
 	render_elements = static_cast<RenderElementData *>(memalloc(sizeof(RenderElementData) * render_element_max));
 	render_element_count = 0;
@@ -446,12 +449,26 @@ void ClusterBuilderRD::bake_cluster() {
 
 	RD::get_singleton()->draw_command_begin_label("Bake Light Cluster");
 
-	// Clear cluster buffer.
-	RD::get_singleton()->buffer_clear(cluster_buffer, 0, cluster_buffer_size);
+	// Clear cluster buffer. It has the data of one type after the other, and the types that weren't used the last time are still empty.
+	const uint32_t cluster_buffer_type_size = cluster_buffer_size / ELEMENT_TYPE_MAX;
+	uint32_t clear_from = ELEMENT_TYPE_MAX;
+	uint32_t clear_to = 0;
+	for (uint32_t i = 0; i < ELEMENT_TYPE_MAX; i++) {
+		if (cluster_buffer_used[i]) {
+			clear_from = MIN(clear_from, i);
+			clear_to = i + 1;
+		}
+		cluster_buffer_used[i] = cluster_count_by_type[i] > 0;
+	}
+	if (clear_from < clear_to) {
+		RD::get_singleton()->buffer_clear(cluster_buffer, clear_from * cluster_buffer_type_size, (clear_to - clear_from) * cluster_buffer_type_size);
+	}
 
 	if (render_element_count > 0) {
-		// Clear render buffer.
-		RD::get_singleton()->buffer_clear(cluster_render_buffer, 0, cluster_render_buffer_size);
+		// Clear render buffer. Its size is for the maximum of elements, but only the space for the current ones is used.
+		const uint32_t element_tag_bits_size = Math::division_round_up(render_element_count, 32U);
+		const uint32_t cluster_render_data_size = element_tag_bits_size + render_element_count;
+		RD::get_singleton()->buffer_clear(cluster_render_buffer, 0, cluster_screen_size.x * cluster_screen_size.y * cluster_render_data_size * 4);
 
 		{ // Fill state uniform.
 
@@ -463,8 +480,8 @@ void ClusterBuilderRD::bake_cluster() {
 			state.screen_to_clusters_shift -= divisor; //screen is smaller, shift one less
 
 			state.cluster_screen_width = cluster_screen_size.x;
-			state.cluster_depth_offset = (render_element_max / 32);
-			state.cluster_data_size = state.cluster_depth_offset + render_element_max;
+			state.cluster_depth_offset = element_tag_bits_size;
+			state.cluster_data_size = cluster_render_data_size;
 
 			RD::get_singleton()->buffer_update(state_uniform, 0, sizeof(StateUniform), &state);
 		}
@@ -530,12 +547,12 @@ void ClusterBuilderRD::bake_cluster() {
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, cluster_store_uniform_set, 0);
 
 			ClusterBuilderSharedDataRD::ClusterStore::PushConstant push_constant;
-			push_constant.cluster_render_data_size = render_element_max / 32 + render_element_max;
-			push_constant.max_render_element_count_div_32 = render_element_max / 32;
+			push_constant.cluster_render_data_size = cluster_render_data_size;
+			push_constant.max_render_element_count_div_32 = element_tag_bits_size;
 			push_constant.cluster_screen_size[0] = cluster_screen_size.x;
 			push_constant.cluster_screen_size[1] = cluster_screen_size.y;
 
-			push_constant.render_element_count_div_32 = Math::division_round_up(render_element_count, 32U);
+			push_constant.render_element_count_div_32 = element_tag_bits_size;
 			push_constant.max_cluster_element_count_div_32 = max_elements_by_type / 32;
 			push_constant.pad1 = 0;
 			push_constant.pad2 = 0;

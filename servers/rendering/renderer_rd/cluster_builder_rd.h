@@ -204,6 +204,7 @@ private:
 	RID element_buffer; // Used for storing, to hint element touches far plane or near plane.
 	uint32_t cluster_render_buffer_size = 0;
 	uint32_t cluster_buffer_size = 0;
+	bool cluster_buffer_used[ELEMENT_TYPE_MAX] = {}; // The types that aren't empty in the cluster buffer.
 
 	RID cluster_render_uniform_set;
 	RID cluster_store_uniform_set;
