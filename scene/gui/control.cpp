@@ -4617,7 +4617,7 @@ void Control::_notification(int p_notification) {
 				ERR_FAIL_NULL(viewport);
 				data.RI = viewport->_gui_add_root_control(this);
 
-				get_parent()->connect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::gui_set_root_order_dirty), CONNECT_REFERENCE_COUNTED);
+				_connect_parent_root_order();
 			}
 
 			data.parent_canvas_item = get_parent_item();
@@ -4646,7 +4646,7 @@ void Control::_notification(int p_notification) {
 			if (data.RI) {
 				get_viewport()->_gui_remove_root_control(data.RI);
 				data.RI = nullptr;
-				get_parent()->disconnect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::gui_set_root_order_dirty));
+				_disconnect_parent_root_order();
 			}
 
 			data.parent_canvas_item = nullptr;
