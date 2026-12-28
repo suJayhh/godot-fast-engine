@@ -587,7 +587,9 @@ bool GDScript::_update_exports(bool *r_err, bool p_recursive_call, PlaceHolderSc
 					*r_err = true;
 				}
 				valid = false; // to show error in the editor
+				_invalidate_layout();
 				base_cache->valid = false;
+				base_cache->_invalidate_layout();
 				base_cache->inheriters_cache.clear(); // to prevent future stackoverflows
 				base_cache.unref();
 				base.unref();
@@ -807,6 +809,7 @@ Error GDScript::reload(bool p_keep_state) {
 #endif
 
 	valid = false;
+	_invalidate_layout(); // Nothing can be called if there are any errors.
 	GDScriptParser parser;
 	Error err;
 	if (!binary_tokens.is_empty()) {
