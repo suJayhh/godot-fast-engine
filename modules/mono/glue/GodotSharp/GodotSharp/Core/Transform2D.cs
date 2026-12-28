@@ -544,7 +544,7 @@ namespace Godot
         /// <returns>The transformed copy of the Vector2[].</returns>
         public static Vector2[] operator *(Transform2D transform, Vector2[] array)
         {
-            Vector2[] newArray = new Vector2[array.Length];
+            Vector2[] newArray = GC.AllocateUninitializedArray<Vector2>(array.Length);
 
             for (int i = 0; i < array.Length; i++)
             {
@@ -566,7 +566,7 @@ namespace Godot
         /// <returns>The inversely transformed copy of the Vector2[].</returns>
         public static Vector2[] operator *(Vector2[] array, Transform2D transform)
         {
-            Vector2[] newArray = new Vector2[array.Length];
+            Vector2[] newArray = GC.AllocateUninitializedArray<Vector2>(array.Length);
 
             for (int i = 0; i < array.Length; i++)
             {

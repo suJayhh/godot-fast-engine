@@ -35,6 +35,7 @@
 #include "servers/physics_3d/physics_server_3d.h"
 
 class GodotShape3D;
+struct GodotMotionShape3D;
 
 class GodotShapeOwner3D {
 public:
@@ -77,6 +78,7 @@ public:
 
 	virtual void project_range(const Vector3 &p_normal, const Transform3D &p_transform, real_t &r_min, real_t &r_max) const = 0;
 	virtual Vector3 get_support(const Vector3 &p_normal) const;
+	virtual const GodotMotionShape3D *as_motion_shape() const { return nullptr; }
 	virtual void get_supports(const Vector3 &p_normal, int p_max, Vector3 *r_supports, int &r_amount, FeatureType &r_type) const = 0;
 	virtual Vector3 get_closest_point_to(const Vector3 &p_point) const = 0;
 	virtual bool intersect_segment(const Vector3 &p_begin, const Vector3 &p_end, Vector3 &r_point, Vector3 &r_normal, int &r_face_index, bool p_hit_back_faces) const = 0;
@@ -459,6 +461,8 @@ struct GodotMotionShape3D : public GodotShape3D {
 	Vector3 motion;
 
 	virtual PhysicsServer3D::ShapeType get_type() const override { return PhysicsServer3D::SHAPE_CONVEX_POLYGON; }
+
+	virtual const GodotMotionShape3D *as_motion_shape() const override { return this; }
 
 	virtual void project_range(const Vector3 &p_normal, const Transform3D &p_transform, real_t &r_min, real_t &r_max) const override {
 		Vector3 cast = p_transform.basis.xform(motion);

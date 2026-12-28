@@ -34,6 +34,29 @@
 
 class GodotCollisionSolver3D {
 public:
+	// What was found by the previous tests between the same shapes, when only the motion of the first one changes.
+	// It's only used to get the same results sooner.
+	struct SeparationCache {
+		LocalVector<Vector3> directions; // For each of the faces of concave shapes, zero if there's none yet.
+		Vector3 last_direction;
+		Vector3 collided_face_vertices[3];
+		Vector3 collided_face_normal;
+		int collided_face = -1; // Index in `directions`.
+
+		void clear() {
+			directions.clear();
+			last_direction = Vector3();
+			collided_face = -1;
+		}
+
+		Vector3 *get_direction(uint32_t p_index) {
+			if (p_index >= directions.size()) {
+				directions.resize(p_index + 1);
+			}
+			return &directions[p_index];
+		}
+	};
+
 	typedef void (*CallbackResult)(const Vector3 &p_point_A, int p_index_A, const Vector3 &p_point_B, int p_index_B, const Vector3 &normal, void *p_userdata);
 
 private:
@@ -48,7 +71,7 @@ private:
 	static bool concave_distance_callback(void *p_userdata, GodotShape3D *p_convex);
 	static bool solve_distance_world_boundary(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 &r_point_A, Vector3 &r_point_B);
 
-	static bool _solve_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_point_A, Vector3 *r_point_B, const AABB &p_concave_hint, LocalVector<Vector3> *r_directions = nullptr);
+	static bool _solve_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_point_A, Vector3 *r_point_B, const AABB &p_concave_hint, SeparationCache *r_cache = nullptr);
 
 public:
 	static bool solve_static(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, CallbackResult p_result_callback, void *p_userdata, Vector3 *r_sep_axis = nullptr, real_t p_margin_A = 0, real_t p_margin_B = 0);
@@ -56,5 +79,5 @@ public:
 
 	// Returns the same as `solve_distance()`, but it's faster as it doesn't have to find the closest points.
 	// The directions that separate the shapes are kept, these make it faster to test the same shapes again with a similar motion.
-	static bool are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, const AABB &p_concave_hint, LocalVector<Vector3> *r_directions = nullptr);
+	static bool are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, const AABB &p_concave_hint, SeparationCache *r_cache = nullptr);
 };

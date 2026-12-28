@@ -282,7 +282,7 @@ bool GodotCollisionSolver3D::solve_soft_body(const GodotShape3D *p_shape_A, cons
 
 struct _ConcaveCollisionInfo {
 	bool separation_only = false;
-	LocalVector<Vector3> *directions = nullptr;
+	GodotCollisionSolver3D::SeparationCache *cache = nullptr;
 	const Transform3D *transform_A = nullptr;
 	const GodotShape3D *shape_A = nullptr;
 	const Transform3D *transform_B = nullptr;
@@ -434,14 +434,31 @@ bool GodotCollisionSolver3D::solve_static(const GodotShape3D *p_shape_A, const T
 	}
 }
 
-static _FORCE_INLINE_ Vector3 *_get_separation_direction(LocalVector<Vector3> *p_directions, uint32_t p_index) {
-	if (!p_directions) {
-		return nullptr;
+static _FORCE_INLINE_ bool _is_face_separated(const _ConcaveCollisionInfo &p_info, const GodotFaceShape3D *p_face, int p_index) {
+	GodotCollisionSolver3D::SeparationCache *cache = p_info.cache;
+	if (!cache) {
+		return gjk_epa_is_face_separated(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B);
 	}
-	if (p_index >= p_directions->size()) {
-		p_directions->resize(p_index + 1);
+
+	Vector3 *direction = cache->get_direction(p_index);
+	Vector3 other_directions[2];
+	int other_direction_count = 0;
+	if (*direction == Vector3()) {
+		// The faces that are next to each other are often separated by the same direction, or by the one they're facing.
+		Vector3 normal = p_info.transform_B->basis.xform(p_face->normal).normalized();
+		if (normal.dot(p_info.transform_B->xform(p_face->vertex[0]) - p_info.transform_A->origin) < 0) {
+			normal = -normal;
+		}
+		other_directions[0] = cache->last_direction;
+		other_directions[1] = normal;
+		other_direction_count = 2;
 	}
-	return &(*p_directions)[p_index];
+
+	if (!gjk_epa_is_face_separated(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B, direction, other_directions, other_direction_count)) {
+		return false;
+	}
+	cache->last_direction = *direction;
+	return true;
 }
 
 bool GodotCollisionSolver3D::concave_distance_callback(void *p_userdata, GodotShape3D *p_convex) {
@@ -449,7 +466,15 @@ bool GodotCollisionSolver3D::concave_distance_callback(void *p_userdata, GodotSh
 	cinfo.aabb_tests++;
 
 	if (cinfo.separation_only) {
-		cinfo.collided = !gjk_epa_are_separated(cinfo.shape_A, *cinfo.transform_A, p_convex, *cinfo.transform_B, _get_separation_direction(cinfo.directions, cinfo.aabb_tests - 1));
+		const GodotFaceShape3D *face = static_cast<const GodotFaceShape3D *>(p_convex); // The only ones used by the concave shapes.
+		cinfo.collided = !_is_face_separated(cinfo, face, cinfo.aabb_tests - 1);
+		if (cinfo.collided && cinfo.cache) {
+			for (int i = 0; i < 3; i++) {
+				cinfo.cache->collided_face_vertices[i] = face->vertex[i];
+			}
+			cinfo.cache->collided_face_normal = face->normal;
+			cinfo.cache->collided_face = cinfo.aabb_tests - 1;
+		}
 		return cinfo.collided;
 	}
 
@@ -536,11 +561,11 @@ bool GodotCollisionSolver3D::solve_distance(const GodotShape3D *p_shape_A, const
 	return _solve_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, &r_point_A, &r_point_B, p_concave_hint);
 }
 
-bool GodotCollisionSolver3D::are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, const AABB &p_concave_hint, LocalVector<Vector3> *r_directions) {
-	return _solve_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, nullptr, nullptr, p_concave_hint, r_directions);
+bool GodotCollisionSolver3D::are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, const AABB &p_concave_hint, SeparationCache *r_cache) {
+	return _solve_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, nullptr, nullptr, p_concave_hint, r_cache);
 }
 
-bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_point_A, Vector3 *r_point_B, const AABB &p_concave_hint, LocalVector<Vector3> *r_directions) {
+bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_point_A, Vector3 *r_point_B, const AABB &p_concave_hint, SeparationCache *r_cache) {
 	const bool separation_only = !r_point_A;
 
 	if (p_shape_B->get_type() == PhysicsServer3D::SHAPE_WORLD_BOUNDARY) {
@@ -571,7 +596,19 @@ bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, cons
 		cinfo.aabb_tests = 0;
 		cinfo.tested = false;
 		cinfo.separation_only = separation_only;
-		cinfo.directions = r_directions;
+		cinfo.cache = r_cache;
+
+		if (separation_only && r_cache && r_cache->collided_face >= 0) {
+			// Any face is enough, and the last one is the most likely to collide again.
+			GodotFaceShape3D face;
+			for (int i = 0; i < 3; i++) {
+				face.vertex[i] = r_cache->collided_face_vertices[i];
+			}
+			face.normal = r_cache->collided_face_normal;
+			if (!_is_face_separated(cinfo, &face, r_cache->collided_face)) {
+				return false;
+			}
+		}
 
 		Transform3D rel_transform = p_transform_A;
 		rel_transform.origin -= p_transform_B.origin;
@@ -615,7 +652,7 @@ bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, cons
 		return !cinfo.collided;
 	} else {
 		if (separation_only) {
-			return gjk_epa_are_separated(p_shape_A, p_transform_A, p_shape_B, p_transform_B, _get_separation_direction(r_directions, 0));
+			return gjk_epa_are_separated(p_shape_A, p_transform_A, p_shape_B, p_transform_B, r_cache ? r_cache->get_direction(0) : nullptr);
 		}
 		return gjk_epa_calculate_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, *r_point_A, *r_point_B); //should pass sepaxis..
 	}

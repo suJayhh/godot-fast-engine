@@ -1782,6 +1782,34 @@ void RendererCanvasCull::canvas_item_add_primitive(RID p_item, const Vector<Poin
 	prim->texture = p_texture;
 }
 
+Vector<int> RendererCanvasCull::_triangulate_polygon(const Vector<Point2> &p_points) {
+	if (p_points.size() < TRIANGULATED_POLYGON_MIN_POINTS || p_points.size() > TRIANGULATED_POLYGON_MAX_POINTS) {
+		return Geometry2D::triangulate_polygon(p_points);
+	}
+
+	const size_t points_size = p_points.size() * sizeof(Point2);
+	// The first points are enough to tell most of them apart, all the points are compared later.
+	const uint32_t hash = hash_murmur3_buffer(p_points.ptr(), MIN(points_size, 16 * sizeof(Point2)), p_points.size());
+	TriangulatedPolygonSet &set = triangulated_polygons[hash % TRIANGULATED_POLYGON_SETS];
+
+	for (const TriangulatedPolygon &polygon : set.polygons) {
+		if (polygon.hash == hash && polygon.points.size() == p_points.size() && memcmp(polygon.points.ptr(), p_points.ptr(), points_size) == 0) {
+			return polygon.indices;
+		}
+	}
+
+	const Vector<int> indices = Geometry2D::triangulate_polygon(p_points);
+
+	uint32_t &seen_polygon = seen_polygons[hash % SEEN_POLYGONS];
+	if (seen_polygon == hash) {
+		set.polygons[set.next] = { hash, p_points, indices };
+		set.next = (set.next + 1) % std_size(set.polygons);
+	} else {
+		seen_polygon = hash;
+	}
+	return indices;
+}
+
 void RendererCanvasCull::canvas_item_add_polygon(RID p_item, const Vector<Point2> &p_points, const Vector<Color> &p_colors, const Vector<Point2> &p_uvs, RID p_texture) {
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
@@ -1793,7 +1821,7 @@ void RendererCanvasCull::canvas_item_add_polygon(RID p_item, const Vector<Point2
 	ERR_FAIL_COND(color_size != 0 && color_size != 1 && color_size != pointcount);
 	ERR_FAIL_COND(uv_size != 0 && (uv_size != pointcount));
 #endif
-	Vector<int> indices = Geometry2D::triangulate_polygon(p_points);
+	Vector<int> indices = _triangulate_polygon(p_points);
 	ERR_FAIL_COND_MSG(indices.is_empty(), "Invalid polygon data, triangulation failed.");
 
 	Item::CommandPolygon *polygon = canvas_item->alloc_command<Item::CommandPolygon>();

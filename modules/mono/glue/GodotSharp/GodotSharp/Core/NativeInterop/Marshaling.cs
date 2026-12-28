@@ -426,7 +426,7 @@ namespace Godot.NativeInterop
             int size = p_array.Size;
             if (size == 0)
                 return Array.Empty<byte>();
-            var array = new byte[size];
+            var array = GC.AllocateUninitializedArray<byte>(size);
             fixed (byte* dest = array)
                 Buffer.MemoryCopy(buffer, dest, size, size);
             return array;
@@ -454,7 +454,7 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return Array.Empty<int>();
             int sizeInBytes = size * sizeof(int);
-            var array = new int[size];
+            var array = GC.AllocateUninitializedArray<int>(size);
             fixed (int* dest = array)
                 Buffer.MemoryCopy(buffer, dest, sizeInBytes, sizeInBytes);
             return array;
@@ -482,7 +482,7 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return Array.Empty<long>();
             int sizeInBytes = size * sizeof(long);
-            var array = new long[size];
+            var array = GC.AllocateUninitializedArray<long>(size);
             fixed (long* dest = array)
                 Buffer.MemoryCopy(buffer, dest, sizeInBytes, sizeInBytes);
             return array;
@@ -510,7 +510,7 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return Array.Empty<float>();
             int sizeInBytes = size * sizeof(float);
-            var array = new float[size];
+            var array = GC.AllocateUninitializedArray<float>(size);
             fixed (float* dest = array)
                 Buffer.MemoryCopy(buffer, dest, sizeInBytes, sizeInBytes);
             return array;
@@ -538,7 +538,7 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return Array.Empty<double>();
             int sizeInBytes = size * sizeof(double);
-            var array = new double[size];
+            var array = GC.AllocateUninitializedArray<double>(size);
             fixed (double* dest = array)
                 Buffer.MemoryCopy(buffer, dest, sizeInBytes, sizeInBytes);
             return array;
@@ -604,7 +604,7 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return Array.Empty<Vector2>();
             int sizeInBytes = size * sizeof(Vector2);
-            var array = new Vector2[size];
+            var array = GC.AllocateUninitializedArray<Vector2>(size);
             fixed (Vector2* dest = array)
                 Buffer.MemoryCopy(buffer, dest, sizeInBytes, sizeInBytes);
             return array;
@@ -632,7 +632,7 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return Array.Empty<Vector3>();
             int sizeInBytes = size * sizeof(Vector3);
-            var array = new Vector3[size];
+            var array = GC.AllocateUninitializedArray<Vector3>(size);
             fixed (Vector3* dest = array)
                 Buffer.MemoryCopy(buffer, dest, sizeInBytes, sizeInBytes);
             return array;
@@ -660,7 +660,7 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return Array.Empty<Vector4>();
             int sizeInBytes = size * sizeof(Vector4);
-            var array = new Vector4[size];
+            var array = GC.AllocateUninitializedArray<Vector4>(size);
             fixed (Vector4* dest = array)
                 Buffer.MemoryCopy(buffer, dest, sizeInBytes, sizeInBytes);
             return array;
@@ -688,7 +688,7 @@ namespace Godot.NativeInterop
             if (size == 0)
                 return Array.Empty<Color>();
             int sizeInBytes = size * sizeof(Color);
-            var array = new Color[size];
+            var array = GC.AllocateUninitializedArray<Color>(size);
             fixed (Color* dest = array)
                 Buffer.MemoryCopy(buffer, dest, sizeInBytes, sizeInBytes);
             return array;

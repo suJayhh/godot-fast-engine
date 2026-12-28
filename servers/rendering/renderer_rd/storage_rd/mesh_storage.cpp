@@ -171,7 +171,7 @@ MeshStorage::MeshStorage() {
 		skeleton_shader.version = skeleton_shader.shader.version_create();
 		for (int i = 0; i < SkeletonShader::SHADER_MODE_MAX; i++) {
 			skeleton_shader.version_shader[i] = skeleton_shader.shader.version_get_shader(skeleton_shader.version, i);
-			skeleton_shader.pipeline[i] = RD::get_singleton()->compute_pipeline_create(skeleton_shader.version_shader[i]);
+			skeleton_shader.pipeline[i].create_compute_pipeline(skeleton_shader.version_shader[i]);
 		}
 
 		{
@@ -194,6 +194,9 @@ MeshStorage::~MeshStorage() {
 		RD::get_singleton()->free_rid(mesh_default_rd_buffers[i]);
 	}
 
+	for (int i = 0; i < SkeletonShader::SHADER_MODE_MAX; i++) {
+		skeleton_shader.pipeline[i].free();
+	}
 	skeleton_shader.shader.version_free(skeleton_shader.version);
 
 	RD::get_singleton()->free_rid(default_rd_storage_buffer);
@@ -1201,7 +1204,7 @@ void MeshStorage::update_mesh_instances() {
 
 			bool array_is_2d = mi->mesh->surfaces[i]->format & RSE::ARRAY_FLAG_USE_2D_VERTICES;
 
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, skeleton_shader.pipeline[array_is_2d ? SkeletonShader::SHADER_MODE_2D : SkeletonShader::SHADER_MODE_3D]);
+			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, skeleton_shader.pipeline[array_is_2d ? SkeletonShader::SHADER_MODE_2D : SkeletonShader::SHADER_MODE_3D].get_rid());
 
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, mi_surface_uniform_set, SkeletonShader::UNIFORM_SET_INSTANCE);
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, mi->mesh->surfaces[i]->uniform_set, SkeletonShader::UNIFORM_SET_SURFACE);

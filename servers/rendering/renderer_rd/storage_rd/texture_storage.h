@@ -32,6 +32,7 @@
 
 #include "core/templates/paged_array.h"
 #include "core/templates/rid_owner.h"
+#include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
 #include "servers/rendering/renderer_rd/shaders/canvas_sdf.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/tex_blit.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/forward_id_storage.h"
@@ -526,7 +527,7 @@ private:
 
 		CanvasSdfShaderRD shader;
 		RID shader_version;
-		RID pipelines[SHADER_MAX];
+		PipelineDeferredRD pipelines[SHADER_MAX];
 	} rt_sdf;
 
 	struct TextureBlitShader {

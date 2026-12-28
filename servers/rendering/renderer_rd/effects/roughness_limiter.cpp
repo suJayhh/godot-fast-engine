@@ -44,10 +44,11 @@ RoughnessLimiter::RoughnessLimiter() {
 
 	shader_version = shader.version_create();
 
-	pipeline = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, 0));
+	pipeline.create_compute_pipeline(shader.version_get_shader(shader_version, 0));
 }
 
 RoughnessLimiter::~RoughnessLimiter() {
+	pipeline.free();
 	shader.version_free(shader_version);
 }
 
@@ -68,7 +69,7 @@ void RoughnessLimiter::roughness_limit(RID p_source_normal, RID p_roughness, con
 	RD::Uniform u_roughness(RD::UNIFORM_TYPE_IMAGE, 0, Vector<RID>({ p_roughness }));
 
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipeline);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipeline.get_rid());
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(rl_shader, 0, u_source_normal), 0);
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(rl_shader, 1, u_roughness), 1);
 

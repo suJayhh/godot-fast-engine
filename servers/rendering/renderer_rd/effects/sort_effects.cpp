@@ -44,11 +44,14 @@ SortEffects::SortEffects() {
 	shader_version = shader.version_create();
 
 	for (int i = 0; i < SORT_MODE_MAX; i++) {
-		pipelines[i] = RD::get_singleton()->compute_pipeline_create(shader.version_get_shader(shader_version, i));
+		pipelines[i].create_compute_pipeline(shader.version_get_shader(shader_version, i));
 	}
 }
 
 SortEffects::~SortEffects() {
+	for (int i = 0; i < SORT_MODE_MAX; i++) {
+		pipelines[i].free();
+	}
 	shader.version_free(shader_version);
 }
 
@@ -66,7 +69,7 @@ void SortEffects::sort_buffer(RID p_uniform_set, int p_size) {
 
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipelines[SORT_MODE_BLOCK]);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipelines[SORT_MODE_BLOCK].get_rid());
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, p_uniform_set, 1);
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(PushConstant));
 	RD::get_singleton()->compute_list_dispatch(compute_list, numThreadGroups, 1, 1);
@@ -77,7 +80,7 @@ void SortEffects::sort_buffer(RID p_uniform_set, int p_size) {
 		RD::get_singleton()->compute_list_add_barrier(compute_list);
 
 		done = true;
-		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipelines[SORT_MODE_STEP]);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipelines[SORT_MODE_STEP].get_rid());
 
 		numThreadGroups = 0;
 
@@ -111,7 +114,7 @@ void SortEffects::sort_buffer(RID p_uniform_set, int p_size) {
 			RD::get_singleton()->compute_list_add_barrier(compute_list);
 		}
 
-		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipelines[SORT_MODE_INNER]);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, pipelines[SORT_MODE_INNER].get_rid());
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(PushConstant));
 		RD::get_singleton()->compute_list_dispatch(compute_list, numThreadGroups, 1, 1);
 

@@ -760,10 +760,10 @@ static const size_t kMaxAttributes = 32;
 struct Quadric
 {
 	// a00*x^2 + a11*y^2 + a22*z^2 + 2*a10*xy + 2*a20*xz + 2*a21*yz + 2*b0*x + 2*b1*y + 2*b2*z + c
-	float a00, a11, a22;
-	float a10, a20, a21;
-	float b0, b1, b2, c;
-	float w;
+	// note: the order of fields allows to evaluate the quadric with SIMD, see quadricErrorTerms
+	float a00, a11, a22, c;
+	float a10, a21, a20, w;
+	float b0, b1, b2, unused;
 };
 
 struct QuadricGrad
@@ -821,6 +821,11 @@ static float normalize(Vector3& v)
 
 static void quadricAdd(Quadric& Q, const Quadric& R)
 {
+#ifdef VECTOR_FLOAT4
+	store4(&Q.a00, load4(&Q.a00) + load4(&R.a00));
+	store4(&Q.a10, load4(&Q.a10) + load4(&R.a10));
+	store4(&Q.b0, load4(&Q.b0) + load4(&R.b0));
+#else
 	Q.a00 += R.a00;
 	Q.a11 += R.a11;
 	Q.a22 += R.a22;
@@ -832,6 +837,7 @@ static void quadricAdd(Quadric& Q, const Quadric& R)
 	Q.b2 += R.b2;
 	Q.c += R.c;
 	Q.w += R.w;
+#endif
 }
 
 static void quadricAdd(QuadricGrad& G, const QuadricGrad& R)
@@ -946,6 +952,7 @@ static void quadricFromPlane(Quadric& Q, float a, float b, float c, float d, flo
 	Q.b2 = c * dw;
 	Q.c = d * dw;
 	Q.w = w;
+	Q.unused = 0;
 }
 
 static void quadricFromPoint(Quadric& Q, float x, float y, float z, float w)
@@ -957,6 +964,7 @@ static void quadricFromPoint(Quadric& Q, float x, float y, float z, float w)
 	Q.b2 = -z * w;
 	Q.c = (x * x + y * y + z * z) * w;
 	Q.w = w;
+	Q.unused = 0;
 }
 
 static void quadricFromTriangle(Quadric& Q, const Vector3& p0, const Vector3& p1, const Vector3& p2, float weight)
@@ -1560,6 +1568,95 @@ static size_t pickEdgeCollapses(Collapse* collapses, size_t collapse_capacity, c
 	return collapse_count;
 }
 
+#ifdef VECTOR_FLOAT4
+struct QuadricPoint
+{
+	float4 p;       // x, y, z, 1
+	float4 r;       // y, z, x, 0
+	float4 x, y, z; // each repeated
+};
+
+static inline QuadricPoint quadricPoint(const Vector3& v)
+{
+	const float4 zero = {}, one = {1, 1, 1, 1};
+
+	// note: vertex_positions has space for an extra vertex, so this never reads out of bounds
+	float4 p = load4(&v.x);
+
+	QuadricPoint result = {
+	    __builtin_shufflevector(p, one, 0, 1, 2, 7),
+	    __builtin_shufflevector(p, zero, 1, 2, 0, 7),
+	    __builtin_shufflevector(p, p, 0, 0, 0, 0),
+	    __builtin_shufflevector(p, p, 1, 1, 1, 1),
+	    __builtin_shufflevector(p, p, 2, 2, 2, 2),
+	};
+	return result;
+}
+
+// returns terms that quadricEval adds up, with c last
+static inline float4 quadricErrorTerms(const Quadric& Q, const QuadricPoint& v)
+{
+	float4 r = load4(&Q.b0) + load4(&Q.a10) * v.r;
+	return (r + r + load4(&Q.a00) * v.p) * v.p;
+}
+
+// returns terms that quadricError adds for a group of attributes
+static inline float4 quadricErrorTerms(const QuadricGradGroup& G, float w, const QuadricPoint& v, const float* va)
+{
+	float4 a = load4(va);
+	float4 g = v.x * load4(G.gx) + v.y * load4(G.gy) + v.z * load4(G.gz) + load4(G.gw);
+	return a * (a * w - (g + g));
+}
+
+// computes the same position and attribute errors as quadricError for collapsing i0 to i1 and i1 to i0
+static inline void quadricErrors(float& ei, float& ej, const Quadric& Q0, const Quadric& Q1, const Quadric& QA0, const Quadric& QA1, const QuadricGradGroup* G0, const QuadricGradGroup* G1, size_t attribute_count, const Vector3& v0, const Vector3& v1, const float* va0, const float* va1)
+{
+	QuadricPoint p0 = quadricPoint(v0);
+	QuadricPoint p1 = quadricPoint(v1);
+
+	// evaluate all four quadrics, and transpose the terms so that they can be added together
+	float4 r0 = quadricErrorTerms(Q0, p1);
+	float4 r1 = quadricErrorTerms(Q1, p0);
+	float4 r2 = quadricErrorTerms(QA0, p1);
+	float4 r3 = quadricErrorTerms(QA1, p0);
+
+	float4 xy01 = __builtin_shufflevector(r0, r1, 0, 4, 1, 5);
+	float4 zc01 = __builtin_shufflevector(r0, r1, 2, 6, 3, 7);
+	float4 xy23 = __builtin_shufflevector(r2, r3, 0, 4, 1, 5);
+	float4 zc23 = __builtin_shufflevector(r2, r3, 2, 6, 3, 7);
+
+	float4 r = __builtin_shufflevector(zc01, zc23, 2, 3, 6, 7);
+	r += __builtin_shufflevector(xy01, xy23, 0, 1, 4, 5);
+	r += __builtin_shufflevector(xy01, xy23, 2, 3, 6, 7);
+	r += __builtin_shufflevector(zc01, zc23, 0, 1, 4, 5);
+
+	// only the first two elements are used for attributes
+	float4 ra = __builtin_shufflevector(r, r, 2, 3, 2, 3);
+
+	for (size_t k = 0; k < attribute_count; k += kAttributeGroup, ++G0, ++G1)
+	{
+		float4 t0 = quadricErrorTerms(*G0, QA0.w, p1, va1 + k);
+		float4 t1 = quadricErrorTerms(*G1, QA1.w, p0, va0 + k);
+
+		float4 t01 = __builtin_shufflevector(t0, t1, 0, 4, 1, 5);
+		float4 t23 = __builtin_shufflevector(t0, t1, 2, 6, 3, 7);
+
+		// note: unused attributes in the last group are zero and don't contribute to the sum
+		ra += t01;
+		ra += __builtin_shufflevector(t01, t01, 2, 3, 2, 3);
+		ra += t23;
+		if (attribute_count - k > 3)
+			ra += __builtin_shufflevector(t23, t23, 2, 3, 2, 3);
+	}
+
+	float s0 = Q0.w == 0.f ? 0.f : 1.f / Q0.w;
+	float s1 = Q1.w == 0.f ? 0.f : 1.f / Q1.w;
+
+	ei = fabsf(r[0]) * s0 + fabsf(ra[0]);
+	ej = fabsf(r[1]) * s1 + fabsf(ra[1]);
+}
+#endif
+
 static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const Vector3* vertex_positions, const float* vertex_attributes, const Quadric* vertex_quadrics, const Quadric* attribute_quadrics, const QuadricGradGroup* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback)
 {
 	size_t group_count = attributeGroups(attribute_count);
@@ -1573,8 +1670,22 @@ static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const 
 		unsigned int i1 = c.v1;
 		bool bidi = c.bidi;
 
-		float ei = quadricError(vertex_quadrics[remap[i0]], vertex_positions[i1]);
-		float ej = bidi ? quadricError(vertex_quadrics[remap[i1]], vertex_positions[i0]) : FLT_MAX;
+#if defined(VECTOR_FLOAT4) && TRACE < 3
+		float ei, ej;
+
+		if (attribute_count)
+		{
+			quadricErrors(ei, ej, vertex_quadrics[remap[i0]], vertex_quadrics[remap[i1]], attribute_quadrics[i0], attribute_quadrics[i1], &attribute_gradients[i0 * group_count], &attribute_gradients[i1 * group_count], attribute_count, vertex_positions[i0], vertex_positions[i1], &vertex_attributes[i0 * attribute_stride], &vertex_attributes[i1 * attribute_stride]);
+			ej = bidi ? ej : FLT_MAX;
+		}
+		else
+#else
+		float ei, ej;
+#endif
+		{
+			ei = quadricError(vertex_quadrics[remap[i0]], vertex_positions[i1]);
+			ej = bidi ? quadricError(vertex_quadrics[remap[i1]], vertex_positions[i0]) : FLT_MAX;
+		}
 
 #if TRACE >= 3
 		float di = ei, dj = ej;
@@ -1582,8 +1693,10 @@ static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const 
 
 		if (attribute_count)
 		{
+#if !defined(VECTOR_FLOAT4) || TRACE >= 3
 			ei += quadricError(attribute_quadrics[i0], &attribute_gradients[i0 * group_count], attribute_count, vertex_positions[i1], &vertex_attributes[i1 * attribute_stride]);
 			ej += bidi ? quadricError(attribute_quadrics[i1], &attribute_gradients[i1 * group_count], attribute_count, vertex_positions[i0], &vertex_attributes[i0 * attribute_stride]) : 0;
+#endif
 
 			// seam edges need to aggregate attribute errors between primary and secondary edges, as attribute quadrics are separate
 			if (vertex_kind[i0] == Kind_Seam)
@@ -1625,8 +1738,11 @@ static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const 
 		// pick edge direction with minimal error (branchless)
 		bool rev = bidi & (ej < ei);
 
-		c.v0 = rev ? i1 : i0;
-		c.v1 = rev ? i0 : i1;
+		// note: the direction is random, so it's important that compilers don't turn this into a branch
+		unsigned int swap = (i0 ^ i1) & (0u - unsigned(rev));
+
+		c.v0 = i0 ^ swap;
+		c.v1 = i1 ^ swap;
 		c.error = ej < ei ? ej : ei;
 
 #if TRACE >= 3
@@ -2611,7 +2727,9 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	unsigned int* loop = allocator.allocate<unsigned int>(vertex_count);
 	unsigned int* loopback = allocator.allocate<unsigned int>(vertex_count);
 
-	Vector3* vertex_positions = allocator.allocate<Vector3>(vertex_count);
+	// note: SIMD code loads four floats for each position
+	Vector3* vertex_positions = allocator.allocate<Vector3>(vertex_count + 1);
+	memset(&vertex_positions[vertex_count], 0, sizeof(Vector3));
 	float vertex_offset[3] = {};
 	float vertex_scale = rescalePositions(vertex_positions, vertex_positions_data, vertex_count, vertex_positions_stride, sparse_remap, vertex_offset);
 

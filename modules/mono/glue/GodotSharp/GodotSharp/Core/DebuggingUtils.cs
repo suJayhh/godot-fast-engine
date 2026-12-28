@@ -104,6 +104,7 @@ namespace Godot
         }
 #pragma warning restore IDE1006
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         internal static unsafe StackFrame? GetCurrentStackFrame(int skipFrames = 0)
         {
             // We skip 2 frames:
@@ -120,11 +121,11 @@ namespace Godot
             {
                 var vector = (godot_stack_info_vector*)destVector;
 
-                // We skip 2 frames:
-                // The first skipped frame is the current method.
-                // The second skipped frame is a method in NativeInterop.NativeFuncs.
-                var stackTrace = new StackTrace(skipFrames: 2, fNeedFileInfo: true);
-                int frameCount = stackTrace.FrameCount;
+                // We skip the frame of the current method, and the one of a method in NativeInterop.NativeFuncs.
+                // The second one is missing if that method was inlined.
+                var stackTrace = new StackTrace(skipFrames: 1, fNeedFileInfo: true);
+                int skippedFrameCount = stackTrace.GetFrame(0)?.GetMethod()?.DeclaringType == typeof(NativeFuncs) ? 1 : 0;
+                int frameCount = stackTrace.FrameCount - skippedFrameCount;
 
                 if (frameCount == 0)
                     return;
@@ -132,7 +133,7 @@ namespace Godot
                 vector->Resize(frameCount);
 
                 int i = 0;
-                foreach (StackFrame frame in stackTrace.GetFrames())
+                foreach (StackFrame frame in stackTrace.GetFrames().AsSpan(skippedFrameCount))
                 {
                     var method = frame.GetMethod();
 

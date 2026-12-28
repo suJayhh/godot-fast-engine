@@ -665,10 +665,7 @@ Point2i DisplayServerX11::mouse_get_position() const {
 		int root_x, root_y, win_x, win_y;
 		unsigned int mask;
 		if (XQueryPointer(x11_display, XRootWindow(x11_display, i), &root, &child, &root_x, &root_y, &win_x, &win_y, &mask)) {
-			XWindowAttributes root_attrs;
-			XGetWindowAttributes(x11_display, root, &root_attrs);
-
-			return Vector2i(root_attrs.x + root_x, root_attrs.y + root_y);
+			return Vector2i(root_x, root_y);
 		}
 	}
 	return Vector2i();
