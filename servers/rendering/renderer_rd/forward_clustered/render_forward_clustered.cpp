@@ -1059,9 +1059,19 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	for (int i = 0; i < instance_count; i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
 
-		if (likely(i + 8 < instance_count)) {
-			static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 8])->prefetch();
-			prefetch_read(static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 3])->surface_caches);
+		// Request the memory of the next instances in advance: First the instance, then its first surface, and then the mesh.
+		if (likely(i + 12 < instance_count)) {
+			static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 12])->prefetch();
+
+			const GeometryInstanceSurfaceDataCache *next_surf = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 6])->surface_caches;
+			if (next_surf) {
+				next_surf->prefetch_info();
+			}
+
+			next_surf = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 3])->surface_caches;
+			if (next_surf) {
+				mesh_storage->mesh_surface_prefetch_info(next_surf->surface);
+			}
 		}
 
 		Vector3 center = inst->transform.origin;

@@ -546,6 +546,9 @@ private:
 		uint32_t color_pass_inclusion_mask = 0;
 
 		void *surface = nullptr;
+		GeometryInstanceSurfaceDataCache *next = nullptr;
+		GeometryInstanceForwardClustered *owner = nullptr;
+
 		RID material_uniform_set;
 		SceneShaderForwardClustered::ShaderData *shader = nullptr;
 		SceneShaderForwardClustered::MaterialData *material = nullptr;
@@ -554,17 +557,22 @@ private:
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
 
-		GeometryInstanceSurfaceDataCache *next = nullptr;
-		GeometryInstanceForwardClustered *owner = nullptr;
 		SelfList<GeometryInstanceSurfaceDataCache> compilation_dirty_element;
 		SelfList<GeometryInstanceSurfaceDataCache> compilation_all_element;
 
 		GeometryInstanceSurfaceDataCache() :
 				compilation_dirty_element(this), compilation_all_element(this) {}
 
+		// Requests the part that's used for filling the render lists.
+		_FORCE_INLINE_ void prefetch_info() const {
+			prefetch_read(this);
+			prefetch_read(&owner);
+		}
+
 		_FORCE_INLINE_ void prefetch_for_draw() const {
 			prefetch_read(this);
 			prefetch_read(&owner);
+			prefetch_read(&shader_shadow);
 		}
 
 		// The shadow passes don't use anything that's specific to the color pass, and most of the materials share the same one.

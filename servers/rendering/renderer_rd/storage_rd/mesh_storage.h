@@ -124,11 +124,6 @@ private:
 			RID index_array;
 			uint32_t index_count = 0;
 
-			// Few materials need more than these, so there's nothing to look for in other parts of the memory when drawing.
-			static constexpr uint32_t MAX_LOCAL_VERSIONS = 3;
-			uint32_t local_version_count = 0;
-			VersionElement local_versions[MAX_LOCAL_VERSIONS];
-
 			struct LOD {
 				float edge_length = 0.0;
 				uint32_t index_count = 0;
@@ -137,8 +132,13 @@ private:
 				RID index_array;
 			};
 
-			LOD *lods = nullptr;
 			uint32_t lod_count = 0;
+			LOD *lods = nullptr;
+
+			// Few materials need more than these, so there's nothing to look for in other parts of the memory when drawing.
+			static constexpr uint32_t MAX_LOCAL_VERSIONS = 3;
+			uint32_t local_version_count = 0;
+			VersionElement local_versions[MAX_LOCAL_VERSIONS];
 
 			AABB aabb;
 
@@ -511,6 +511,13 @@ public:
 			r_index_count = s->lods[current_lod].index_count;
 			return current_lod + 1;
 		}
+	}
+
+	// Requests the memory that's used for filling the render lists in advance.
+	_FORCE_INLINE_ void mesh_surface_prefetch_info(const void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		prefetch_read(&s->format);
+		prefetch_read(&s->lod_count);
 	}
 
 	// Requests the memory that's used for drawing in advance.
