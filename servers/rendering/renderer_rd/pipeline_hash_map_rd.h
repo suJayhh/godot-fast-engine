@@ -32,20 +32,34 @@
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
+#include "core/os/semaphore.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
-#include "core/templates/rb_set.h"
 #include "core/templates/rid.h"
-#include "core/templates/vector.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_enums.h"
+
+#include <atomic>
 
 #define PRINT_PIPELINE_COMPILATION_KEYS 0
 
 template <typename Key, typename CreationClass, typename CreationFunction>
 class PipelineHashMapRD {
 private:
+	// Belongs to both the map and the background task, which can still be in the queue after the map was deleted.
+	struct Compilation {
+		PipelineHashMapRD *map = nullptr;
+		Key key;
+		uint32_t key_hash = 0;
+		WorkerThreadPool::TaskID task_id = WorkerThreadPool::INVALID_TASK_ID;
+		std::atomic<bool> claimed = false; // The thread that sets this compiles the pipeline.
+		std::atomic<bool> finished = false;
+		Semaphore finished_semaphore; // Only for deleting it from the map.
+		bool awaited = false; // Protected by the mutex of the map. The thread that sets this also gets rid of the background task.
+		std::atomic<uint32_t> owners = 2;
+	};
+
 	CreationClass *creation_object = nullptr;
 	CreationFunction creation_function = nullptr;
 	Mutex *compilations_mutex = nullptr;
@@ -53,50 +67,73 @@ private:
 	RBMap<uint32_t, RID> hash_map;
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
-	RBSet<uint32_t> compilation_set;
-	RBSet<uint32_t> ubershader_set;
-	HashMap<uint32_t, WorkerThreadPool::TaskID> compilation_tasks;
+	HashMap<uint32_t, Compilation *> requested_compilations;
 	Mutex local_mutex;
 
-	bool _add_new_pipelines_to_map() {
-		thread_local Vector<uint32_t> hashes_added;
-		hashes_added.clear();
-
-		{
-			MutexLock lock(compiled_queue_mutex);
-			for (const Pair<uint32_t, RID> &pair : compiled_queue) {
-				hash_map[pair.first] = pair.second;
-				hashes_added.push_back(pair.first);
-			}
-
-			compiled_queue.clear();
+	static void _release_compilation(Compilation *p_compilation) {
+		if (p_compilation->owners.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+			memdelete(p_compilation);
 		}
-
-		{
-			MutexLock local_lock(local_mutex);
-			for (uint32_t hash : hashes_added) {
-				HashMap<uint32_t, WorkerThreadPool::TaskID>::Iterator task_it = compilation_tasks.find(hash);
-				if (task_it != compilation_tasks.end()) {
-					compilation_tasks.remove(task_it);
-				}
-			}
-		}
-
-		return !hashes_added.is_empty();
 	}
 
-	void _wait_for_all_pipelines() {
-		thread_local LocalVector<WorkerThreadPool::TaskID> tasks_to_wait;
-		tasks_to_wait.clear();
+	// For compilations that aren't in the map anymore.
+	static void _forget_compilation(Compilation *p_compilation) {
+		if (!p_compilation->awaited) {
+			WorkerThreadPool::get_singleton()->detach_task(p_compilation->task_id);
+		}
+		_release_compilation(p_compilation);
+	}
+
+	static void _compile_pipeline(Compilation *p_compilation) {
+		const PipelineHashMapRD *map = p_compilation->map;
+		(map->creation_object->*map->creation_function)(p_compilation->key);
+
+		// The map can be deleted from here on.
+		p_compilation->finished.store(true, std::memory_order_release);
+		p_compilation->finished_semaphore.post();
+	}
+
+	static void _compile_pipeline_task(void *p_compilation) {
+		Compilation *compilation = static_cast<Compilation *>(p_compilation);
+		if (!compilation->claimed.exchange(true, std::memory_order_acq_rel)) {
+			_compile_pipeline(compilation);
+		}
+		_release_compilation(compilation);
+	}
+
+	bool _is_compilation_finished(uint32_t p_key_hash) {
+		MutexLock local_lock(local_mutex);
+		Compilation **compilation = requested_compilations.getptr(p_key_hash);
+		return compilation == nullptr || (*compilation)->finished.load(std::memory_order_acquire);
+	}
+
+	bool _add_new_pipelines_to_map() {
+		MutexLock lock(compiled_queue_mutex);
+		const bool added = !compiled_queue.is_empty();
+		for (const Pair<uint32_t, RID> &pair : compiled_queue) {
+			hash_map[pair.first] = pair.second;
+		}
+		compiled_queue.clear();
+
+		return added;
+	}
+
+	// Compilations that haven't started are canceled. They must not be waited for, because everything ahead of them in the queue could be waiting for this thread.
+	void _finish_all_compilations() {
+		LocalVector<Compilation *> all_compilations;
 		{
 			MutexLock local_lock(local_mutex);
-			for (KeyValue<uint32_t, WorkerThreadPool::TaskID> key_value : compilation_tasks) {
-				tasks_to_wait.push_back(key_value.value);
+			for (const KeyValue<uint32_t, Compilation *> &key_value : requested_compilations) {
+				all_compilations.push_back(key_value.value);
 			}
+			requested_compilations.clear();
 		}
 
-		for (WorkerThreadPool::TaskID task_id : tasks_to_wait) {
-			WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id);
+		for (Compilation *compilation : all_compilations) {
+			if (compilation->claimed.exchange(true, std::memory_order_acq_rel)) {
+				compilation->finished_semaphore.wait();
+			}
+			_forget_compilation(compilation);
 		}
 	}
 
@@ -112,15 +149,9 @@ public:
 		DEV_ASSERT((creation_object != nullptr) && (creation_function != nullptr) && "Creation object and function was not set before attempting to compile a pipeline.");
 
 		MutexLock local_lock(local_mutex);
-		if (compilation_set.has(p_key_hash)) {
+		if (requested_compilations.has(p_key_hash)) {
 			// Check if the pipeline was already submitted.
 			return;
-		}
-
-		// Record the pipeline as submitted, a task can't be started for it again.
-		compilation_set.insert(p_key_hash);
-		if (p_key.ubershader) {
-			ubershader_set.insert(p_key_hash);
 		}
 
 		if (compilations_mutex != nullptr) {
@@ -151,32 +182,44 @@ public:
 		print_line("HASH:", p_key_hash, "SOURCE:", source_name);
 #endif
 
+		// Record the pipeline as submitted, a task can't be started for it again.
+		Compilation *compilation = memnew(Compilation);
+		compilation->map = this;
+		compilation->key = p_key;
+		compilation->key_hash = p_key_hash;
+		requested_compilations.insert(p_key_hash, compilation);
+
 		// Queue a background compilation task.
-		WorkerThreadPool::TaskID task_id = WorkerThreadPool::get_singleton()->add_template_task(creation_object, creation_function, p_key, p_high_priority, "PipelineCompilation");
-		compilation_tasks.insert(p_key_hash, task_id);
+		compilation->task_id = WorkerThreadPool::get_singleton()->add_native_task(&PipelineHashMapRD::_compile_pipeline_task, compilation, p_high_priority, "PipelineCompilation");
 	}
 
+	// Only waits if no other thread is already doing it.
 	void wait_for_pipeline(uint32_t p_key_hash) {
-		WorkerThreadPool::TaskID task_id_to_wait = WorkerThreadPool::INVALID_TASK_ID;
-
+		Compilation *compilation = nullptr;
 		{
 			MutexLock local_lock(local_mutex);
-			if (!compilation_set.has(p_key_hash)) {
+			Compilation **compilation_ptr = requested_compilations.getptr(p_key_hash);
+			if (compilation_ptr == nullptr) {
 				// The pipeline was never submitted, we can't wait for it.
 				return;
 			}
 
-			HashMap<uint32_t, WorkerThreadPool::TaskID>::Iterator task_it = compilation_tasks.find(p_key_hash);
-			if (task_it != compilation_tasks.end()) {
-				// Wait for and remove the compilation task if it exists.
-				task_id_to_wait = task_it->value;
-				compilation_tasks.remove(task_it);
+			compilation = *compilation_ptr;
+			if (compilation->awaited || compilation->finished.load(std::memory_order_acquire)) {
+				return;
 			}
+			compilation->awaited = true;
+			compilation->owners.fetch_add(1, std::memory_order_relaxed);
 		}
 
-		if (task_id_to_wait != WorkerThreadPool::INVALID_TASK_ID) {
-			WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id_to_wait);
+		if (!compilation->claimed.exchange(true, std::memory_order_acq_rel)) {
+			// The task hasn't started, and lots of other ones could be ahead of it. Compile the pipeline in this thread instead of waiting for all of them.
+			_compile_pipeline(compilation);
+			WorkerThreadPool::get_singleton()->detach_task(compilation->task_id);
+		} else if (WorkerThreadPool::get_singleton()->wait_for_task_completion(compilation->task_id) != OK) {
+			WorkerThreadPool::get_singleton()->detach_task(compilation->task_id);
 		}
+		_release_compilation(compilation);
 	}
 
 	// Retrieve a pipeline. It'll return an empty pipeline if it's not available yet, but it'll be guaranteed to succeed if 'wait for compilation' is true and stall as necessary. Source is just an optional number to aid debugging.
@@ -196,14 +239,17 @@ public:
 
 			if (p_wait_for_compilation) {
 				wait_for_pipeline(p_key_hash);
+				const bool finished = _is_compilation_finished(p_key_hash); // It isn't if another thread is already waiting for the pipeline.
 				_add_new_pipelines_to_map();
 
 				e = hash_map.find(p_key_hash);
 				if (e != nullptr) {
 					return e->value();
 				} else {
-					// Pipeline could not be compiled due to an internal error. Store an empty RID so compilation is not attempted again.
-					hash_map[p_key_hash] = RID();
+					if (finished) {
+						// Pipeline could not be compiled due to an internal error. Store an empty RID so compilation is not attempted again.
+						hash_map[p_key_hash] = RID();
+					}
 					return RID();
 				}
 			} else {
@@ -216,7 +262,7 @@ public:
 
 	// Delete all cached pipelines. Can stall if background compilation is in progress.
 	void clear_pipelines() {
-		_wait_for_all_pipelines();
+		_finish_all_compilations();
 		_add_new_pipelines_to_map();
 
 		for (KeyValue<uint32_t, RID> entry : hash_map) {
@@ -224,28 +270,43 @@ public:
 		}
 
 		hash_map.clear();
-		compilation_set.clear();
-		ubershader_set.clear();
 	}
 
-	// Delete the finished pipelines that were compiled for certain specialization constants, for when these aren't used anymore.
+	// Delete the pipelines that were compiled for certain specialization constants, for when these aren't used anymore.
 	// The ones of ubershaders get the constants while drawing, so they're still valid. They must be kept, because they're only
 	// compiled in advance once, and drawing would have to wait for each of them otherwise.
 	void clear_specialized_pipelines() {
 		_add_new_pipelines_to_map();
 
-		MutexLock local_lock(local_mutex);
-		RBMap<uint32_t, RID>::Element *e = hash_map.front();
-		while (e != nullptr) {
-			RBMap<uint32_t, RID>::Element *next = e->next();
-			if (!ubershader_set.has(e->key())) {
-				if (e->value().is_valid()) {
-					RD::get_singleton()->free_rid(e->value());
+		LocalVector<Compilation *> outdated_compilations;
+		{
+			MutexLock local_lock(local_mutex);
+			for (const KeyValue<uint32_t, Compilation *> &key_value : requested_compilations) {
+				Compilation *compilation = key_value.value;
+				if (compilation->key.ubershader) {
+					continue;
 				}
-				compilation_set.erase(e->key());
-				hash_map.erase(e);
+
+				if (compilation->claimed.exchange(true, std::memory_order_acq_rel)) {
+					RBMap<uint32_t, RID>::Element *e = hash_map.find(key_value.key);
+					if (e == nullptr) {
+						continue; // It's being compiled right now, so it's deleted the next time.
+					}
+					if (e->value().is_valid()) {
+						RD::get_singleton()->free_rid(e->value());
+					}
+					hash_map.erase(e);
+				}
+				outdated_compilations.push_back(compilation);
 			}
-			e = next;
+
+			for (Compilation *compilation : outdated_compilations) {
+				requested_compilations.erase(compilation->key_hash);
+			}
+		}
+
+		for (Compilation *compilation : outdated_compilations) {
+			_forget_compilation(compilation);
 		}
 	}
 
