@@ -102,6 +102,12 @@ void *realloc_aligned_static(void *p_memory, size_t p_bytes, size_t p_prev_bytes
 //  free_aligned_static( data );
 void free_aligned_static(void *p_memory);
 
+// The allocator keeps freed memory for a while, as it's often needed again soon.
+// Returns whether some of it has been unused for long enough to give it back to the system, which `release_unused()` does.
+// That can take a few milliseconds, but doesn't keep other threads from allocating.
+bool has_unused_to_release();
+void release_unused();
+
 uint64_t get_mem_available();
 uint64_t get_mem_usage();
 uint64_t get_mem_max_usage();

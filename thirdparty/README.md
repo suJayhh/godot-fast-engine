@@ -759,6 +759,7 @@ Files extracted from upstream source:
 Patches:
 
 - `0001-refuse-impossible-sizes.patch`
+- `0002-purge-when-due.patch`
 
 
 ## mingw-std-threads

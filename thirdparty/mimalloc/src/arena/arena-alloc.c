@@ -628,6 +628,17 @@ static void mi_arenas_try_purge(bool force, bool visit_all, mi_subproc_t* subpro
   }
 }
 
+// Is there free memory whose purge delay has passed? Normally it's purged by a later allocation, which can take a long time to happen.
+bool mi_arenas_purge_is_due(void) mi_attr_noexcept {
+  const mi_msecs_t expire = mi_atomic_loadi64_relaxed(&_mi_subproc_main()->purge_expire);
+  return (expire != 0 && expire <= _mi_clock_now());
+}
+
+// Purge only the memory whose purge delay has passed. Can be called from any thread.
+void mi_arenas_purge_due(void) mi_attr_noexcept {
+  mi_arenas_try_purge(false, true, _mi_subproc_main(), 0);
+}
+
 void mi_arenas_purge(void) mi_attr_noexcept {
   mi_arenas_try_purge(true, true, _mi_subproc_main(), 0);
 }

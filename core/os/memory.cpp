@@ -250,6 +250,20 @@ void Memory::free_object(void *p_ptr) {
 }
 #endif
 
+bool Memory::has_unused_to_release() {
+#ifdef MIMALLOC_ENABLED
+	return mi_arenas_purge_is_due();
+#else
+	return false;
+#endif
+}
+
+void Memory::release_unused() {
+#ifdef MIMALLOC_ENABLED
+	mi_arenas_purge_due();
+#endif
+}
+
 uint64_t Memory::get_mem_available() {
 	return -1; // 0xFFFF...
 }

@@ -5139,6 +5139,12 @@ bool Main::iteration() {
 	Engine::get_singleton()->_process_frames++;
 
 	if (frame > 1000000) {
+		// Without this, memory freed by a level is only given back once the game allocates a lot again.
+		if (Memory::has_unused_to_release()) {
+			const WorkerThreadPool::TaskID release_task = WorkerThreadPool::get_singleton()->add_native_task([](void *) { Memory::release_unused(); }, nullptr, false, "Release unused memory");
+			WorkerThreadPool::get_singleton()->detach_task(release_task);
+		}
+
 		// Wait a few seconds before printing FPS, as FPS reporting just after the engine has started is inaccurate.
 		if (hide_print_fps_attempts == 0) {
 			if (editor || project_manager) {
