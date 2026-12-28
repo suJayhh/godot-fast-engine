@@ -2560,9 +2560,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (rb_data.is_valid() && use_msaa) {
 		bool resolve_velocity_buffer = (using_taa || using_upscaling || ce_needs_motion_vectors) && rb->has_velocity_buffer(true);
+		// Everything before this has resolved the depth on its own if it needed it, so it's only needed for what comes after this.
+		bool resolve_depth_buffer = using_taa || using_upscaling || p_render_data->compositor.is_valid() || get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED ||
+				RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes) || RendererRD::TextureStorage::get_singleton()->render_target_get_override_depth(rb->get_render_target()).is_valid();
 		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 			RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(v), rb->get_internal_texture(v));
-			resolve_effects->resolve_depth(rb->get_depth_msaa(v), rb->get_depth_texture(v), rb->get_internal_size(), texture_multisamples[msaa]);
+
+			if (resolve_depth_buffer) {
+				resolve_effects->resolve_depth(rb->get_depth_msaa(v), rb->get_depth_texture(v), rb->get_internal_size(), texture_multisamples[msaa]);
+			}
 
 			if (resolve_velocity_buffer) {
 				RD::get_singleton()->texture_resolve_multisample(rb->get_velocity_buffer(true, v), rb->get_velocity_buffer(false, v));
