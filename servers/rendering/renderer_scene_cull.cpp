@@ -50,6 +50,13 @@
 #include "core/os/os.h"
 #endif
 
+static _FORCE_INLINE_ void _prefetch_range(const void *p_address, size_t p_size) {
+	const uint8_t *address = static_cast<const uint8_t *>(p_address);
+	for (size_t i = 0; i < p_size; i += 64) {
+		prefetch_read(address + i);
+	}
+}
+
 /* HALTON SEQUENCE */
 
 #ifndef _3D_DISABLED
@@ -3047,6 +3054,14 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 		const bool group_in_sdfgi = group.tests & VisibleInstanceGroup::IN_SDFGI;
 		const uint64_t group_shadows = group.tests >> VisibleInstanceGroup::SHADOWS_SHIFT;
 
+		// The groups aren't consecutive, so request the memory of the next ones in advance.
+		constexpr uint32_t PREFETCH_DISTANCE = 4;
+		if (group_index + PREFETCH_DISTANCE < p_to_group) {
+			const uint64_t next_from = uint64_t(visible_instance_groups[group_index + PREFETCH_DISTANCE].index) << Scenario::INSTANCE_GROUP_SHIFT;
+			_prefetch_range(&cull_data.scenario->instance_data[next_from], sizeof(InstanceData) * Scenario::INSTANCE_GROUP_SIZE);
+			_prefetch_range(&cull_data.scenario->instance_aabbs[next_from], sizeof(InstanceBounds) * Scenario::INSTANCE_GROUP_SIZE);
+		}
+
 		// Check the bounds of the whole group first. The pages are larger than the groups, so their instances are consecutive in memory.
 		const InstanceBoundsGroup group_bounds(&cull_data.scenario->instance_aabbs[group_from], group_to - group_from);
 		const uint32_t in_camera = group_in_camera ? group_bounds.get_in_frustum(cull_data.cull->frustum) : 0;
@@ -4512,13 +4527,6 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->teleported = false;
 	p_instance->update_aabb = false;
 	p_instance->update_dependencies = false;
-}
-
-static _FORCE_INLINE_ void _prefetch_range(const void *p_address, size_t p_size) {
-	const uint8_t *address = static_cast<const uint8_t *>(p_address);
-	for (size_t i = 0; i < p_size; i += 64) {
-		prefetch_read(address + i);
-	}
 }
 
 void RendererSceneCull::_prefetch_dirty_instances() const {
