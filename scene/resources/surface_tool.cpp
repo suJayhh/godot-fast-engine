@@ -30,7 +30,6 @@
 
 #include "surface_tool.h"
 
-#include "core/math/simd_config.h"
 #include "core/object/class_db.h"
 #include "core/templates/a_hash_map.h"
 
@@ -113,21 +112,6 @@ public:
 };
 
 bool SurfaceTool::Vertex::operator==(const Vertex &p_vertex) const {
-#ifdef MATH_SSE2
-	// All of the values after the smooth group, until `vertex`, are contiguous floats.
-	constexpr size_t FLOAT_COUNT = 4 + 3 * 4 + 2 * 2 + RSE::ARRAY_CUSTOM_COUNT * 4;
-	static_assert(FLOAT_COUNT % 4 == 0);
-	const float *values = reinterpret_cast<const float *>(reinterpret_cast<const uint8_t *>(this) + sizeof(smooth_group));
-	const float *other_values = reinterpret_cast<const float *>(reinterpret_cast<const uint8_t *>(&p_vertex) + sizeof(smooth_group));
-	DEV_ASSERT(values == &color.r && values + FLOAT_COUNT == &vertex.z + 1);
-	__m128 equal = _mm_cmpeq_ps(_mm_loadu_ps(values), _mm_loadu_ps(other_values));
-	for (size_t i = 4; i < FLOAT_COUNT; i += 4) {
-		equal = _mm_and_ps(equal, _mm_cmpeq_ps(_mm_loadu_ps(values + i), _mm_loadu_ps(other_values + i)));
-	}
-	if (_mm_movemask_ps(equal) != 0b1111 || smooth_group != p_vertex.smooth_group) {
-		return false;
-	}
-#else
 	if (vertex != p_vertex.vertex) {
 		return false;
 	}
@@ -156,17 +140,6 @@ bool SurfaceTool::Vertex::operator==(const Vertex &p_vertex) const {
 		return false;
 	}
 
-	for (int i = 0; i < RSE::ARRAY_CUSTOM_COUNT; i++) {
-		if (custom[i] != p_vertex.custom[i]) {
-			return false;
-		}
-	}
-
-	if (smooth_group != p_vertex.smooth_group) {
-		return false;
-	}
-#endif
-
 	if (bones.size() != p_vertex.bones.size()) {
 		return false;
 	}
@@ -181,6 +154,16 @@ bool SurfaceTool::Vertex::operator==(const Vertex &p_vertex) const {
 		if (weights[i] != p_vertex.weights[i]) {
 			return false;
 		}
+	}
+
+	for (int i = 0; i < RSE::ARRAY_CUSTOM_COUNT; i++) {
+		if (custom[i] != p_vertex.custom[i]) {
+			return false;
+		}
+	}
+
+	if (smooth_group != p_vertex.smooth_group) {
+		return false;
 	}
 
 	return true;
