@@ -94,6 +94,7 @@ private:
 				bool point_size_emulated = false;
 				RD::VertexFormatID vertex_format = 0;
 				RID vertex_array;
+				bool is_local = false; // Part of the surface itself.
 				std::atomic<Version *> next = nullptr;
 			};
 
@@ -128,7 +129,9 @@ private:
 					Version *version = first.exchange(nullptr, std::memory_order_relaxed);
 					while (version != nullptr) {
 						Version *next = version->next.load(std::memory_order_relaxed);
-						memdelete(version);
+						if (!version->is_local) {
+							memdelete(version);
+						}
 						version = next;
 					}
 				}
@@ -157,6 +160,11 @@ private:
 			uint32_t vertex_count = 0;
 			RSE::PrimitiveType primitive = RSE::PRIMITIVE_POINTS;
 			uint64_t format = 0;
+
+			// Few materials need more versions than these, so there's usually nothing to look for in other parts of the memory.
+			static constexpr uint32_t MAX_LOCAL_VERSIONS = 3;
+			Version local_versions[MAX_LOCAL_VERSIONS];
+			uint32_t local_version_count = 0;
 
 			SpinLock version_lock; // Needed to add versions.
 
@@ -553,23 +561,28 @@ public:
 		}
 	}
 
-	// These are meant to be called one after another while drawing the surfaces before this one.
+	// Loads what's needed for drawing in advance. These have to be called in this order, and some time apart.
 	_FORCE_INLINE_ void mesh_surface_prefetch(const void *p_surface) const {
-		prefetch_read(p_surface);
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		prefetch_read(s);
+		for (const Mesh::Surface::Version &version : s->local_versions) {
+			prefetch_read(&version);
+		}
+		prefetch_read(&s->local_versions[Mesh::Surface::MAX_LOCAL_VERSIONS - 1].next);
 	}
 
-	_FORCE_INLINE_ void mesh_surface_prefetch_versions(const void *p_surface, uint32_t p_lod) const {
-		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
-		prefetch_read(s->versions.get_first());
+	_FORCE_INLINE_ void mesh_surface_prefetch_lod(const void *p_surface, uint32_t p_lod) const {
 		if (p_lod > 0) {
-			prefetch_read(&s->lods[p_lod - 1].index_array);
+			prefetch_read(&reinterpret_cast<const Mesh::Surface *>(p_surface)->lods[p_lod - 1].index_array);
 		}
 	}
 
-	_FORCE_INLINE_ void mesh_surface_prefetch_arrays(void *p_surface, uint32_t p_lod, uint64_t p_input_mask, RID p_uniform_set) const {
-		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
-		const Mesh::Surface::Version *version = s->versions.find(p_input_mask, false, false);
-		RD::get_singleton()->draw_list_prefetch(version != nullptr ? version->vertex_array : RID(), mesh_surface_get_index_array(p_surface, p_lod), p_uniform_set);
+	_FORCE_INLINE_ void mesh_surface_prefetch_arrays(void *p_surface, uint32_t p_lod, uint64_t p_input_mask) const {
+		const Mesh::Surface::Version *version = reinterpret_cast<const Mesh::Surface *>(p_surface)->versions.find(p_input_mask, false, false);
+		if (version != nullptr) {
+			RD::get_singleton()->vertex_array_prefetch(version->vertex_array);
+		}
+		RD::get_singleton()->index_array_prefetch(mesh_surface_get_index_array(p_surface, p_lod));
 	}
 
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {

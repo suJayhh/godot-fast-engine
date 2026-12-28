@@ -32,6 +32,7 @@
 
 #include "core/math/aabb.h"
 #include "core/math/simd_config.h"
+#include "core/os/prefetch.h"
 #include "core/templates/list.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/paged_allocator.h"
@@ -461,6 +462,10 @@ void DynamicBVH::aabb_query(const AABB &p_box, QueryResult &r_result) {
 	volume.min = p_box.position;
 	volume.max = p_box.position + p_box.size;
 
+	if (!(bvh_root->volume.intersects(volume))) {
+		return;
+	}
+
 	const Node **alloca_stack = (const Node **)alloca(ALLOCA_STACK_SIZE * sizeof(const Node *));
 	const Node **stack = alloca_stack;
 	stack[0] = bvh_root;
@@ -469,28 +474,34 @@ void DynamicBVH::aabb_query(const AABB &p_box, QueryResult &r_result) {
 
 	LocalVector<const Node *> aux_stack; //only used in rare occasions when you run out of alloca memory because tree is too unbalanced. Should correct itself over time.
 
+	// The stack only has nodes that intersect. Both children are checked at the same time, so the processor can load them at once.
 	do {
 		depth--;
 		const Node *n = stack[depth];
-		if (n->volume.intersects(volume)) {
-			if (n->is_internal()) {
-				if (depth > threshold) {
-					if (aux_stack.is_empty()) {
-						aux_stack.resize(ALLOCA_STACK_SIZE * 2);
-						memcpy(aux_stack.ptr(), alloca_stack, ALLOCA_STACK_SIZE * sizeof(const Node *));
-						alloca_stack = nullptr;
-					} else {
-						aux_stack.resize(aux_stack.size() * 2);
-					}
-					stack = aux_stack.ptr();
-					threshold = aux_stack.size() - 2;
+		if (n->is_internal()) {
+			if (depth > threshold) {
+				if (aux_stack.is_empty()) {
+					aux_stack.resize(ALLOCA_STACK_SIZE * 2);
+					memcpy(aux_stack.ptr(), alloca_stack, ALLOCA_STACK_SIZE * sizeof(const Node *));
+					alloca_stack = nullptr;
+				} else {
+					aux_stack.resize(aux_stack.size() * 2);
 				}
-				stack[depth++] = n->children[0];
-				stack[depth++] = n->children[1];
-			} else {
-				if (r_result(n->data)) {
-					return;
-				}
+				stack = aux_stack.ptr();
+				threshold = aux_stack.size() - 2;
+			}
+			const Node *child_0 = n->children[0];
+			const Node *child_1 = n->children[1];
+			prefetch_read(child_1);
+			if (child_0->volume.intersects(volume)) {
+				stack[depth++] = child_0;
+			}
+			if (child_1->volume.intersects(volume)) {
+				stack[depth++] = child_1;
+			}
+		} else {
+			if (r_result(n->data)) {
+				return;
 			}
 		}
 	} while (depth > 0);
@@ -516,6 +527,10 @@ void DynamicBVH::convex_query(const Plane *p_planes, int p_plane_count, const Ve
 
 	const ConvexShape shape(p_planes, p_plane_count, p_points, p_point_count);
 
+	if (!(bvh_root->volume.intersects(volume) && shape.intersects(bvh_root->volume))) {
+		return;
+	}
+
 	const Node **alloca_stack = (const Node **)alloca(ALLOCA_STACK_SIZE * sizeof(const Node *));
 	const Node **stack = alloca_stack;
 	stack[0] = bvh_root;
@@ -524,28 +539,34 @@ void DynamicBVH::convex_query(const Plane *p_planes, int p_plane_count, const Ve
 
 	LocalVector<const Node *> aux_stack; //only used in rare occasions when you run out of alloca memory because tree is too unbalanced. Should correct itself over time.
 
+	// The stack only has nodes that intersect. Both children are checked at the same time, so the processor can load them at once.
 	do {
 		depth--;
 		const Node *n = stack[depth];
-		if (n->volume.intersects(volume) && shape.intersects(n->volume)) {
-			if (n->is_internal()) {
-				if (depth > threshold) {
-					if (aux_stack.is_empty()) {
-						aux_stack.resize(ALLOCA_STACK_SIZE * 2);
-						memcpy(aux_stack.ptr(), alloca_stack, ALLOCA_STACK_SIZE * sizeof(const Node *));
-						alloca_stack = nullptr;
-					} else {
-						aux_stack.resize(aux_stack.size() * 2);
-					}
-					stack = aux_stack.ptr();
-					threshold = aux_stack.size() - 2;
+		if (n->is_internal()) {
+			if (depth > threshold) {
+				if (aux_stack.is_empty()) {
+					aux_stack.resize(ALLOCA_STACK_SIZE * 2);
+					memcpy(aux_stack.ptr(), alloca_stack, ALLOCA_STACK_SIZE * sizeof(const Node *));
+					alloca_stack = nullptr;
+				} else {
+					aux_stack.resize(aux_stack.size() * 2);
 				}
-				stack[depth++] = n->children[0];
-				stack[depth++] = n->children[1];
-			} else {
-				if (r_result(n->data)) {
-					return;
-				}
+				stack = aux_stack.ptr();
+				threshold = aux_stack.size() - 2;
+			}
+			const Node *child_0 = n->children[0];
+			const Node *child_1 = n->children[1];
+			prefetch_read(child_1);
+			if (child_0->volume.intersects(volume) && shape.intersects(child_0->volume)) {
+				stack[depth++] = child_0;
+			}
+			if (child_1->volume.intersects(volume) && shape.intersects(child_1->volume)) {
+				stack[depth++] = child_1;
+			}
+		} else {
+			if (r_result(n->data)) {
+				return;
 			}
 		}
 	} while (depth > 0);

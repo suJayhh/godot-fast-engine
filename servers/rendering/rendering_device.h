@@ -1616,11 +1616,9 @@ public:
 	void draw_list_set_blend_constants(DrawListID p_list, const Color &p_color);
 	void draw_list_bind_render_pipeline(DrawListID p_list, RID p_render_pipeline);
 	// Loads what's needed to bind these resources in advance.
-	_FORCE_INLINE_ void draw_list_prefetch(RID p_vertex_array, RID p_index_array, RID p_uniform_set) const {
-		vertex_array_owner.prefetch(p_vertex_array);
-		index_array_owner.prefetch(p_index_array);
-		uniform_set_owner.prefetch(p_uniform_set);
-	}
+	_FORCE_INLINE_ void vertex_array_prefetch(RID p_vertex_array) const { vertex_array_owner.prefetch(p_vertex_array); }
+	_FORCE_INLINE_ void index_array_prefetch(RID p_index_array) const { index_array_owner.prefetch(p_index_array); }
+	_FORCE_INLINE_ void uniform_set_prefetch(RID p_uniform_set) const { uniform_set_owner.prefetch(p_uniform_set); }
 
 	void draw_list_bind_uniform_set(DrawListID p_list, RID p_uniform_set, uint32_t p_index);
 	void draw_list_bind_vertex_array(DrawListID p_list, RID p_vertex_array);

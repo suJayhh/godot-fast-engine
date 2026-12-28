@@ -194,7 +194,7 @@ public:
 		};
 
 		struct PipelineKey {
-			RD::VertexFormatID vertex_format_id;
+			RD::VertexFormatID vertex_format_id = 0;
 			RD::FramebufferFormatID framebuffer_format_id;
 			RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_MAX;
 			RSE::PrimitiveType primitive_type = RSE::PRIMITIVE_MAX;

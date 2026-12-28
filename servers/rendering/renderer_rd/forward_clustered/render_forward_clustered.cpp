@@ -33,6 +33,7 @@
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/render_list_prefetcher.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
@@ -325,6 +326,29 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key;
 	SceneShaderForwardClustered::ShaderData::PipelineKey prev_pipeline_key;
 
+	SceneShaderForwardClustered::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
+	if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+		pipeline_specialization.use_light_soft_shadows = false;
+		pipeline_specialization.use_light_projector = false;
+		pipeline_specialization.use_directional_soft_shadows = p_params->use_directional_soft_shadow;
+		pipeline_specialization.use_forward_gi = false;
+	}
+	pipeline_specialization.multimesh = false;
+	pipeline_specialization.multimesh_format_2d = false;
+	pipeline_specialization.multimesh_has_color = false;
+	pipeline_specialization.multimesh_has_custom_data = false;
+
+	uint32_t prev_multimesh_flags = 0;
+	uint32_t prev_lighting_flags = 0;
+
+	// Consecutive elements often use the same shader.
+	struct {
+		SceneShaderForwardClustered::ShaderData *shader = nullptr;
+		uint32_t color_pass_flags = 0;
+		uint32_t ubershader = 0;
+		uint64_t mask = 0;
+	} prev_input_mask;
+
 	// Consecutive elements often use the same surface.
 	struct {
 		void *surface = nullptr;
@@ -334,6 +358,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		RID vertex_array;
 		RD::VertexFormatID vertex_format = -1;
 	} prev_surface;
+
+	pipeline_key.framebuffer_format_id = framebuffer_format;
+	pipeline_key.wireframe = p_params->force_wireframe;
 
 	bool shadow_pass = (p_pass_mode == PASS_MODE_SHADOW) || (p_pass_mode == PASS_MODE_SHADOW_DP);
 
@@ -348,48 +375,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 	bool should_request_redraw = false;
 
-	// Everything needed to draw a surface is in random places of the memory, so it's loaded in several steps while drawing the previous ones.
-	constexpr uint32_t PREFETCH_SURFACE_DISTANCE = 9;
-	constexpr uint32_t PREFETCH_MESH_DISTANCE = 6;
-	constexpr uint32_t PREFETCH_VERSIONS_DISTANCE = 4;
-	constexpr uint32_t PREFETCH_ARRAYS_DISTANCE = 2;
-	const auto get_mesh_surface = [&](const GeometryInstanceSurfaceDataCache *p_surf) {
-		return (shadow_pass || p_pass_mode == PASS_MODE_DEPTH) ? p_surf->surface_shadow : p_surf->surface;
-	};
-	const auto prefetch_next = [&](uint32_t p_element) {
-		if (p_element + PREFETCH_SURFACE_DISTANCE < p_to_element) {
-			const GeometryInstanceSurfaceDataCache *surf = p_params->elements[p_element + PREFETCH_SURFACE_DISTANCE];
-			prefetch_read(surf);
-			prefetch_read(&surf->owner);
-		}
-		if (p_element + PREFETCH_MESH_DISTANCE < p_to_element) {
-			const GeometryInstanceSurfaceDataCache *surf = p_params->elements[p_element + PREFETCH_MESH_DISTANCE];
-			prefetch_read(&surf->owner->base_flags);
-			prefetch_read(&surf->owner->instance_count);
-			prefetch_read(&surf->owner->transforms_uniform_set);
-			prefetch_read(surf->material);
-			if (const void *mesh_surface = get_mesh_surface(surf)) {
-				mesh_storage->mesh_surface_prefetch(mesh_surface);
-			}
-		}
-		if (p_element + PREFETCH_VERSIONS_DISTANCE < p_to_element) {
-			if (const void *mesh_surface = get_mesh_surface(p_params->elements[p_element + PREFETCH_VERSIONS_DISTANCE])) {
-				mesh_storage->mesh_surface_prefetch_versions(mesh_surface, p_params->element_info[p_element + PREFETCH_VERSIONS_DISTANCE].lod_index);
-			}
-		}
-		if (p_element + PREFETCH_ARRAYS_DISTANCE < p_to_element) {
-			const GeometryInstanceSurfaceDataCache *surf = p_params->elements[p_element + PREFETCH_ARRAYS_DISTANCE];
-			if (void *mesh_surface = get_mesh_surface(surf)) {
-				mesh_storage->mesh_surface_prefetch_arrays(mesh_surface, p_params->element_info[p_element + PREFETCH_ARRAYS_DISTANCE].lod_index, prev_surface.input_mask, (shadow_pass || p_pass_mode == PASS_MODE_DEPTH) ? surf->material_uniform_set_shadow : surf->material_uniform_set);
-			}
-		}
-	};
+	RenderListPrefetcher prefetcher(p_params->elements, p_params->element_info, p_from_element, p_to_element, shadow_pass || p_pass_mode == PASS_MODE_DEPTH);
 
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
 		const RenderElementInfo &element_info = p_params->element_info[i];
 
-		prefetch_next(i);
+		prefetcher.advance(prev_input_mask.mask);
 
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
 			// Some surfaces can be repeated in multiple render lists. We exclude them from being rendered on the color pass based on the
@@ -466,46 +458,50 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			}
 		}
 
-		pipeline_key.primitive_type = surf->primitive;
-
 		RID xforms_uniform_set = surf->owner->transforms_uniform_set;
 
-		SceneShaderForwardClustered::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
-		pipeline_specialization.multimesh = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH);
-		pipeline_specialization.multimesh_format_2d = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
-		pipeline_specialization.multimesh_has_color = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
-		pipeline_specialization.multimesh_has_custom_data = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
-
-		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
-			pipeline_specialization.use_light_soft_shadows = element_info.uses_softshadow;
-			pipeline_specialization.use_light_projector = element_info.uses_projector;
-			pipeline_specialization.use_directional_soft_shadows = p_params->use_directional_soft_shadow;
+		// Writing single bits and then reading all of them at once is slow, so only update them when necessary.
+		const uint32_t multimesh_flags = surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
+		if (multimesh_flags != prev_multimesh_flags) {
+			pipeline_specialization.multimesh = bool(multimesh_flags & INSTANCE_DATA_FLAG_MULTIMESH);
+			pipeline_specialization.multimesh_format_2d = bool(multimesh_flags & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
+			pipeline_specialization.multimesh_has_color = bool(multimesh_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
+			pipeline_specialization.multimesh_has_custom_data = bool(multimesh_flags & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
+			prev_multimesh_flags = multimesh_flags;
 		}
 
-		pipeline_key.color_pass_flags = 0;
+		if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+			const uint32_t lighting_flags = element_info.value & RenderElementInfo::LIGHTING_FLAGS_MASK;
+			if (lighting_flags != prev_lighting_flags) {
+				pipeline_specialization.use_light_soft_shadows = element_info.uses_softshadow;
+				pipeline_specialization.use_light_projector = element_info.uses_projector;
+				pipeline_specialization.use_forward_gi = element_info.uses_lightmap ? p_params->base_specialization.use_forward_gi : element_info.uses_forward_gi;
+				prev_lighting_flags = lighting_flags;
+			}
+		}
+
+		uint32_t color_pass_flags = 0;
 
 		switch (p_pass_mode) {
 			case PASS_MODE_COLOR: {
 				if (element_info.uses_lightmap) {
-					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_LIGHTMAP;
-				} else {
-					pipeline_specialization.use_forward_gi = element_info.uses_forward_gi;
+					color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_LIGHTMAP;
 				}
 
 				if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR) != 0) {
-					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR;
+					color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR;
 				}
 
 				if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS) != 0) {
-					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+					color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
 				}
 
 				if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_TRANSPARENT) != 0) {
-					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT;
+					color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT;
 				}
 
 				if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_MULTIVIEW) != 0) {
-					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
+					color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
 				}
 
 				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
@@ -535,8 +531,6 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			} break;
 		}
 
-		pipeline_key.framebuffer_format_id = framebuffer_format;
-		pipeline_key.wireframe = p_params->force_wireframe;
 		pipeline_key.ubershader = 0;
 
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
@@ -550,8 +544,14 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		while (pipeline_key.ubershader < ubershader_iterations) {
 			// Skeleton and blend shape.
 			RD::VertexFormatID vertex_format = -1;
-			bool pipeline_motion_vectors = pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
-			uint64_t input_mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.color_pass_flags, pipeline_key.ubershader);
+			bool pipeline_motion_vectors = color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+			if (prev_input_mask.mask == 0 || prev_input_mask.shader != shader || prev_input_mask.color_pass_flags != color_pass_flags || prev_input_mask.ubershader != pipeline_key.ubershader) {
+				prev_input_mask.shader = shader;
+				prev_input_mask.color_pass_flags = color_pass_flags;
+				prev_input_mask.ubershader = pipeline_key.ubershader;
+				prev_input_mask.mask = shader->get_vertex_input_mask(pipeline_key.version, color_pass_flags, pipeline_key.ubershader);
+			}
+			const uint64_t input_mask = prev_input_mask.mask;
 			if (surf->owner->mesh_instance.is_valid()) {
 				mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, pipeline_motion_vectors, emulate_point_size, vertex_array_rd, vertex_format);
 			} else if (prev_surface.surface == mesh_surface && prev_surface.input_mask == input_mask && prev_surface.motion_vectors == pipeline_motion_vectors && prev_surface.emulate_point_size == emulate_point_size) {
@@ -567,7 +567,17 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				prev_surface.vertex_format = vertex_format;
 			}
 
+			// Check whether the same pipeline is bound already before changing the key.
+			// The members that aren't checked are the same for all the elements.
+			if (shader == prev_shader && pipeline_key.ubershader == prev_pipeline_key.ubershader && vertex_format == prev_pipeline_key.vertex_format_id && surf->primitive == prev_pipeline_key.primitive_type && color_pass_flags == prev_pipeline_key.color_pass_flags &&
+					(pipeline_key.ubershader || (cull_mode == prev_pipeline_key.cull_mode && pipeline_specialization.packed_0 == prev_pipeline_key.shader_specialization.packed_0 && pipeline_specialization.packed_1 == prev_pipeline_key.shader_specialization.packed_1 && pipeline_specialization.packed_2 == prev_pipeline_key.shader_specialization.packed_2))) {
+				pipeline_valid = true;
+				break;
+			}
+
 			pipeline_key.vertex_format_id = vertex_format;
+			pipeline_key.primitive_type = surf->primitive;
+			pipeline_key.color_pass_flags = color_pass_flags;
 
 			if (pipeline_key.ubershader) {
 				pipeline_key.shader_specialization = {};
@@ -577,23 +587,17 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				pipeline_key.cull_mode = cull_mode;
 			}
 
-			if (shader != prev_shader || pipeline_key != prev_pipeline_key) {
-				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
-				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), pipeline_key.ubershader, pipeline_source);
+			RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
+			pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), pipeline_key.ubershader, pipeline_source);
 
-				if (pipeline_rd.is_valid()) {
-					pipeline_valid = true;
-					prev_shader = shader;
-					prev_pipeline_key = pipeline_key;
-					break;
-				} else {
-					pipeline_key.ubershader++;
-				}
-			} else {
-				// The same pipeline is bound already.
+			if (pipeline_rd.is_valid()) {
 				pipeline_valid = true;
+				prev_shader = shader;
+				prev_pipeline_key = pipeline_key;
 				break;
 			}
+
+			pipeline_key.ubershader++;
 		}
 
 		if (pipeline_valid) {

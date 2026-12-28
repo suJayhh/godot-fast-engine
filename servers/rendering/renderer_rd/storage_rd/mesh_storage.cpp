@@ -823,6 +823,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 	}
 
 	mesh->aabb = aabb;
+	skeleton_aabb_update_count++;
 
 	mesh->skeleton_aabb_version = skeleton->version;
 	mesh->skeleton_aabb_rid = p_skeleton;
@@ -1461,7 +1462,13 @@ const MeshStorage::Mesh::Surface::Version *MeshStorage::_mesh_surface_add_versio
 	// Another thread may have added it already.
 	const Mesh::Surface::Version *version = p_list.find(p_input_mask, p_input_motion_vectors, p_point_size_emulated, p_current_buffer, p_previous_buffer);
 	if (version == nullptr) {
-		Mesh::Surface::Version *new_version = memnew(Mesh::Surface::Version);
+		Mesh::Surface::Version *new_version = nullptr;
+		if (&p_list == &p_surface->versions && p_surface->local_version_count < Mesh::Surface::MAX_LOCAL_VERSIONS) {
+			new_version = &p_surface->local_versions[p_surface->local_version_count++];
+			new_version->is_local = true;
+		} else {
+			new_version = memnew(Mesh::Surface::Version);
+		}
 		_mesh_surface_generate_version_for_input_mask(*new_version, p_surface, p_input_mask, p_input_motion_vectors, p_point_size_emulated, p_instance_surface, p_current_buffer, p_previous_buffer);
 		p_list.add(new_version);
 		version = new_version;

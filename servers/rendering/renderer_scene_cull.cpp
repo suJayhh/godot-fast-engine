@@ -525,9 +525,10 @@ void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RI
 
 /* INSTANCING API */
 
-void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies) const {
+void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies, bool p_only_transform_changed) const {
 	if (p_update_aabb) {
 		p_instance->update_aabb = true;
+		p_instance->update_base_aabb = p_instance->update_base_aabb || !p_only_transform_changed;
 	}
 	if (p_update_dependencies) {
 		p_instance->update_dependencies = true;
@@ -1002,7 +1003,7 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 
 #endif
 	instance->transform = p_transform;
-	_instance_queue_update(instance, true);
+	_instance_queue_update(instance, true, false, true);
 }
 
 void RendererSceneCull::instance_attach_object_instance_id(RID p_instance, ObjectID p_id) {
@@ -1114,6 +1115,7 @@ void RendererSceneCull::instance_set_custom_aabb(RID p_instance, AABB p_aabb) {
 		}
 	}
 
+	instance->update_base_aabb = true; // Always, in case only the transform changes afterwards.
 	if (instance->scenario) {
 		_instance_queue_update(instance, true, false);
 	}
@@ -2017,6 +2019,16 @@ void RendererSceneCull::_update_instance_aabb(Instance *p_instance) const {
 	AABB new_aabb;
 
 	ERR_FAIL_COND(p_instance->base_type != RSE::INSTANCE_NONE && !p_instance->base.is_valid());
+
+	if (p_instance->base_type == RSE::INSTANCE_MESH && p_instance->skeleton.is_null()) {
+		// Instances are notified when the AABB of their mesh changes, except when it's updated for the skeleton of another instance.
+		const uint64_t update_count = RSG::mesh_storage->get_skeleton_aabb_update_count();
+		if (!p_instance->update_base_aabb && p_instance->skeleton_aabb_update_count == update_count) {
+			return;
+		}
+		p_instance->skeleton_aabb_update_count = update_count;
+	}
+	p_instance->update_base_aabb = false;
 
 	switch (p_instance->base_type) {
 		case RSE::INSTANCE_NONE: {
@@ -2923,6 +2935,7 @@ void RendererSceneCull::Scenario::update_instance_group_bounds(uint32_t p_group)
 
 	InstanceBounds bounds = instance_aabbs[from];
 	bool can_cull = true;
+	bool ignores_culling = false;
 	for (uint64_t i = from; i < to; i++) {
 		const InstanceBounds &instance_bounds = instance_aabbs[i];
 		for (uint32_t j = 0; j < 3; j++) {
@@ -2931,10 +2944,10 @@ void RendererSceneCull::Scenario::update_instance_group_bounds(uint32_t p_group)
 			// Invalid instances aren't culled either.
 			can_cull = can_cull && !Math::is_nan(instance_bounds.bounds[j]) && !Math::is_nan(instance_bounds.bounds[j + 3]);
 		}
-		can_cull = can_cull && !(instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING);
+		ignores_culling = ignores_culling || (instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING);
 	}
 
-	if (!can_cull) {
+	if (!can_cull || ignores_culling) {
 		for (uint32_t j = 0; j < 3; j++) {
 			bounds.bounds[j] = -Math::INF;
 			bounds.bounds[j + 3] = Math::INF;
@@ -2942,6 +2955,7 @@ void RendererSceneCull::Scenario::update_instance_group_bounds(uint32_t p_group)
 	}
 
 	instance_groups[p_group].bounds = bounds;
+	instance_groups[p_group].ignores_culling = ignores_culling;
 	instance_groups[p_group].dirty = false;
 }
 
@@ -2963,6 +2977,9 @@ void RendererSceneCull::_instance_groups_cull(const CullData &p_cull_data) {
 
 		VisibleInstanceGroup group;
 		group.index = i;
+		if (scenario->instance_groups[i].ignores_culling) {
+			group.tests |= VisibleInstanceGroup::IGNORES_CULLING;
+		}
 		if (bounds.in_frustum(c.frustum)) {
 			group.tests |= VisibleInstanceGroup::IN_CAMERA;
 		}
@@ -3046,9 +3063,19 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 			}
 		}
 
+		// The other instances would be skipped by all the checks, so avoid reading their data.
+		uint32_t can_be_visible = in_camera | in_any_shadow;
+		if (group_in_sdfgi || (group.tests & VisibleInstanceGroup::IGNORES_CULLING)) {
+			can_be_visible = 0xFFFFFFFF;
+		}
+
 		for (uint64_t i = group_from; i < group_to; i++) {
-			bool mesh_visible = false;
 			const uint32_t instance_bit = uint32_t(1) << (i - group_from);
+			if (!(can_be_visible & instance_bit)) {
+				continue;
+			}
+
+			bool mesh_visible = false;
 
 			InstanceData &idata = cull_data.scenario->instance_data[i];
 			uint32_t visibility_flags = idata.flags & (InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE | InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN | InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN);

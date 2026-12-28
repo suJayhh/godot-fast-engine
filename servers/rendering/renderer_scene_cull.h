@@ -538,6 +538,7 @@ public:
 		struct InstanceGroup {
 			InstanceBounds bounds;
 			bool dirty = true;
+			bool ignores_culling = false; // Whether any of the instances does.
 		};
 
 		LocalVector<InstanceGroup> instance_groups;
@@ -739,6 +740,8 @@ public:
 
 		//aabb stuff
 		bool update_aabb;
+		bool update_base_aabb = true; // Also set when the AABB can change because of something other than the transform.
+		uint64_t skeleton_aabb_update_count = 0;
 		bool update_dependencies;
 
 		SelfList<Instance> update_item;
@@ -890,7 +893,7 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
-	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false) const;
+	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_only_transform_changed = false) const;
 
 	struct InstanceGeometryData : public InstanceBaseData {
 		RenderGeometryInstance *geometry_instance = nullptr;
@@ -1439,7 +1442,8 @@ public:
 	struct VisibleInstanceGroup {
 		static constexpr uint64_t IN_CAMERA = 1 << 0;
 		static constexpr uint64_t IN_SDFGI = 1 << 1;
-		static constexpr uint32_t SHADOWS_SHIFT = 2; // One bit for each cascade of each light.
+		static constexpr uint64_t IGNORES_CULLING = 1 << 2;
+		static constexpr uint32_t SHADOWS_SHIFT = 3; // One bit for each cascade of each light.
 		static_assert(SHADOWS_SHIFT + RendererSceneRender::MAX_DIRECTIONAL_LIGHTS * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES <= 64);
 
 		uint64_t tests = 0;
