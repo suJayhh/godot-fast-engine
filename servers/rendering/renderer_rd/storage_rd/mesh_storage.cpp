@@ -1651,6 +1651,10 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->custom_data_offset_cache = multimesh->color_offset_cache + (p_use_colors ? 4 : 0);
 	multimesh->stride_cache = multimesh->custom_data_offset_cache + (p_use_custom_data ? 4 : 0);
 	multimesh->buffer_set = false;
+	multimesh->buffer_updated = false;
+	multimesh->buffer_shared = false;
+	multimesh->buffer_was_read = false;
+	multimesh->last_buffer = Vector<float>();
 
 	multimesh->indirect = p_use_indirect;
 	multimesh->command_buffer = RID();
@@ -1777,10 +1781,10 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 	} else if (multimesh->instances) {
 		//need to re-create AABB unfortunately, calling this has a penalty
 		if (multimesh->buffer_set) {
-			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
-			const uint8_t *r = buffer.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
-			const float *data = reinterpret_cast<const float *>(r);
-			_multimesh_re_create_aabb(multimesh, data, multimesh->instances);
+			// The instances aren't needed without a mesh or with a custom AABB.
+			const bool needs_instances = p_mesh.is_valid() && multimesh->custom_aabb == AABB();
+			Vector<float> buffer = needs_instances ? _multimesh_get_buffer(p_multimesh) : Vector<float>();
+			_multimesh_re_create_aabb(multimesh, buffer.ptr(), buffer.is_empty() ? 0 : multimesh->instances);
 		}
 	}
 
@@ -1804,7 +1808,9 @@ void MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
 	{
 		float *w = multimesh->data_cache.ptrw();
 
-		if (multimesh->buffer_set) {
+		if (!multimesh->last_buffer.is_empty() && !multimesh->motion_vectors_enabled) {
+			memcpy(w, multimesh->last_buffer.ptr(), buffer_size * sizeof(float));
+		} else if (multimesh->buffer_set) {
 			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
 			{
 				const uint8_t *r = buffer.ptr();
@@ -1814,6 +1820,8 @@ void MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
 			memset(w, 0, buffer_size * sizeof(float));
 		}
 	}
+	multimesh->last_buffer = Vector<float>();
+
 	uint32_t data_cache_dirty_region_count = Math::division_round_up(multimesh->instances, MULTIMESH_DIRTY_REGION_SIZE);
 	multimesh->data_cache_dirty_regions = memnew_arr(bool, data_cache_dirty_region_count);
 	memset(multimesh->data_cache_dirty_regions, 0, data_cache_dirty_region_count * sizeof(bool));
@@ -2159,7 +2167,21 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 		}
 	}
 
-	{
+	// Many multimeshes are only set once. If nothing uses the buffer yet, the instances can be its initial data, which is fast to read.
+	const bool use_as_initial_data = !multimesh->buffer_set && !multimesh->buffer_shared && multimesh->data_cache.is_empty() && multimesh->uniform_set_3d.is_null() && multimesh->uniform_set_2d.is_null() && !p_buffer.is_empty();
+
+	if (use_as_initial_data) {
+		RD::get_singleton()->free_rid(multimesh->buffer);
+		if (multimesh->motion_vectors_enabled) {
+			// Both halves must be filled for correct operation.
+			Vector<float> both_halves = p_buffer;
+			both_halves.append_array(p_buffer);
+			multimesh->buffer = RD::get_singleton()->storage_buffer_create(both_halves.size() * sizeof(float), both_halves.span().reinterpret<uint8_t>());
+		} else {
+			multimesh->buffer = RD::get_singleton()->storage_buffer_create(p_buffer.size() * sizeof(float), p_buffer.span().reinterpret<uint8_t>());
+		}
+		multimesh->buffer_set = true;
+	} else {
 		const float *r = p_buffer.ptr();
 		RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
 		if (multimesh->motion_vectors_enabled && !used_motion_vectors) {
@@ -2168,6 +2190,8 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 			RD::get_singleton()->buffer_update(multimesh->buffer, multimesh->motion_vectors_previous_offset * multimesh->stride_cache * sizeof(float), p_buffer.size() * sizeof(float), r);
 		}
 		multimesh->buffer_set = true;
+		multimesh->buffer_updated = true;
+		multimesh->last_buffer = multimesh->buffer_was_read && !multimesh->buffer_shared && multimesh->data_cache.is_empty() ? p_buffer : Vector<float>();
 	}
 
 	if (multimesh->data_cache.size()) {
@@ -2194,6 +2218,8 @@ RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
 RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, RID());
+	multimesh->buffer_shared = true;
+	multimesh->last_buffer = Vector<float>();
 	return multimesh->buffer;
 }
 
@@ -2202,6 +2228,8 @@ Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 	ERR_FAIL_NULL_V(multimesh, Vector<float>());
 	if (multimesh->buffer.is_null()) {
 		return Vector<float>();
+	} else if (!multimesh->last_buffer.is_empty()) {
+		return multimesh->last_buffer;
 	} else {
 		Vector<float> ret;
 		ret.resize(multimesh->instances * multimesh->stride_cache);
@@ -2211,9 +2239,15 @@ Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
 			const uint8_t *r = (uint8_t *)multimesh->data_cache.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
 			memcpy(w, r, ret.size() * sizeof(float));
 		} else {
-			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer);
-			const uint8_t *r = buffer.ptr() + multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float);
-			memcpy(w, r, ret.size() * sizeof(float));
+			const uint32_t size = ret.size() * sizeof(float);
+			Vector<uint8_t> buffer = RD::get_singleton()->buffer_get_data(multimesh->buffer, multimesh->motion_vectors_current_offset * multimesh->stride_cache * sizeof(float), size);
+			ERR_FAIL_COND_V((uint32_t)buffer.size() != size, Vector<float>());
+			memcpy(w, buffer.ptr(), size);
+
+			if (multimesh->buffer_updated && !multimesh->buffer_shared) {
+				multimesh->buffer_was_read = true;
+				multimesh->last_buffer = ret;
+			}
 		}
 		return ret;
 	}

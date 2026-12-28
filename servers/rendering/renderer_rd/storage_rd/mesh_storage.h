@@ -317,6 +317,10 @@ private:
 		uint32_t previous_data_cache_dirty_region_count = 0;
 
 		RID buffer; //storage buffer
+		bool buffer_updated = false; // The buffer has more than its initial data, so reading it waits for the GPU.
+		mutable bool buffer_shared = false; // The RID of the buffer was given away, so it can change at any time.
+		mutable bool buffer_was_read = false;
+		mutable Vector<float> last_buffer; // The current instances. Only used if the buffer is updated and read, as then it's likely to be read again.
 		RID uniform_set_3d;
 		RID uniform_set_2d;
 		RID command_buffer; //used if indirect setting is used
