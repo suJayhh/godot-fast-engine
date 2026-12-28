@@ -315,8 +315,8 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 		//check that everything is as it should be
 		if (unlikely(base_offset != stride)) {
 			_free_polygon_buffers(polygon_buffers);
-			ERR_FAIL_V(0); //bug
 		}
+		ERR_FAIL_COND_V(base_offset != stride, 0); //bug
 	}
 
 	for (uint32_t i = 0; i < buffers.size(); i++) {
@@ -335,8 +335,8 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 		vertex_id = RD::get_singleton()->vertex_format_create(attributes);
 		if (unlikely(vertex_id == RD::INVALID_ID)) {
 			_free_polygon_buffers(polygon_buffers);
-			ERR_FAIL_V(0);
 		}
+		ERR_FAIL_COND_V(vertex_id == RD::INVALID_ID, 0);
 	}
 
 	if (!pb.vertex_allocation.is_valid()) {
