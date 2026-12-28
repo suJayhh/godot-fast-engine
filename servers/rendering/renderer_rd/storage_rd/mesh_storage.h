@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/spin_lock.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
 #include "core/templates/self_list.h"
@@ -39,6 +40,8 @@
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/mesh_storage.h"
 #include "servers/rendering/storage/utilities.h"
+
+#include <atomic>
 
 namespace RendererRD {
 
@@ -107,9 +110,13 @@ private:
 				RID vertex_array;
 			};
 
-			SpinLock version_lock; //needed to access versions
-			Version *versions = nullptr; //allocated on demand
-			uint32_t version_count = 0;
+			// Versions are only added while the surface exists, and never moved, so finding one doesn't need a lock.
+			struct VersionElement {
+				Version version;
+				std::atomic<VersionElement *> next = nullptr;
+			};
+
+			std::atomic<VersionElement *> versions = nullptr; // Allocated on demand.
 
 			RID index_buffer;
 			uint32_t index_buffer_size = 0;
@@ -152,6 +159,8 @@ private:
 			uint64_t particles_render_pass = 0;
 
 			RID uniform_set;
+
+			SpinLock version_lock; // Needed to add versions, and to access those of mesh instances.
 		};
 
 		uint32_t blend_shape_count = 0;
@@ -508,36 +517,44 @@ public:
 		}
 	}
 
+	// Continues at `r_next`. If there's no such version, `r_next` is where to add it.
+	static _FORCE_INLINE_ const Mesh::Surface::VersionElement *_mesh_surface_find_version(std::atomic<Mesh::Surface::VersionElement *> *&r_next, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated) {
+		Mesh::Surface::VersionElement *element = r_next->load(std::memory_order_acquire);
+		while (element) {
+			const Mesh::Surface::Version &version = element->version;
+			if (version.input_mask == p_input_mask && version.input_motion_vectors == p_input_motion_vectors && version.point_size_emulated == p_point_size_emulated) {
+				return element;
+			}
+			r_next = &element->next;
+			element = r_next->load(std::memory_order_acquire);
+		}
+		return nullptr;
+	}
+
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
-		s->version_lock.lock();
+		// There will never be more than 3 or 4 versions, so iterating is the fastest way.
+		std::atomic<Mesh::Surface::VersionElement *> *next = &s->versions;
+		const Mesh::Surface::VersionElement *element = _mesh_surface_find_version(next, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
 
-		//there will never be more than, at much, 3 or 4 versions, so iterating is the fastest way
+		if (unlikely(!element)) {
+			s->version_lock.lock();
 
-		for (uint32_t i = 0; i < s->version_count; i++) {
-			if (s->versions[i].input_mask != p_input_mask || s->versions[i].input_motion_vectors != p_input_motion_vectors || s->versions[i].point_size_emulated != p_point_size_emulated) {
-				// Find the version that matches the inputs required.
-				continue;
+			// Another thread may have added it in the meantime.
+			element = _mesh_surface_find_version(next, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
+			if (!element) {
+				Mesh::Surface::VersionElement *new_element = memnew(Mesh::Surface::VersionElement);
+				_mesh_surface_generate_version_for_input_mask(new_element->version, s, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
+				next->store(new_element, std::memory_order_release);
+				element = new_element;
 			}
 
-			//we have this version, hooray
-			r_vertex_format = s->versions[i].vertex_format;
-			r_vertex_array_rd = s->versions[i].vertex_array;
 			s->version_lock.unlock();
-			return;
 		}
 
-		uint32_t version = s->version_count;
-		s->version_count++;
-		s->versions = (Mesh::Surface::Version *)memrealloc(s->versions, sizeof(Mesh::Surface::Version) * s->version_count);
-
-		_mesh_surface_generate_version_for_input_mask(s->versions[version], s, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
-
-		r_vertex_format = s->versions[version].vertex_format;
-		r_vertex_array_rd = s->versions[version].vertex_array;
-
-		s->version_lock.unlock();
+		r_vertex_format = element->version.vertex_format;
+		r_vertex_array_rd = element->version.vertex_array;
 	}
 
 	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(RID p_mesh_instance, uint64_t p_surface_index, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {

@@ -530,8 +530,11 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	if (s.skin_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.skin_buffer);
 	}
-	if (s.versions) {
-		memfree(s.versions); // reallocs, so free with memfree.
+	Mesh::Surface::VersionElement *element = s.versions.load(std::memory_order_relaxed);
+	while (element) {
+		Mesh::Surface::VersionElement *next = element->next.load(std::memory_order_relaxed);
+		memdelete(element);
+		element = next;
 	}
 
 	if (s.index_buffer.is_valid()) {
