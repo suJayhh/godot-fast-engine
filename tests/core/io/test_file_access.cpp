@@ -298,10 +298,11 @@ TEST_CASE("[FileAccess] Cursor positioning") {
 	}
 }
 
-TEST_CASE("[FileAccess] Unknown UIDs are reported") {
+TEST_CASE("[FileAccess] Invalid UIDs are reported") {
 	ERR_PRINT_OFF;
 	ErrorDetector ed;
-	CHECK_FALSE(FileAccess::exists("uid://bunknownfile"));
+	// UIDs that are valid but unknown are only reported once the UID cache is initialized, which depends on the other tests.
+	CHECK_FALSE(FileAccess::exists("uid://<invalid>"));
 	CHECK(ed.has_error);
 
 	ed.clear();
