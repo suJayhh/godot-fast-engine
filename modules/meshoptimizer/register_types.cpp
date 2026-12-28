@@ -35,6 +35,19 @@
 
 #include <thirdparty/meshoptimizer/meshoptimizer.h>
 
+// Large blocks from the default allocator are returned to the system after each call, and using new ones is slow.
+static void *MESHOPTIMIZER_ALLOC_CALLCONV _allocate(size_t p_size) {
+	void *memory = memalloc(p_size);
+	CRASH_COND_MSG(!memory, "Out of memory");
+	return memory;
+}
+
+static void MESHOPTIMIZER_ALLOC_CALLCONV _deallocate(void *p_memory) {
+	if (p_memory) {
+		memfree(p_memory);
+	}
+}
+
 struct ParallelForJob {
 	void (*task)(void *p_context, size_t p_index) = nullptr;
 	void *context = nullptr;
@@ -76,6 +89,7 @@ void initialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
 	SurfaceTool::remap_vertex_func = meshopt_remapVertexBuffer;
 	SurfaceTool::remap_index_func = meshopt_remapIndexBuffer;
 
+	meshopt_setAllocator(_allocate, _deallocate);
 	meshopt_setParallelFor(_parallel_for);
 }
 
