@@ -846,11 +846,17 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		uint32_t from = scene_state.implementation_uniform_buffers.size();
 		scene_state.implementation_uniform_buffers.resize(uniform_buffer_index + 1);
 		for (uint32_t i = from; i < scene_state.implementation_uniform_buffers.size(); i++) {
-			scene_state.implementation_uniform_buffers[i] = RD::get_singleton()->uniform_buffer_create(sizeof(SceneState::UBO));
+			scene_state.implementation_uniform_buffers[i] = RD::get_singleton()->uniform_buffer_create(sizeof(SceneState::UBO), Span<uint8_t>(reinterpret_cast<const uint8_t *>(&scene_state.ubo), sizeof(SceneState::UBO)));
+			scene_state.implementation_uniform_buffers_data.push_back(scene_state.ubo);
 		}
 	}
 
-	RD::get_singleton()->buffer_update(scene_state.implementation_uniform_buffers[uniform_buffer_index], 0, sizeof(SceneState::UBO), &scene_state.ubo);
+	// This is usually the same as in the previous frame, especially for shadows.
+	SceneState::UBO &ubo_data = scene_state.implementation_uniform_buffers_data[uniform_buffer_index];
+	if (memcmp(&ubo_data, &scene_state.ubo, sizeof(SceneState::UBO)) != 0) {
+		ubo_data = scene_state.ubo;
+		RD::get_singleton()->buffer_update(scene_state.implementation_uniform_buffers[uniform_buffer_index], 0, sizeof(SceneState::UBO), &scene_state.ubo);
+	}
 
 	return uniform_buffer_index;
 }
