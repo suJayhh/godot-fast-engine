@@ -316,7 +316,6 @@ ALBEDO = vec3(1.0);
 				volumetric_fog_modes.push_back(ShaderRD::VariantDefine(shader_group, base_define + "\n#define MODE_DENSITY\n#define ENABLE_SDFGI\n", false));
 				volumetric_fog_modes.push_back(ShaderRD::VariantDefine(shader_group, base_define + "\n#define MODE_FILTER\n", false));
 				volumetric_fog_modes.push_back(ShaderRD::VariantDefine(shader_group, base_define + "\n#define MODE_FOG\n", false));
-				volumetric_fog_modes.push_back(ShaderRD::VariantDefine(shader_group, base_define + "\n#define MODE_COPY\n", false));
 				shader_group++;
 			}
 		}
@@ -432,22 +431,28 @@ Fog::FogShaderData::~FogShaderData() {
 // Volumetric Fog
 
 bool Fog::VolumetricFog::sync_gi_dependent_sets_validity(bool p_ensure_freed) {
-	bool null = gi_dependent_sets.process_uniform_set_density.is_null();
-	bool valid = !null && RD::get_singleton()->uniform_set_is_valid(gi_dependent_sets.process_uniform_set_density);
+	bool null = gi_dependent_sets.process_uniform_set_density[0].is_null();
+	bool valid = !null && RD::get_singleton()->uniform_set_is_valid(gi_dependent_sets.process_uniform_set_density[0]);
 
 #ifdef DEV_ENABLED
 	// It's all-or-nothing, or something else has changed that requires dev attention.
-	DEV_ASSERT(null == gi_dependent_sets.process_uniform_set.is_null());
-	DEV_ASSERT(null == gi_dependent_sets.process_uniform_set2.is_null());
-	DEV_ASSERT(valid == RD::get_singleton()->uniform_set_is_valid(gi_dependent_sets.process_uniform_set));
-	DEV_ASSERT(valid == RD::get_singleton()->uniform_set_is_valid(gi_dependent_sets.process_uniform_set2));
+	for (uint32_t i = 0; i < 2; i++) {
+		DEV_ASSERT(null == gi_dependent_sets.process_uniform_set_density[i].is_null());
+		DEV_ASSERT(null == gi_dependent_sets.process_uniform_set[i].is_null());
+		DEV_ASSERT(null == gi_dependent_sets.process_uniform_set2[i].is_null());
+		DEV_ASSERT(valid == RD::get_singleton()->uniform_set_is_valid(gi_dependent_sets.process_uniform_set_density[i]));
+		DEV_ASSERT(valid == RD::get_singleton()->uniform_set_is_valid(gi_dependent_sets.process_uniform_set[i]));
+		DEV_ASSERT(valid == RD::get_singleton()->uniform_set_is_valid(gi_dependent_sets.process_uniform_set2[i]));
+	}
 #endif
 
 	if (valid) {
 		if (p_ensure_freed) {
-			RD::get_singleton()->free_rid(gi_dependent_sets.process_uniform_set_density);
-			RD::get_singleton()->free_rid(gi_dependent_sets.process_uniform_set);
-			RD::get_singleton()->free_rid(gi_dependent_sets.process_uniform_set2);
+			for (uint32_t i = 0; i < 2; i++) {
+				RD::get_singleton()->free_rid(gi_dependent_sets.process_uniform_set_density[i]);
+				RD::get_singleton()->free_rid(gi_dependent_sets.process_uniform_set[i]);
+				RD::get_singleton()->free_rid(gi_dependent_sets.process_uniform_set2[i]);
+			}
 			valid = false;
 		}
 	}
@@ -471,16 +476,13 @@ void Fog::VolumetricFog::init(const Vector3i &fog_size, RID p_sky_shader) {
 	tf.height = fog_size.y;
 	tf.depth = fog_size.z;
 	tf.texture_type = RD::TEXTURE_TYPE_3D;
-	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
-
-	light_density_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
-	RD::get_singleton()->set_resource_name(light_density_map, "Fog light-density map");
-
 	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
 
-	prev_light_density_map = RD::get_singleton()->texture_create(tf, RD::TextureView());
-	RD::get_singleton()->set_resource_name(prev_light_density_map, "Fog previous light-density map");
-	RD::get_singleton()->texture_clear(prev_light_density_map, Color(0, 0, 0, 0), 0, 1, 0, 1);
+	for (uint32_t i = 0; i < 2; i++) {
+		light_density_maps[i] = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(light_density_maps[i], "Fog light-density map " + itos(i));
+		RD::get_singleton()->texture_clear(light_density_maps[i], Color(0, 0, 0, 0), 0, 1, 0, 1);
+	}
 
 	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 
@@ -524,8 +526,8 @@ void Fog::VolumetricFog::init(const Vector3i &fog_size, RID p_sky_shader) {
 }
 
 Fog::VolumetricFog::~VolumetricFog() {
-	RD::get_singleton()->free_rid(prev_light_density_map);
-	RD::get_singleton()->free_rid(light_density_map);
+	RD::get_singleton()->free_rid(light_density_maps[0]);
+	RD::get_singleton()->free_rid(light_density_maps[1]);
 	RD::get_singleton()->free_rid(fog_map);
 	RD::get_singleton()->free_rid(density_map);
 	RD::get_singleton()->free_rid(light_map);
@@ -533,9 +535,6 @@ Fog::VolumetricFog::~VolumetricFog() {
 
 	if (fog_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(fog_uniform_set)) {
 		RD::get_singleton()->free_rid(fog_uniform_set);
-	}
-	if (copy_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(copy_uniform_set)) {
-		RD::get_singleton()->free_rid(copy_uniform_set);
 	}
 
 	sync_gi_dependent_sets_validity(true);
@@ -796,13 +795,9 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 	}
 
 	bool gi_dependent_sets_valid = fog->sync_gi_dependent_sets_validity();
-	if (!fog->copy_uniform_set.is_null() && !RD::get_singleton()->uniform_set_is_valid(fog->copy_uniform_set)) {
-		fog->copy_uniform_set = RID();
-	}
-	if (!gi_dependent_sets_valid || fog->copy_uniform_set.is_null()) {
+	if (!gi_dependent_sets_valid) {
 		//re create uniform set if needed
 		Vector<RD::Uniform> uniforms;
-		Vector<RD::Uniform> copy_uniforms;
 
 		{
 			RD::Uniform u;
@@ -815,7 +810,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			}
 
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
@@ -828,7 +822,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 				u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK));
 			}
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
@@ -837,7 +830,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 3;
 			u.append_id(p_settings.omni_light_buffer);
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 		{
 			RD::Uniform u;
@@ -845,7 +837,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 4;
 			u.append_id(p_settings.spot_light_buffer);
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 		{
 			RD::Uniform u;
@@ -853,7 +844,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 5;
 			u.append_id(p_settings.area_light_buffer);
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
@@ -862,7 +852,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 6;
 			u.append_id(p_settings.directional_light_buffer);
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
@@ -871,7 +860,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 7;
 			u.append_id(p_settings.cluster_builder->get_cluster_buffer());
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
@@ -880,16 +868,14 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 8;
 			u.append_id(material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
 			u.binding = 9;
-			u.append_id(fog->light_density_map);
+			u.append_id(fog->light_density_maps[0]);
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
@@ -902,19 +888,10 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 		{
 			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-			u.binding = 10;
-			u.append_id(fog->prev_light_density_map);
-			copy_uniforms.push_back(u);
-		}
-
-		{
-			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_SAMPLER;
 			u.binding = 11;
 			u.append_id(p_settings.shadow_sampler);
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
@@ -923,7 +900,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 12;
 			u.append_id(p_settings.voxel_gi_buffer);
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
 		{
@@ -934,7 +910,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 				u.append_id(p_settings.rbgi->voxel_gi_textures[i]);
 			}
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 		{
 			RD::Uniform u;
@@ -942,7 +917,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 14;
 			u.append_id(material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED));
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 		{
 			RD::Uniform u;
@@ -950,13 +924,12 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			u.binding = 15;
 			u.append_id(volumetric_fog.params_ubo);
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 		{
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 			u.binding = 16;
-			u.append_id(fog->prev_light_density_map);
+			u.append_id(fog->light_density_maps[1]);
 			uniforms.push_back(u);
 		}
 		{
@@ -1003,28 +976,28 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 			}
 
 			uniforms.push_back(u);
-			copy_uniforms.push_back(u);
 		}
 
-		if (fog->copy_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(fog->copy_uniform_set)) {
-			RD::get_singleton()->free_rid(fog->copy_uniform_set);
-		}
-		fog->copy_uniform_set = RD::get_singleton()->uniform_set_create(copy_uniforms, volumetric_fog.process_shader.version_get_shader(volumetric_fog.process_shader_version, _get_fog_process_variant(VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_COPY)), 0);
+		RID fog_shader = volumetric_fog.process_shader.version_get_shader(volumetric_fog.process_shader_version, _get_fog_process_variant(VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_FOG));
+		RID density_shader = volumetric_fog.process_shader.version_get_shader(volumetric_fog.process_shader_version, _get_fog_process_variant(VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_DENSITY));
 
-		if (!gi_dependent_sets_valid) {
-			fog->gi_dependent_sets.process_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, volumetric_fog.process_shader.version_get_shader(volumetric_fog.process_shader_version, _get_fog_process_variant(VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_FOG)), 0);
+		for (uint32_t i = 0; i < 2; i++) {
+			// Binding 16 is the history, which is the other light density map.
+			uniforms.write[15].set_id(0, fog->light_density_maps[1 - i]);
 
-			RID aux8 = uniforms.write[8].get_id(0);
-			RID aux9 = uniforms.write[9].get_id(0);
+			// Bindings 9 and 10 are the source and the destination.
+			uniforms.write[8].set_id(0, fog->light_density_maps[i]);
+			uniforms.write[9].set_id(0, fog->fog_map);
+			fog->gi_dependent_sets.process_uniform_set[i] = RD::get_singleton()->uniform_set_create(uniforms, fog_shader, 0);
 
-			uniforms.write[8].set_id(0, aux9);
-			uniforms.write[9].set_id(0, aux8);
+			uniforms.write[8].set_id(0, fog->fog_map);
+			uniforms.write[9].set_id(0, fog->light_density_maps[i]);
+			fog->gi_dependent_sets.process_uniform_set2[i] = RD::get_singleton()->uniform_set_create(uniforms, fog_shader, 0);
 
-			fog->gi_dependent_sets.process_uniform_set2 = RD::get_singleton()->uniform_set_create(uniforms, volumetric_fog.process_shader.version_get_shader(volumetric_fog.process_shader_version, _get_fog_process_variant(VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_FOG)), 0);
-
-			uniforms.remove_at(9);
-			uniforms.write[8].set_id(0, aux8);
-			fog->gi_dependent_sets.process_uniform_set_density = RD::get_singleton()->uniform_set_create(uniforms, volumetric_fog.process_shader.version_get_shader(volumetric_fog.process_shader_version, _get_fog_process_variant(VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_DENSITY)), 0);
+			Vector<RD::Uniform> density_uniforms = uniforms;
+			density_uniforms.write[8].set_id(0, fog->light_density_maps[i]);
+			density_uniforms.remove_at(9);
+			fog->gi_dependent_sets.process_uniform_set_density[i] = RD::get_singleton()->uniform_set_create(density_uniforms, density_shader, 0);
 		}
 	}
 
@@ -1175,7 +1148,13 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, volumetric_fog.process_pipelines[using_sdfgi ? VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_DENSITY_WITH_SDFGI : VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_DENSITY].get_rid());
 
-	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->gi_dependent_sets.process_uniform_set_density, 0);
+	const uint32_t density_index = fog->light_density_map_index;
+	// Once the history has been read, its texture can be overwritten with the filtered density. The unfiltered density is the history of the next frame.
+	const bool swap_history = RendererSceneRenderRD::get_singleton()->environment_get_volumetric_fog_temporal_reprojection(p_settings.env);
+	const uint32_t filtered_index = swap_history ? 1 - density_index : density_index;
+	uint32_t integrate_index = density_index;
+
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->gi_dependent_sets.process_uniform_set_density[density_index], 0);
 
 	if (using_sdfgi) {
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->sdfgi_uniform_set, 1);
@@ -1183,13 +1162,6 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 	RD::get_singleton()->compute_list_dispatch_threads(compute_list, fog->width, fog->height, fog->depth);
 	RD::get_singleton()->compute_list_add_barrier(compute_list);
 
-	// Copy fog to history buffer
-	if (RendererSceneRenderRD::get_singleton()->environment_get_volumetric_fog_temporal_reprojection(p_settings.env)) {
-		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, volumetric_fog.process_pipelines[VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_COPY].get_rid());
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->copy_uniform_set, 0);
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, fog->width, fog->height, fog->depth);
-		RD::get_singleton()->compute_list_add_barrier(compute_list);
-	}
 	RD::get_singleton()->draw_command_end_label();
 
 	if (p_settings.volumetric_fog_filter_active) {
@@ -1198,7 +1170,7 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 		RENDER_TIMESTAMP("Filter Fog");
 
 		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, volumetric_fog.process_pipelines[VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_FILTER].get_rid());
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->gi_dependent_sets.process_uniform_set, 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->gi_dependent_sets.process_uniform_set[density_index], 0);
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, fog->width, fog->height, fog->depth);
 
 		RD::get_singleton()->compute_list_end();
@@ -1209,21 +1181,27 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 		compute_list = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, volumetric_fog.process_pipelines[VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_FILTER].get_rid());
-		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->gi_dependent_sets.process_uniform_set2, 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->gi_dependent_sets.process_uniform_set2[filtered_index], 0);
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, fog->width, fog->height, fog->depth);
 
 		RD::get_singleton()->compute_list_add_barrier(compute_list);
 		RD::get_singleton()->draw_command_end_label();
+
+		integrate_index = filtered_index;
 	}
 
 	RENDER_TIMESTAMP("Integrate Fog");
 	RD::get_singleton()->draw_command_begin_label("Integrate Fog");
 
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, volumetric_fog.process_pipelines[VolumetricFogShader::VOLUMETRIC_FOG_PROCESS_SHADER_FOG].get_rid());
-	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->gi_dependent_sets.process_uniform_set, 0);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, fog->gi_dependent_sets.process_uniform_set[integrate_index], 0);
 	RD::get_singleton()->compute_list_dispatch_threads(compute_list, fog->width, fog->height, 1);
 
 	RD::get_singleton()->compute_list_end();
+
+	if (swap_history) {
+		fog->light_density_map_index = 1 - density_index;
+	}
 
 	RENDER_TIMESTAMP("< Volumetric Fog");
 	RD::get_singleton()->draw_command_end_label();

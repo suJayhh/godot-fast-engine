@@ -64,11 +64,6 @@ layout(rgba16f, set = 0, binding = 9) uniform restrict readonly image3D density_
 layout(rgba16f, set = 0, binding = 10) uniform restrict writeonly image3D fog_map;
 #endif
 
-#ifdef MODE_COPY
-layout(rgba16f, set = 0, binding = 9) uniform restrict readonly image3D source_map;
-layout(rgba16f, set = 0, binding = 10) uniform restrict writeonly image3D dest_map;
-#endif
-
 #ifdef MODE_FILTER
 layout(rgba16f, set = 0, binding = 9) uniform restrict readonly image3D source_map;
 layout(rgba16f, set = 0, binding = 10) uniform restrict writeonly image3D dest_map;
@@ -194,7 +189,6 @@ layout(set = 0, binding = 15, std140) uniform Params {
 	mat3 radiance_inverse_xform;
 }
 params;
-#ifndef MODE_COPY
 layout(set = 0, binding = 16) uniform texture3D prev_density_texture;
 
 #ifdef NO_IMAGE_ATOMICS
@@ -218,7 +212,6 @@ layout(set = 0, binding = 20) uniform texture2DArray sky_texture;
 #else
 layout(set = 0, binding = 20) uniform texture2D sky_texture;
 #endif
-#endif // MODE_COPY
 
 layout(set = 0, binding = 21) uniform texture2D area_light_atlas;
 
@@ -400,7 +393,10 @@ void main() {
 			if (directional_lights.data[i].volumetric_fog_energy > 0.001) {
 				vec3 shadow_attenuation = vec3(1.0);
 
-				if (directional_lights.data[i].shadow_opacity > 0.001) {
+				// The shadow fades out at the maximum distance. This is done with negative values for performance.
+				float shadow_fade = smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, view_pos.z);
+
+				if (directional_lights.data[i].shadow_opacity > 0.001 && shadow_fade < 1.0) {
 					float depth_z = -view_pos.z;
 
 					vec4 pssm_coord;
@@ -432,7 +428,7 @@ void main() {
 					float depth = texture(sampler2D(directional_shadow_atlas, linear_sampler), pssm_coord.xy).r;
 					float shadow = exp(min(0.0, (pssm_coord.z - depth)) * z_range * INV_FOG_FADE);
 
-					shadow = mix(shadow, 1.0, smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, view_pos.z)); //done with negative values for performance
+					shadow = mix(shadow, 1.0, shadow_fade);
 
 					shadow_attenuation = mix(vec3(1.0 - directional_lights.data[i].shadow_opacity), vec3(1.0), shadow);
 				}
@@ -876,15 +872,6 @@ void main() {
 	}
 
 	imageStore(dest_map, pos, accum);
-
-#endif
-#ifdef MODE_COPY
-	ivec3 pos = ivec3(gl_GlobalInvocationID.xyz);
-	if (any(greaterThanEqual(pos, params.fog_volume_size))) {
-		return; //do not compute
-	}
-
-	imageStore(dest_map, pos, imageLoad(source_map, pos));
 
 #endif
 }
