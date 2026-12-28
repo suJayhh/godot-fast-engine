@@ -830,13 +830,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		}
 
 		if (is_vararg()) {
-			Array vararg;
-			stack[_vararg_index] = vararg;
+			VariantInternal::init_array(&stack[_vararg_index]);
 			if (p_argcount > _argument_count) {
-				vararg.resize(p_argcount - _argument_count);
-				for (int i = 0; i < p_argcount - _argument_count; i++) {
-					vararg[i] = *p_args[i + _argument_count];
-				}
+				VariantInternal::get_array(&stack[_vararg_index])->set_elements(p_args + _argument_count, p_argcount - _argument_count);
 			}
 		}
 
@@ -2301,18 +2297,26 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GD_ERR_BREAK(native_type_idx < 0 || native_type_idx >= _global_names_count);
 				const StringName &native_type = _global_names_ptr[native_type_idx];
 
-				Array array;
+				Variant result;
+				VariantInternal::init_array(&result);
+				Array &array = *VariantInternal::get_array(&result);
 				array.set_typed(builtin_type, native_type, *script_type);
-				array.resize(argc);
+				Variant *elements = ArrayInternal::create_elements(array, argc);
 				for (int i = 0; i < argc; i++) {
+					const Variant &element = *instruction_args[i];
+					if (likely(element.get_type() == builtin_type && builtin_type != Variant::OBJECT)) {
+						elements[i] = element;
+						continue;
+					}
+					if (builtin_type != Variant::NIL && builtin_type != Variant::OBJECT) {
+						VariantInternal::initialize(&elements[i], builtin_type);
+					}
 					// Use .set instead of operator[] to handle type conversion / validation.
-					array.set(i, *(instruction_args[i]));
+					array.set(i, element);
 				}
 
 				GET_INSTRUCTION_ARG(dst, argc);
-				*dst = Variant(); // Clear potential previous typed array.
-
-				*dst = array;
+				*dst = std::move(result); // This also clears a potential previous typed array.
 
 				ip += 4;
 			}
@@ -2325,7 +2329,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				ip += instr_arg_count;
 
 				int argc = _code_ptr[ip + 1];
-				Dictionary dict;
+				Variant result;
+				VariantInternal::init_dictionary(&result);
+				Dictionary &dict = *VariantInternal::get_dictionary(&result);
 				dict.reserve(argc);
 				for (int i = 0; i < argc; i++) {
 					GET_INSTRUCTION_ARG(k, i * 2 + 0);
@@ -2335,9 +2341,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GET_INSTRUCTION_ARG(dst, argc * 2);
 
-				*dst = Variant(); // Clear potential previous typed dictionary.
-
-				*dst = dict;
+				*dst = std::move(result); // This also clears a potential previous typed dictionary.
 
 				ip += 2;
 			}
@@ -2362,7 +2366,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				GD_ERR_BREAK(value_native_type_idx < 0 || value_native_type_idx >= _global_names_count);
 				const StringName &value_native_type = _global_names_ptr[value_native_type_idx];
 
-				Dictionary dict;
+				Variant result;
+				VariantInternal::init_dictionary(&result);
+				Dictionary &dict = *VariantInternal::get_dictionary(&result);
 				dict.set_typed(key_builtin_type, key_native_type, *key_script_type, value_builtin_type, value_native_type, *value_script_type);
 				dict.reserve(argc);
 				for (int i = 0; i < argc; i++) {
@@ -2374,9 +2380,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 				GET_INSTRUCTION_ARG(dst, argc * 2);
 
-				*dst = Variant(); // Clear potential previous typed dictionary.
-
-				*dst = dict;
+				*dst = std::move(result); // This also clears a potential previous typed dictionary.
 
 				ip += 6;
 			}
