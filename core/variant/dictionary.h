@@ -91,6 +91,7 @@ public:
 	uint32_t hash() const;
 	uint32_t recursive_hash(int recursion_count) const;
 	void operator=(const Dictionary &p_dictionary);
+	_FORCE_INLINE_ void operator=(Dictionary &&p_dictionary) { SWAP(_p, p_dictionary._p); } // Both of them have to stay valid.
 
 	void assign(const Dictionary &p_dictionary);
 	const Variant *next(const Variant *p_key = nullptr) const;

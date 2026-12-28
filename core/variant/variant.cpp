@@ -2386,6 +2386,11 @@ Variant::Variant(const StringName &p_string) :
 	static_assert(sizeof(StringName) <= sizeof(_data._mem));
 }
 
+Variant::Variant(String &&p_string) :
+		type(STRING) {
+	memnew_placement(_data._mem, String(std::move(p_string)));
+}
+
 Variant::Variant(const String &p_string) :
 		type(STRING) {
 	memnew_placement(_data._mem, String(p_string));

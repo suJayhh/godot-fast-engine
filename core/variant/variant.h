@@ -524,6 +524,7 @@ public:
 	Variant(double p_double);
 	Variant(const ObjectID &p_id);
 	Variant(const String &p_string);
+	Variant(String &&p_string);
 	Variant(const StringName &p_string);
 	Variant(const char *const p_cstring);
 	Variant(const char32_t *p_wstring);

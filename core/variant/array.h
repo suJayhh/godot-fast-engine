@@ -116,6 +116,7 @@ public:
 	uint32_t hash() const;
 	uint32_t recursive_hash(int recursion_count) const;
 	void operator=(const Array &p_array);
+	_FORCE_INLINE_ void operator=(Array &&p_array) { SWAP(_p, p_array._p); } // Both of them have to stay valid.
 
 	void assign(const Array &p_array);
 	void push_back(const Variant &p_value);
