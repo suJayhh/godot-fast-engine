@@ -33,41 +33,6 @@
 #include "core/object/class_db.h"
 #include "servers/audio/audio_server.h"
 
-template <int S>
-void AudioEffectFilterInstance::_process_filter(const AudioFrame *p_src_frames, AudioFrame *p_dst_frames, int p_frame_count) {
-	for (int i = 0; i < p_frame_count; i++) {
-		float f = p_src_frames[i].left;
-		filter_process[0][0].process_one(f);
-		if constexpr (S > 1) {
-			filter_process[0][1].process_one(f);
-		}
-		if constexpr (S > 2) {
-			filter_process[0][2].process_one(f);
-		}
-		if constexpr (S > 3) {
-			filter_process[0][3].process_one(f);
-		}
-
-		p_dst_frames[i].left = f;
-	}
-
-	for (int i = 0; i < p_frame_count; i++) {
-		float f = p_src_frames[i].right;
-		filter_process[1][0].process_one(f);
-		if constexpr (S > 1) {
-			filter_process[1][1].process_one(f);
-		}
-		if constexpr (S > 2) {
-			filter_process[1][2].process_one(f);
-		}
-		if constexpr (S > 3) {
-			filter_process[1][3].process_one(f);
-		}
-
-		p_dst_frames[i].right = f;
-	}
-}
-
 void AudioEffectFilterInstance::process(const AudioFrame *p_src_frames, AudioFrame *p_dst_frames, int p_frame_count) {
 	filter.set_cutoff(base->cutoff);
 	filter.set_gain(base->gain);
@@ -77,20 +42,20 @@ void AudioEffectFilterInstance::process(const AudioFrame *p_src_frames, AudioFra
 	filter.set_stages(stages);
 	filter.set_sampling_rate(AudioServer::get_singleton()->get_mix_rate());
 
+	// All of them have the same filter.
+	filter_process[0][0].update_coeffs();
 	for (int i = 0; i < 2; i++) {
 		for (int j = 0; j < 4; j++) {
-			filter_process[i][j].update_coeffs();
+			filter_process[i][j].copy_coeffs(filter_process[0][0]);
 		}
 	}
 
-	if (stages == 1) {
-		_process_filter<1>(p_src_frames, p_dst_frames, p_frame_count);
-	} else if (stages == 2) {
-		_process_filter<2>(p_src_frames, p_dst_frames, p_frame_count);
-	} else if (stages == 3) {
-		_process_filter<3>(p_src_frames, p_dst_frames, p_frame_count);
-	} else if (stages == 4) {
-		_process_filter<4>(p_src_frames, p_dst_frames, p_frame_count);
+	if (stages < 1 || stages > 4) {
+		return;
+	}
+	memcpy((void *)p_dst_frames, p_src_frames, sizeof(AudioFrame) * p_frame_count);
+	for (int i = 0; i < stages; i++) {
+		AudioFilterSW::Processor::process_stereo<false>(filter_process[0][i], filter_process[1][i], p_dst_frames, p_frame_count);
 	}
 }
 

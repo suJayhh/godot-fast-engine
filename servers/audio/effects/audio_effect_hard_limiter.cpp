@@ -33,6 +33,16 @@
 #include "core/object/class_db.h"
 #include "servers/audio/audio_server.h"
 
+static float _get_other_buckets_gain(const float *p_buckets, int p_bucket_count, int p_bucket) {
+	float gain = 1.0f;
+	for (int i = 0; i < p_bucket_count; i++) {
+		if (i != p_bucket) {
+			gain = MIN(gain, p_buckets[i]);
+		}
+	}
+	return gain;
+}
+
 void AudioEffectHardLimiterInstance::process(const AudioFrame *p_src_frames, AudioFrame *p_dst_frames, int p_frame_count) {
 	float sample_rate = AudioServer::get_singleton()->get_mix_rate();
 
@@ -40,6 +50,20 @@ void AudioEffectHardLimiterInstance::process(const AudioFrame *p_src_frames, Aud
 	float release = base->release;
 	float attack = base->attack;
 	float pre_gain = Math::db_to_linear(base->pre_gain);
+
+	const double sample_time = 1.0 / sample_rate;
+	const float sample_time_single = 1.0f / sample_rate;
+
+	float *buffer_left = sample_buffer_left.ptr();
+	float *buffer_right = sample_buffer_right.ptr();
+	const int buffer_size = sample_buffer_left.size();
+
+	float *buckets = gain_buckets.ptr();
+	const int bucket_count = gain_buckets.size();
+	int bucket_id = gain_bucket_cursor / gain_bucket_size;
+	int bucket_position = gain_bucket_cursor % gain_bucket_size;
+	// The gains of the other buckets only need to be checked when the current one changes.
+	float other_buckets_gain = _get_other_buckets_gain(buckets, bucket_count, bucket_id);
 
 	for (int i = 0; i < p_frame_count; i++) {
 		float sample_left = p_src_frames[i].left;
@@ -50,7 +74,7 @@ void AudioEffectHardLimiterInstance::process(const AudioFrame *p_src_frames, Aud
 
 		float largest_sample = MAX(Math::abs(sample_left), Math::abs(sample_right));
 
-		release_factor = MAX(0.0, release_factor - 1.0 / sample_rate);
+		release_factor = MAX(0.0, release_factor - sample_time);
 		release_factor = MIN(release_factor, release);
 
 		if (release_factor > 0.0) {
@@ -64,36 +88,46 @@ void AudioEffectHardLimiterInstance::process(const AudioFrame *p_src_frames, Aud
 		}
 
 		// Lerp gain over attack time to avoid distortion.
-		attack_factor = MAX(0.0f, attack_factor - 1.0f / sample_rate);
+		attack_factor = MAX(0.0f, attack_factor - sample_time_single);
 		if (attack_factor > 0.0) {
 			gain = Math::lerp(gain_target, gain, 1.0f - attack_factor / attack);
 		}
 
-		int bucket_id = gain_bucket_cursor / gain_bucket_size;
-
 		// If first item within the current bucket, reset the bucket.
-		if (gain_bucket_cursor % gain_bucket_size == 0) {
-			gain_buckets[bucket_id] = 1.0f;
+		if (bucket_position == 0) {
+			buckets[bucket_id] = 1.0f;
 		}
 
-		gain_buckets[bucket_id] = MIN(gain_buckets[bucket_id], gain);
+		buckets[bucket_id] = MIN(buckets[bucket_id], gain);
 
-		gain_bucket_cursor = (gain_bucket_cursor + 1) % gain_samples_to_store;
+		gain = MIN(buckets[bucket_id], other_buckets_gain);
 
-		for (int j = 0; j < (int)gain_buckets.size(); j++) {
-			gain = MIN(gain, gain_buckets[j]);
+		gain_bucket_cursor++;
+		bucket_position++;
+		if (gain_bucket_cursor == gain_samples_to_store) {
+			gain_bucket_cursor = 0;
+			bucket_position = 0;
+			bucket_id = 0;
+			other_buckets_gain = _get_other_buckets_gain(buckets, bucket_count, bucket_id);
+		} else if (bucket_position == gain_bucket_size) {
+			bucket_position = 0;
+			bucket_id++;
+			other_buckets_gain = _get_other_buckets_gain(buckets, bucket_count, bucket_id);
 		}
 
 		// Introduce latency by grabbing the AudioFrame stored previously,
 		// then overwrite it with current audioframe, then update circular
 		// buffer cursor.
-		float dst_buffer_left = sample_buffer_left[sample_cursor];
-		float dst_buffer_right = sample_buffer_right[sample_cursor];
+		float dst_buffer_left = buffer_left[sample_cursor];
+		float dst_buffer_right = buffer_right[sample_cursor];
 
-		sample_buffer_left[sample_cursor] = sample_left;
-		sample_buffer_right[sample_cursor] = sample_right;
+		buffer_left[sample_cursor] = sample_left;
+		buffer_right[sample_cursor] = sample_right;
 
-		sample_cursor = (sample_cursor + 1) % sample_buffer_left.size();
+		sample_cursor++;
+		if (sample_cursor == buffer_size) {
+			sample_cursor = 0;
+		}
 
 		p_dst_frames[i].left = dst_buffer_left * gain;
 		p_dst_frames[i].right = dst_buffer_right * gain;

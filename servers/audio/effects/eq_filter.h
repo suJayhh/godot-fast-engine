@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/math/audio_frame.h"
 #include "core/templates/vector.h"
 
 class EQ {
@@ -76,6 +77,8 @@ public:
 	void set_preset_band_mode(Preset p_preset);
 	void set_bands(const Vector<float> &p_bands);
 	BandProcess get_band_processor(int p_band) const;
+	// Processes all bands, adding them multiplied by their gains.
+	static void process_bands(BandProcess *p_left, BandProcess *p_right, const float *p_gains, int p_band_count, const AudioFrame *p_src_frames, AudioFrame *p_dst_frames, int p_frame_count);
 	float get_band_frequency(int p_band);
 
 	EQ();

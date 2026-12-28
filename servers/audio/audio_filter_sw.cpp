@@ -256,7 +256,8 @@ void AudioFilterSW::Processor::update_stereo_coeffs(Processor &r_left, Processor
 	r_right._interpolate_coeffs(new_coeffs, p_interp_buffer_len);
 }
 
-void AudioFilterSW::Processor::process_stereo_interp(Processor &r_left, Processor &r_right, AudioFrame *p_frames, int p_amount) {
+template <bool INTERPOLATE>
+void AudioFilterSW::Processor::process_stereo(Processor &r_left, Processor &r_right, AudioFrame *p_frames, int p_amount) {
 #ifdef MATH_SSE2
 #define LOAD_PAIR(m_member) _mm_setr_pd(r_left.m_member, r_right.m_member)
 #define STORE_PAIR(m_member, m_value) \
@@ -297,18 +298,22 @@ void AudioFilterSW::Processor::process_stereo_interp(Processor &r_left, Processo
 		hb1 = sample;
 		ha1 = _mm_cvtps_pd(result_single);
 
-		b0 = _mm_add_pd(b0, incr_b0);
-		b1 = _mm_add_pd(b1, incr_b1);
-		b2 = _mm_add_pd(b2, incr_b2);
-		a1 = _mm_add_pd(a1, incr_a1);
-		a2 = _mm_add_pd(a2, incr_a2);
+		if constexpr (INTERPOLATE) {
+			b0 = _mm_add_pd(b0, incr_b0);
+			b1 = _mm_add_pd(b1, incr_b1);
+			b2 = _mm_add_pd(b2, incr_b2);
+			a1 = _mm_add_pd(a1, incr_a1);
+			a2 = _mm_add_pd(a2, incr_a2);
+		}
 	}
 
-	STORE_PAIR(coeffs.b0, b0);
-	STORE_PAIR(coeffs.b1, b1);
-	STORE_PAIR(coeffs.b2, b2);
-	STORE_PAIR(coeffs.a1, a1);
-	STORE_PAIR(coeffs.a2, a2);
+	if constexpr (INTERPOLATE) {
+		STORE_PAIR(coeffs.b0, b0);
+		STORE_PAIR(coeffs.b1, b1);
+		STORE_PAIR(coeffs.b2, b2);
+		STORE_PAIR(coeffs.a1, a1);
+		STORE_PAIR(coeffs.a2, a2);
+	}
 	STORE_HISTORY(ha1, ha1);
 	STORE_HISTORY(ha2, ha2);
 	STORE_HISTORY(hb1, hb1);
@@ -319,11 +324,19 @@ void AudioFilterSW::Processor::process_stereo_interp(Processor &r_left, Processo
 #undef STORE_HISTORY
 #else
 	for (int i = 0; i < p_amount; i++) {
-		r_left.process_one_interp(p_frames[i].left);
-		r_right.process_one_interp(p_frames[i].right);
+		if constexpr (INTERPOLATE) {
+			r_left.process_one_interp(p_frames[i].left);
+			r_right.process_one_interp(p_frames[i].right);
+		} else {
+			r_left.process_one(p_frames[i].left);
+			r_right.process_one(p_frames[i].right);
+		}
 	}
 #endif
 }
+
+template void AudioFilterSW::Processor::process_stereo<false>(Processor &r_left, Processor &r_right, AudioFrame *p_frames, int p_amount);
+template void AudioFilterSW::Processor::process_stereo<true>(Processor &r_left, Processor &r_right, AudioFrame *p_frames, int p_amount);
 
 void AudioFilterSW::Processor::process(float *p_samples, int p_amount, int p_stride, bool p_interpolate) {
 	if (!filter) {

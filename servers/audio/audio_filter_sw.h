@@ -70,8 +70,11 @@ public:
 		void update_coeffs(int p_interp_buffer_len = 0);
 		// Same as calling `update_coeffs()` for both of them, which must have the same filter.
 		static void update_stereo_coeffs(Processor &r_left, Processor &r_right, int p_interp_buffer_len);
-		// Same as calling `process_one_interp()` for the left samples and then for the right ones.
-		static void process_stereo_interp(Processor &r_left, Processor &r_right, AudioFrame *p_frames, int p_amount);
+		// Copies the coefficients of a processor with the same filter, instead of calculating them again.
+		void copy_coeffs(const Processor &p_from) { coeffs = p_from.coeffs; }
+		// Same as calling `process_one()`, or `process_one_interp()`, for the left samples and then for the right ones.
+		template <bool INTERPOLATE>
+		static void process_stereo(Processor &r_left, Processor &r_right, AudioFrame *p_frames, int p_amount);
 		_ALWAYS_INLINE_ void process_one(float &p_sample);
 		_ALWAYS_INLINE_ void process_one_interp(float &p_sample);
 
