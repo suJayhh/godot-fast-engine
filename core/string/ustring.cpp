@@ -3910,16 +3910,41 @@ float String::similarity(const String &p_string) const {
 }
 
 static bool _wildcard_match(const char32_t *p_pattern, const char32_t *p_string, bool p_case_sensitive) {
-	switch (*p_pattern) {
-		case '\0':
-			return !*p_string;
-		case '*':
-			return _wildcard_match(p_pattern + 1, p_string, p_case_sensitive) || (*p_string && _wildcard_match(p_pattern, p_string + 1, p_case_sensitive));
-		case '?':
-			return *p_string && (*p_string != '.') && _wildcard_match(p_pattern + 1, p_string + 1, p_case_sensitive);
-		default:
+	// What follows the last asterisk is matched as early as possible. If it can't be, it's tried again one character later.
+	const char32_t *after_asterisk = nullptr;
+	const char32_t *retry_string = nullptr;
 
-			return (p_case_sensitive ? (*p_string == *p_pattern) : (_find_upper(*p_string) == _find_upper(*p_pattern))) && _wildcard_match(p_pattern + 1, p_string + 1, p_case_sensitive);
+	while (true) {
+		const char32_t c = *p_pattern;
+		if (c == '*') {
+			p_pattern++;
+			if (!*p_pattern) {
+				return true;
+			}
+			after_asterisk = p_pattern;
+			retry_string = p_string;
+			continue;
+		}
+		if (!*p_string) {
+			return !c;
+		}
+
+		bool matches;
+		if (c == '?') {
+			matches = *p_string != '.';
+		} else {
+			matches = p_case_sensitive ? (*p_string == c) : (c && _find_upper(*p_string) == _find_upper(c));
+		}
+
+		if (matches) {
+			p_pattern++;
+			p_string++;
+		} else if (after_asterisk) {
+			p_pattern = after_asterisk;
+			p_string = ++retry_string;
+		} else {
+			return false;
+		}
 	}
 }
 
