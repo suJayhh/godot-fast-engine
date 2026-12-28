@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 #nullable enable
@@ -255,6 +256,7 @@ namespace Godot
         /// </summary>
         /// <param name="b">The other quaternion.</param>
         /// <returns>The dot product.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Dot(Quaternion b)
         {
             return (X * b.X) + (Y * b.Y) + (Z * b.Z) + (W * b.W);
@@ -336,6 +338,7 @@ namespace Godot
         /// Returns whether the quaternion is normalized or not.
         /// </summary>
         /// <returns>A <see langword="bool"/> for whether the quaternion is normalized or not.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool IsNormalized()
         {
             return Mathf.IsEqualApprox(LengthSquared(), 1, Mathf.Epsilon);
@@ -352,6 +355,7 @@ namespace Godot
         /// </summary>
         /// <seealso cref="LengthSquared"/>
         /// <value>Equivalent to <c>Mathf.Sqrt(LengthSquared)</c>.</value>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Length()
         {
             return Mathf.Sqrt(LengthSquared());
@@ -363,6 +367,7 @@ namespace Godot
         /// you need to compare quaternions or need the squared length for some formula.
         /// </summary>
         /// <value>Equivalent to <c>Dot(this)</c>.</value>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t LengthSquared()
         {
             return Dot(this);
@@ -372,6 +377,7 @@ namespace Godot
         /// Returns a copy of the quaternion, normalized to unit length.
         /// </summary>
         /// <returns>The normalized quaternion.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Quaternion Normalized()
         {
             return this / Length();
@@ -503,6 +509,7 @@ namespace Godot
         /// <param name="y">Y component of the quaternion (imaginary <c>j</c> axis part).</param>
         /// <param name="z">Z component of the quaternion (imaginary <c>k</c> axis part).</param>
         /// <param name="w">W component of the quaternion (real part).</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Quaternion(real_t x, real_t y, real_t z, real_t w)
         {
             X = x;
@@ -675,6 +682,7 @@ namespace Godot
         /// <param name="vector">A Vector3 to inversely rotate.</param>
         /// <param name="quaternion">The quaternion to rotate by.</param>
         /// <returns>The inversely rotated Vector3.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3 operator *(Vector3 vector, Quaternion quaternion)
         {
             return quaternion.Inverse() * vector;
@@ -690,6 +698,7 @@ namespace Godot
         /// <param name="left">The left quaternion to add.</param>
         /// <param name="right">The right quaternion to add.</param>
         /// <returns>The added quaternion.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion operator +(Quaternion left, Quaternion right)
         {
             return new Quaternion(left.X + right.X, left.Y + right.Y, left.Z + right.Z, left.W + right.W);
@@ -704,6 +713,7 @@ namespace Godot
         /// <param name="left">The left quaternion to subtract.</param>
         /// <param name="right">The right quaternion to subtract.</param>
         /// <returns>The subtracted quaternion.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion operator -(Quaternion left, Quaternion right)
         {
             return new Quaternion(left.X - right.X, left.Y - right.Y, left.Z - right.Z, left.W - right.W);
@@ -717,6 +727,7 @@ namespace Godot
         /// </summary>
         /// <param name="quat">The quaternion to negate.</param>
         /// <returns>The negated quaternion.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion operator -(Quaternion quat)
         {
             return new Quaternion(-quat.X, -quat.Y, -quat.Z, -quat.W);
@@ -731,6 +742,7 @@ namespace Godot
         /// <param name="left">The quaternion to multiply.</param>
         /// <param name="right">The value to multiply by.</param>
         /// <returns>The multiplied quaternion.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion operator *(Quaternion left, real_t right)
         {
             return new Quaternion(left.X * right, left.Y * right, left.Z * right, left.W * right);
@@ -745,6 +757,7 @@ namespace Godot
         /// <param name="left">The value to multiply by.</param>
         /// <param name="right">The quaternion to multiply.</param>
         /// <returns>The multiplied quaternion.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion operator *(real_t left, Quaternion right)
         {
             return new Quaternion(right.X * left, right.Y * left, right.Z * left, right.W * left);
@@ -759,6 +772,7 @@ namespace Godot
         /// <param name="left">The quaternion to divide.</param>
         /// <param name="right">The value to divide by.</param>
         /// <returns>The divided quaternion.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion operator /(Quaternion left, real_t right)
         {
             return left * (1.0f / right);
@@ -772,6 +786,7 @@ namespace Godot
         /// <param name="left">The left quaternion.</param>
         /// <param name="right">The right quaternion.</param>
         /// <returns>Whether or not the quaternions are exactly equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator ==(Quaternion left, Quaternion right)
         {
             return left.Equals(right);
@@ -785,6 +800,7 @@ namespace Godot
         /// <param name="left">The left quaternion.</param>
         /// <param name="right">The right quaternion.</param>
         /// <returns>Whether or not the quaternions are not equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator !=(Quaternion left, Quaternion right)
         {
             return !left.Equals(right);
@@ -805,6 +821,7 @@ namespace Godot
         /// </summary>
         /// <param name="other">The other quaternion to compare.</param>
         /// <returns>Whether or not the quaternions are exactly equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool Equals(Quaternion other)
         {
             return X == other.X && Y == other.Y && Z == other.Z && W == other.W;

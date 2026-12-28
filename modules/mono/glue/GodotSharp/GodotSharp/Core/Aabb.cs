@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 #nullable enable
@@ -614,6 +615,7 @@ namespace Godot
         /// </summary>
         /// <param name="position">The position.</param>
         /// <param name="size">The size, typically positive.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Aabb(Vector3 position, Vector3 size)
         {
             _position = position;
@@ -628,6 +630,7 @@ namespace Godot
         /// <param name="width">The width, typically positive.</param>
         /// <param name="height">The height, typically positive.</param>
         /// <param name="depth">The depth, typically positive.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Aabb(Vector3 position, real_t width, real_t height, real_t depth)
         {
             _position = position;
@@ -642,6 +645,7 @@ namespace Godot
         /// <param name="y">The position's Y coordinate.</param>
         /// <param name="z">The position's Z coordinate.</param>
         /// <param name="size">The size, typically positive.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Aabb(real_t x, real_t y, real_t z, Vector3 size)
         {
             _position = new Vector3(x, y, z);
@@ -659,6 +663,7 @@ namespace Godot
         /// <param name="width">The width, typically positive.</param>
         /// <param name="height">The height, typically positive.</param>
         /// <param name="depth">The depth, typically positive.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Aabb(real_t x, real_t y, real_t z, real_t width, real_t height, real_t depth)
         {
             _position = new Vector3(x, y, z);

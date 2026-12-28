@@ -336,6 +336,7 @@ namespace Godot
         /// <param name="column1">The Y vector, or column index 1.</param>
         /// <param name="column2">The Z vector, or column index 2.</param>
         /// <param name="origin">The origin vector, or column index 3.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Transform3D(Vector3 column0, Vector3 column1, Vector3 column2, Vector3 origin)
         {
             Basis = new Basis(column0, column1, column2);
@@ -358,6 +359,7 @@ namespace Godot
         /// <param name="ox">The X component of the origin vector, accessed via <c>t.Origin.X</c> or <c>[2][0]</c>.</param>
         /// <param name="oy">The Y component of the origin vector, accessed via <c>t.Origin.Y</c> or <c>[2][1]</c>.</param>
         /// <param name="oz">The Z component of the origin vector, accessed via <c>t.Origin.Z</c> or <c>[2][2]</c>.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Transform3D(real_t xx, real_t yx, real_t zx, real_t xy, real_t yy, real_t zy, real_t xz, real_t yz, real_t zz, real_t ox, real_t oy, real_t oz)
         {
             Basis = new Basis(xx, yx, zx, xy, yy, zy, xz, yz, zz);
@@ -370,6 +372,7 @@ namespace Godot
         /// </summary>
         /// <param name="basis">The <see cref="Godot.Basis"/> to create the basis from.</param>
         /// <param name="origin">The origin vector, or column index 3.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Transform3D(Basis basis, Vector3 origin)
         {
             Basis = basis;
@@ -420,6 +423,7 @@ namespace Godot
         /// <param name="transform">The transformation to apply.</param>
         /// <param name="vector">A Vector3 to transform.</param>
         /// <returns>The transformed Vector3.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3 operator *(Transform3D transform, Vector3 vector)
         {
             return new Vector3
@@ -440,6 +444,7 @@ namespace Godot
         /// <param name="vector">A Vector3 to inversely transform.</param>
         /// <param name="transform">The transformation to apply.</param>
         /// <returns>The inversely transformed Vector3.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3 operator *(Vector3 vector, Transform3D transform)
         {
             Vector3 vInv = vector - transform.Origin;
@@ -521,6 +526,7 @@ namespace Godot
         /// <param name="transform">The transformation to apply.</param>
         /// <param name="plane">A Plane to transform.</param>
         /// <returns>The transformed Plane.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Plane operator *(Transform3D transform, Plane plane)
         {
             Basis bInvTrans = transform.Basis.Inverse().Transposed();

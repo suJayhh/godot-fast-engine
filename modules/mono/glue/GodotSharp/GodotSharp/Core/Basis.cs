@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.ComponentModel;
 
@@ -754,6 +755,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">A vector to calculate the dot product with.</param>
         /// <returns>The resulting dot product.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Tdotx(Vector3 with)
         {
             return Row0[0] * with[0] + Row1[0] * with[1] + Row2[0] * with[2];
@@ -764,6 +766,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">A vector to calculate the dot product with.</param>
         /// <returns>The resulting dot product.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Tdoty(Vector3 with)
         {
             return Row0[1] * with[0] + Row1[1] * with[1] + Row2[1] * with[2];
@@ -774,6 +777,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">A vector to calculate the dot product with.</param>
         /// <returns>The resulting dot product.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Tdotz(Vector3 with)
         {
             return Row0[2] * with[0] + Row1[2] * with[1] + Row2[2] * with[2];
@@ -919,6 +923,7 @@ namespace Godot
         /// <param name="column0">The X vector, or Column0.</param>
         /// <param name="column1">The Y vector, or Column1.</param>
         /// <param name="column2">The Z vector, or Column2.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Basis(Vector3 column0, Vector3 column1, Vector3 column2)
         {
             Row0 = new Vector3(column0.X, column1.X, column2.X);
@@ -944,6 +949,7 @@ namespace Godot
         /// <param name="xz">The Z component of the X column vector, accessed via <c>b.X.Y</c> or <c>[0][2]</c>.</param>
         /// <param name="yz">The Z component of the Y column vector, accessed via <c>b.Y.Y</c> or <c>[1][2]</c>.</param>
         /// <param name="zz">The Z component of the Z column vector, accessed via <c>b.Y.Y</c> or <c>[2][2]</c>.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Basis(real_t xx, real_t yx, real_t zx, real_t xy, real_t yy, real_t zy, real_t xz, real_t yz, real_t zz)
         {
             Row0 = new Vector3(xx, yx, zx);
@@ -1041,6 +1047,7 @@ namespace Godot
         /// <param name="basis">The basis matrix transformation to apply.</param>
         /// <param name="vector">A Vector3 to transform.</param>
         /// <returns>The transformed Vector3.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3 operator *(Basis basis, Vector3 vector)
         {
             return new Vector3
@@ -1061,6 +1068,7 @@ namespace Godot
         /// <param name="vector">A Vector3 to inversely transform.</param>
         /// <param name="basis">The basis matrix transformation to apply.</param>
         /// <returns>The inversely transformed vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3 operator *(Vector3 vector, Basis basis)
         {
             return new Vector3
