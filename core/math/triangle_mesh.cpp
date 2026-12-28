@@ -31,6 +31,7 @@
 #include "triangle_mesh.h"
 
 #include "core/object/class_db.h"
+#include "core/templates/a_hash_map.h"
 #include "core/templates/sort_array.h"
 
 int TriangleMesh::_create_bvh(BVH *p_bvh, BVH **p_bb, int p_from, int p_size, int p_depth, int &r_max_depth, int &r_max_alloc) {
@@ -107,6 +108,8 @@ void TriangleMesh::get_indices(Vector<int> *r_triangles_indices) const {
 
 void TriangleMesh::create(const Vector<Vector3> &p_faces, const Vector<int32_t> &p_surface_indices) {
 	valid = false;
+	bvh.clear();
+	bvh_created.clear();
 
 	ERR_FAIL_COND(p_surface_indices.size() && p_surface_indices.size() != p_faces.size());
 
@@ -115,49 +118,30 @@ void TriangleMesh::create(const Vector<Vector3> &p_faces, const Vector<int32_t> 
 	fc /= 3;
 	triangles.resize(fc);
 
-	bvh.resize(fc * 3); //will never be larger than this (todo make better)
-	BVH *bw = bvh.ptrw();
-
 	{
-		//create faces and indices and base bvh
-		//except for the Set for repeated triangles, everything
-		//goes in-place.
+		// Create faces and indices.
 
 		const Vector3 *r = p_faces.ptr();
 		const int32_t *si = p_surface_indices.ptr();
 		Triangle *w = triangles.ptrw();
-		HashMap<Vector3, int> db;
+		AHashMap<Vector3, int> db;
 
 		for (int i = 0; i < fc; i++) {
 			Triangle &f = w[i];
 			const Vector3 *v = &r[i * 3];
 
 			for (int j = 0; j < 3; j++) {
-				int vidx = -1;
 				Vector3 vs = v[j].snappedf(0.0001);
-				HashMap<Vector3, int>::Iterator E = db.find(vs);
-				if (E) {
-					vidx = E->value;
-				} else {
-					vidx = db.size();
-					db[vs] = vidx;
+				const int next_index = db.size();
+				int &index = db[vs];
+				if (db.size() > (uint32_t)next_index) {
+					index = next_index; // It was added right now.
 				}
-
-				f.indices[j] = vidx;
-				if (j == 0) {
-					bw[i].aabb.position = vs;
-				} else {
-					bw[i].aabb.expand_to(vs);
-				}
+				f.indices[j] = index;
 			}
 
 			f.normal = Face3(r[i * 3 + 0], r[i * 3 + 1], r[i * 3 + 2]).get_plane().get_normal();
 			f.surface_index = si ? si[i] : 0;
-
-			bw[i].left = -1;
-			bw[i].right = -1;
-			bw[i].face_index = i;
-			bw[i].center = bw[i].aabb.get_center();
 		}
 
 		vertices.resize(db.size());
@@ -167,26 +151,51 @@ void TriangleMesh::create(const Vector<Vector3> &p_faces, const Vector<int32_t> 
 		}
 	}
 
-	Vector<BVH *> bwptrs;
+	valid = true;
+}
+
+void TriangleMesh::_create_bvh_if_needed() const {
+	if (bvh_created.is_set() || !valid) {
+		return;
+	}
+
+	MutexLock lock(bvh_mutex);
+	if (bvh_created.is_set()) {
+		return; // Created by another thread in the meantime.
+	}
+
+	const int fc = triangles.size();
+	const Triangle *triangleptr = triangles.ptr();
+	const Vector3 *vertexptr = vertices.ptr();
+
+	bvh.resize(fc * 2 - 1); // One leaf per face, and the nodes joining them.
+	BVH *bw = bvh.ptrw();
+	LocalVector<BVH *> bwptrs;
 	bwptrs.resize(fc);
-	BVH **bwp = bwptrs.ptrw();
+
 	for (int i = 0; i < fc; i++) {
-		bwp[i] = &bw[i];
+		const Triangle &f = triangleptr[i];
+		bw[i].aabb = AABB(vertexptr[f.indices[0]], Vector3());
+		bw[i].aabb.expand_to(vertexptr[f.indices[1]]);
+		bw[i].aabb.expand_to(vertexptr[f.indices[2]]);
+		bw[i].center = bw[i].aabb.get_center();
+		bw[i].face_index = i;
+		bwptrs[i] = &bw[i];
 	}
 
 	max_depth = 0;
 	int max_alloc = fc;
-	_create_bvh(bw, bwp, 0, fc, 1, max_depth, max_alloc);
+	_create_bvh(bw, bwptrs.ptr(), 0, fc, 1, max_depth, max_alloc);
 
-	bvh.resize(max_alloc); //resize back
-
-	valid = true;
+	bvh_created.set();
 }
 
 bool TriangleMesh::intersect_segment(const Vector3 &p_begin, const Vector3 &p_end, Vector3 &r_point, Vector3 &r_normal, int32_t *r_surf_index, int32_t *r_face_index) const {
 	if (!valid) {
 		return false;
 	}
+
+	_create_bvh_if_needed();
 
 	uint32_t *stack = (uint32_t *)alloca(sizeof(int) * max_depth);
 
@@ -296,6 +305,8 @@ bool TriangleMesh::intersect_ray(const Vector3 &p_begin, const Vector3 &p_dir, V
 		return false;
 	}
 
+	_create_bvh_if_needed();
+
 	uint32_t *stack = (uint32_t *)alloca(sizeof(int) * max_depth);
 
 	enum {
@@ -403,6 +414,8 @@ bool TriangleMesh::inside_convex_shape(const Plane *p_planes, int p_plane_count,
 	if (!valid) {
 		return false;
 	}
+
+	_create_bvh_if_needed();
 
 	uint32_t *stack = (uint32_t *)alloca(sizeof(int) * max_depth);
 
