@@ -32,7 +32,7 @@ namespace Godot.Collections
         public Dictionary()
         {
             NativeValue = (godot_dictionary.movable)NativeFuncs.godotsharp_dictionary_new();
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Dictionaries.Add(this, NativeValue);
         }
 
         private Dictionary(godot_dictionary nativeValueToOwn)
@@ -40,17 +40,12 @@ namespace Godot.Collections
             NativeValue = (godot_dictionary.movable)(nativeValueToOwn.IsAllocated ?
                 nativeValueToOwn :
                 NativeFuncs.godotsharp_dictionary_new());
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.Dictionaries.Add(this, NativeValue);
         }
 
         // Explicit name to make it very clear
         internal static Dictionary CreateTakingOwnershipOfDisposableValue(godot_dictionary nativeValueToOwn)
             => new Dictionary(nativeValueToOwn);
-
-        ~Dictionary()
-        {
-            Dispose(false);
-        }
 
         /// <summary>
         /// Disposes of this <see cref="Dictionary"/>.
@@ -58,7 +53,6 @@ namespace Godot.Collections
         public void Dispose()
         {
             Dispose(true);
-            GC.SuppressFinalize(this);
         }
 
         public void Dispose(bool disposing)
@@ -66,7 +60,7 @@ namespace Godot.Collections
             // Always dispose `NativeValue` even if disposing is true
             NativeValue.DangerousSelfRef.Dispose();
 
-            DisposablesTracker.UnregisterDisposable(ref _trackerSlot);
+            DisposablesTracker.Dictionaries.Remove(this, ref _trackerSlot);
         }
 
         /// <summary>

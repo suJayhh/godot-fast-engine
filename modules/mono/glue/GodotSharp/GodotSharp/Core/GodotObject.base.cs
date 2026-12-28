@@ -145,7 +145,7 @@ namespace Godot
                 NativePtr = IntPtr.Zero;
             }
 
-            DisposablesTracker.UnregisterGodotObject(ref _trackerSlot);
+            DisposablesTracker.UnregisterGodotObject(this, ref _trackerSlot);
         }
 
         /// <summary>
