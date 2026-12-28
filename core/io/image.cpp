@@ -3054,6 +3054,34 @@ Rect2i Image::get_used_rect() const {
 
 	int minx = 0xFFFFFF, miny = 0xFFFFFFF;
 	int maxx = -1, maxy = -1;
+
+	if (format == FORMAT_RGBA8 || format == FORMAT_LA8) {
+		const int pixel_size = format == FORMAT_RGBA8 ? 4 : 2;
+		const uint8_t *alpha = data.ptr() + pixel_size - 1;
+		for (int j = 0; j < height; j++) {
+			int first = 0;
+			while (first < width && alpha[first * pixel_size] == 0) {
+				first++;
+			}
+			if (first < width) {
+				int last = width - 1;
+				while (alpha[last * pixel_size] == 0) {
+					last--;
+				}
+				minx = MIN(minx, first);
+				maxx = MAX(maxx, last);
+				miny = MIN(miny, j);
+				maxy = j;
+			}
+			alpha += width * pixel_size;
+		}
+
+		if (maxx == -1) {
+			return Rect2i();
+		}
+		return Rect2i(minx, miny, maxx - minx + 1, maxy - miny + 1);
+	}
+
 	for (int j = 0; j < height; j++) {
 		for (int i = 0; i < width; i++) {
 			if (!(get_pixel(i, j).a > 0)) {
@@ -3226,6 +3254,9 @@ void Image::blend_rect(const Ref<Image> &p_src, const Rect2i &p_src_rect, const 
 
 	Ref<Image> img = p_src;
 
+	uint8_t *dst_data_ptr = data.ptrw();
+	const uint8_t *src_data_ptr = img->data.ptr();
+
 	for (int i = 0; i < dest_rect.size.y; i++) {
 		for (int j = 0; j < dest_rect.size.x; j++) {
 			int src_x = src_rect.position.x + j;
@@ -3234,11 +3265,16 @@ void Image::blend_rect(const Ref<Image> &p_src, const Rect2i &p_src_rect, const 
 			int dst_x = dest_rect.position.x + j;
 			int dst_y = dest_rect.position.y + i;
 
-			Color sc = img->get_pixel(src_x, src_y);
+			const uint32_t src_ofs = src_y * img->width + src_x;
+			if (format == FORMAT_RGBA8 && src_data_ptr[src_ofs * 4 + 3] == 0) {
+				continue; // Avoids reading the whole color, as images often have a lot of empty space.
+			}
+
+			const Color sc = _get_color_at_ofs(src_data_ptr, src_ofs);
 			if (sc.a != 0) {
-				Color dc = get_pixel(dst_x, dst_y);
-				dc = dc.blend(sc);
-				set_pixel(dst_x, dst_y, dc);
+				const uint32_t dst_ofs = dst_y * width + dst_x;
+				const Color dc = _get_color_at_ofs(dst_data_ptr, dst_ofs);
+				_set_color_at_ofs(dst_data_ptr, dst_ofs, dc.blend(sc));
 			}
 		}
 	}
@@ -3267,6 +3303,9 @@ void Image::blend_rect_mask(const Ref<Image> &p_src, const Ref<Image> &p_mask, c
 	Ref<Image> img = p_src;
 	Ref<Image> msk = p_mask;
 
+	uint8_t *dst_data_ptr = data.ptrw();
+	const uint8_t *src_data_ptr = img->data.ptr();
+
 	for (int i = 0; i < dest_rect.size.y; i++) {
 		for (int j = 0; j < dest_rect.size.x; j++) {
 			int src_x = src_rect.position.x + j;
@@ -3279,11 +3318,16 @@ void Image::blend_rect_mask(const Ref<Image> &p_src, const Ref<Image> &p_mask, c
 				int dst_x = dest_rect.position.x + j;
 				int dst_y = dest_rect.position.y + i;
 
-				Color sc = img->get_pixel(src_x, src_y);
+				const uint32_t src_ofs = src_y * img->width + src_x;
+				if (format == FORMAT_RGBA8 && src_data_ptr[src_ofs * 4 + 3] == 0) {
+					continue; // Avoids reading the whole color, as images often have a lot of empty space.
+				}
+
+				const Color sc = _get_color_at_ofs(src_data_ptr, src_ofs);
 				if (sc.a != 0) {
-					Color dc = get_pixel(dst_x, dst_y);
-					dc = dc.blend(sc);
-					set_pixel(dst_x, dst_y, dc);
+					const uint32_t dst_ofs = dst_y * width + dst_x;
+					const Color dc = _get_color_at_ofs(dst_data_ptr, dst_ofs);
+					_set_color_at_ofs(dst_data_ptr, dst_ofs, dc.blend(sc));
 				}
 			}
 		}
@@ -3432,37 +3476,50 @@ _FORCE_INLINE_ uint16_t color_to_rgb565(Color p_col) {
 	return rgba;
 }
 
+// The values of 8-bit channels, since looking them up is a lot faster than dividing.
+struct ImageChannelValues {
+	float values[256] = {};
+
+	constexpr ImageChannelValues() {
+		for (int i = 0; i < 256; i++) {
+			values[i] = i / 255.0;
+		}
+	}
+};
+
+static constexpr ImageChannelValues channel_values;
+
 Color Image::_get_color_at_ofs(const uint8_t *ptr, uint32_t ofs) const {
 	switch (format) {
 		case FORMAT_L8: {
-			float l = ptr[ofs] / 255.0;
+			float l = channel_values.values[ptr[ofs]];
 			return Color(l, l, l, 1);
 		}
 		case FORMAT_LA8: {
-			float l = ptr[ofs * 2 + 0] / 255.0;
-			float a = ptr[ofs * 2 + 1] / 255.0;
+			float l = channel_values.values[ptr[ofs * 2 + 0]];
+			float a = channel_values.values[ptr[ofs * 2 + 1]];
 			return Color(l, l, l, a);
 		}
 		case FORMAT_R8: {
-			float r = ptr[ofs] / 255.0;
+			float r = channel_values.values[ptr[ofs]];
 			return Color(r, 0, 0, 1);
 		}
 		case FORMAT_RG8: {
-			float r = ptr[ofs * 2 + 0] / 255.0;
-			float g = ptr[ofs * 2 + 1] / 255.0;
+			float r = channel_values.values[ptr[ofs * 2 + 0]];
+			float g = channel_values.values[ptr[ofs * 2 + 1]];
 			return Color(r, g, 0, 1);
 		}
 		case FORMAT_RGB8: {
-			float r = ptr[ofs * 3 + 0] / 255.0;
-			float g = ptr[ofs * 3 + 1] / 255.0;
-			float b = ptr[ofs * 3 + 2] / 255.0;
+			float r = channel_values.values[ptr[ofs * 3 + 0]];
+			float g = channel_values.values[ptr[ofs * 3 + 1]];
+			float b = channel_values.values[ptr[ofs * 3 + 2]];
 			return Color(r, g, b, 1);
 		}
 		case FORMAT_RGBA8: {
-			float r = ptr[ofs * 4 + 0] / 255.0;
-			float g = ptr[ofs * 4 + 1] / 255.0;
-			float b = ptr[ofs * 4 + 2] / 255.0;
-			float a = ptr[ofs * 4 + 3] / 255.0;
+			float r = channel_values.values[ptr[ofs * 4 + 0]];
+			float g = channel_values.values[ptr[ofs * 4 + 1]];
+			float b = channel_values.values[ptr[ofs * 4 + 2]];
+			float a = channel_values.values[ptr[ofs * 4 + 3]];
 			return Color(r, g, b, a);
 		}
 		case FORMAT_RGBA4444: {
