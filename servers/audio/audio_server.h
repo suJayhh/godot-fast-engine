@@ -306,6 +306,8 @@ private:
 		AudioStreamPlaybackBusDetails *prev_bus_details = nullptr;
 		// The next few samples are stored here so we have some time to fade audio out if it ends abruptly at the beginning of the next mix.
 		AudioFrame lookahead[LOOKAHEAD_BUFFER_SIZE];
+		// Set before removing the node from the playback list.
+		std::atomic<bool> removed = false;
 	};
 
 	SafeList<AudioStreamPlaybackListNode *> playback_list;
@@ -333,7 +335,8 @@ private:
 	void _mix_step_for_channel(AudioFrame *p_out_buf, AudioFrame *p_source_buf, AudioFrame p_vol_start, AudioFrame p_vol_final, float p_attenuation_filter_cutoff_hz, float p_highshelf_gain, AudioFilterSW::Processor *p_processor_l, AudioFilterSW::Processor *p_processor_r);
 
 	// Should only be called on the main thread.
-	AudioStreamPlaybackListNode *_find_playback_list_node(Ref<AudioStreamPlayback> p_playback);
+	AudioStreamPlaybackListNode *_find_playback_list_node(const Ref<AudioStreamPlayback> &p_playback);
+	void _set_playback_bus_details(AudioStreamPlaybackListNode *p_playback_node, const AudioStreamPlaybackBusDetails &p_bus_details);
 
 	struct CallbackItem {
 		AudioCallback callback;

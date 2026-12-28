@@ -765,7 +765,15 @@ void AudioServer::_mix_step_for_channel(AudioFrame *p_out_buf, AudioFrame *p_sou
 	}
 }
 
-AudioServer::AudioStreamPlaybackListNode *AudioServer::_find_playback_list_node(Ref<AudioStreamPlayback> p_playback) {
+AudioServer::AudioStreamPlaybackListNode *AudioServer::_find_playback_list_node(const Ref<AudioStreamPlayback> &p_playback) {
+	if (p_playback->list_node_count.load() == 0) {
+		return nullptr;
+	}
+	AudioStreamPlaybackListNode *last_node = static_cast<AudioStreamPlaybackListNode *>(p_playback->list_node.load());
+	if (last_node && !last_node->removed.load()) {
+		return last_node;
+	}
+	// The playback was added more than once.
 	for (AudioStreamPlaybackListNode *playback_list_node : playback_list) {
 		if (playback_list_node->stream_playback == p_playback) {
 			return playback_list_node;
@@ -783,8 +791,14 @@ void AudioServer::_delete_stream_playback(Ref<AudioStreamPlayback> p_playback) {
 }
 
 void AudioServer::_delete_stream_playback_list_node(AudioStreamPlaybackListNode *p_playback_node) {
+	if (p_playback_node->removed.exchange(true)) {
+		return;
+	}
+	p_playback_node->stream_playback->list_node_count.fetch_sub(1);
 	// Remove the playback from the list, registering a destructor to be run on the main thread.
 	playback_list.erase(p_playback_node, [](AudioStreamPlaybackListNode *p) {
+		void *node = p;
+		p->stream_playback->list_node.compare_exchange_strong(node, nullptr);
 		delete p->prev_bus_details;
 		delete p->bus_details.load();
 		p->stream_playback.unref();
@@ -1334,6 +1348,8 @@ void AudioServer::start_playback_stream(Ref<AudioStreamPlayback> p_playback, con
 
 	playback_node->state.store(AudioStreamPlaybackListNode::PLAYING);
 
+	p_playback->list_node.store(playback_node);
+	p_playback->list_node_count.fetch_add(1);
 	playback_list.insert(playback_node);
 }
 
@@ -1373,10 +1389,43 @@ void AudioServer::stop_playback_stream(Ref<AudioStreamPlayback> p_playback) {
 void AudioServer::set_playback_bus_exclusive(Ref<AudioStreamPlayback> p_playback, const StringName &p_bus, Vector<AudioFrame> p_volumes) {
 	ERR_FAIL_COND(p_volumes.size() != MAX_CHANNELS_PER_BUS);
 
-	HashMap<StringName, Vector<AudioFrame>> map;
-	map[p_bus] = p_volumes;
+	if (p_playback->get_is_sample()) {
+		HashMap<StringName, Vector<AudioFrame>> map;
+		map[p_bus] = p_volumes;
 
-	set_playback_bus_volumes_linear(p_playback, map);
+		set_playback_bus_volumes_linear(p_playback, map);
+		return;
+	}
+
+	AudioStreamPlaybackListNode *playback_node = _find_playback_list_node(p_playback);
+	if (!playback_node) {
+		return;
+	}
+	ERR_FAIL_COND(p_volumes.size() < channel_count);
+
+	AudioStreamPlaybackBusDetails bus_details;
+	bus_details.bus_active[0] = true;
+	bus_details.bus[0] = p_bus;
+	for (int channel_idx = 0; channel_idx < MAX_CHANNELS_PER_BUS; channel_idx++) {
+		bus_details.volume[0][channel_idx] = p_volumes[channel_idx];
+	}
+	_set_playback_bus_details(playback_node, bus_details);
+}
+
+void AudioServer::_set_playback_bus_details(AudioStreamPlaybackListNode *p_playback_node, const AudioStreamPlaybackBusDetails &p_bus_details) {
+	// The audio thread only copies the details, so nothing needs to be done if they are the same.
+	const AudioStreamPlaybackBusDetails *current = p_playback_node->bus_details.load();
+	bool changed = false;
+	for (int idx = 0; idx < MAX_BUSES_PER_PLAYBACK && !changed; idx++) {
+		changed = current->bus_active[idx] != p_bus_details.bus_active[idx] ||
+				(p_bus_details.bus_active[idx] && (current->bus[idx] != p_bus_details.bus[idx] || memcmp(current->volume[idx], p_bus_details.volume[idx], sizeof(p_bus_details.volume[idx])) != 0));
+	}
+	if (!changed) {
+		return;
+	}
+
+	AudioStreamPlaybackBusDetails *old_bus_details = p_playback_node->bus_details.exchange(new AudioStreamPlaybackBusDetails(p_bus_details));
+	bus_details_graveyard.insert(old_bus_details);
 }
 
 void AudioServer::set_playback_bus_volumes_linear(Ref<AudioStreamPlayback> p_playback, const HashMap<StringName, Vector<AudioFrame>> &p_bus_volumes) {
@@ -1393,31 +1442,26 @@ void AudioServer::set_playback_bus_volumes_linear(Ref<AudioStreamPlayback> p_pla
 	if (!playback_node) {
 		return;
 	}
-	AudioStreamPlaybackBusDetails *old_bus_details, *new_bus_details = new AudioStreamPlaybackBusDetails();
+	AudioStreamPlaybackBusDetails new_bus_details;
 
 	int idx = 0;
-	for (KeyValue<StringName, Vector<AudioFrame>> pair : p_bus_volumes) {
+	for (const KeyValue<StringName, Vector<AudioFrame>> &pair : p_bus_volumes) {
 		if (idx >= MAX_BUSES_PER_PLAYBACK) {
 			break;
 		}
 		if (pair.value.size() < channel_count || pair.value.size() != MAX_CHANNELS_PER_BUS) {
-			delete new_bus_details;
 			ERR_FAIL();
 		}
 
-		new_bus_details->bus_active[idx] = true;
-		new_bus_details->bus[idx] = pair.key;
+		new_bus_details.bus_active[idx] = true;
+		new_bus_details.bus[idx] = pair.key;
 		for (int channel_idx = 0; channel_idx < MAX_CHANNELS_PER_BUS; channel_idx++) {
-			new_bus_details->volume[idx][channel_idx] = pair.value[channel_idx];
+			new_bus_details.volume[idx][channel_idx] = pair.value[channel_idx];
 		}
 		idx++;
 	}
 
-	do {
-		old_bus_details = playback_node->bus_details.load();
-	} while (!playback_node->bus_details.compare_exchange_strong(old_bus_details, new_bus_details));
-
-	bus_details_graveyard.insert(old_bus_details);
+	_set_playback_bus_details(playback_node, new_bus_details);
 }
 
 void AudioServer::set_playback_all_bus_volumes_linear(Ref<AudioStreamPlayback> p_playback, Vector<AudioFrame> p_volumes) {

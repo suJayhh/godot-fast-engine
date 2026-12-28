@@ -77,6 +77,12 @@ public:
 class AudioStreamPlayback : public RefCounted {
 	GDCLASS(AudioStreamPlayback, RefCounted);
 
+	friend class AudioServer;
+
+	// The node that was added last to the playback list of AudioServer, and how many of them there are.
+	std::atomic<void *> list_node = nullptr;
+	std::atomic<int> list_node_count = 0;
+
 protected:
 	static void _bind_methods();
 	PackedVector2Array _mix_audio_bind(float p_rate_scale, int p_frames);
