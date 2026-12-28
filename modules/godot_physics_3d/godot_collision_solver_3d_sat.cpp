@@ -962,11 +962,13 @@ public:
 			max_B += margin_B;
 		}
 
-		min_B -= (max_A - min_A) * 0.5;
-		max_B += (max_A - min_A) * 0.5;
+		const real_t half_A = (max_A - min_A) * (real_t)0.5;
+		min_B -= half_A;
+		max_B += half_A;
 
-		min_B -= (min_A + max_A) * 0.5;
-		max_B -= (min_A + max_A) * 0.5;
+		const real_t center_A = (min_A + max_A) * (real_t)0.5;
+		min_B -= center_A;
+		max_B -= center_A;
 
 		if (min_B > 0.0 || max_B < 0.0) {
 			separator_axis = axis;
