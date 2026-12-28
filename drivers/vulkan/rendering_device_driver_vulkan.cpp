@@ -2161,6 +2161,7 @@ void RenderingDeviceDriverVulkan::buffer_flush(BufferID p_buffer) {
 	const bool needs_flushing = !(mem_props_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 
 	if (needs_flushing) {
+		MutexLock lock(pending_flushes.mutex);
 		if (buf_info->is_dynamic()) {
 			pending_flushes.allocations.push_back(buf_info->allocation.handle);
 			pending_flushes.offsets.push_back(buf_info->frame_idx * buf_info->size);
@@ -3226,16 +3227,20 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		wait_semaphores_stages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
 	}
 
-	if (!pending_flushes.allocations.is_empty()) {
-		// We must do this now, even if p_cmd_buffers is empty; because afterwards pending_flushes.allocations
-		// could become dangling. We cannot delay this call for the next frame(s).
-		err = vmaFlushAllocations(allocator, pending_flushes.allocations.size(),
-				pending_flushes.allocations.ptr(), pending_flushes.offsets.ptr(),
-				pending_flushes.sizes.ptr());
-		pending_flushes.allocations.clear();
-		pending_flushes.offsets.clear();
-		pending_flushes.sizes.clear();
-		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't flush Vulkan memory allocations (VkResult error %d).", err));
+	{
+		// Other threads can submit to the transfer queue at the same time. The lock is kept until their flushes are done, as they include ours.
+		MutexLock lock(pending_flushes.mutex);
+		if (!pending_flushes.allocations.is_empty()) {
+			// We must do this now, even if p_cmd_buffers is empty; because afterwards pending_flushes.allocations
+			// could become dangling. We cannot delay this call for the next frame(s).
+			err = vmaFlushAllocations(allocator, pending_flushes.allocations.size(),
+					pending_flushes.allocations.ptr(), pending_flushes.offsets.ptr(),
+					pending_flushes.sizes.ptr());
+			pending_flushes.allocations.clear();
+			pending_flushes.offsets.clear();
+			pending_flushes.sizes.clear();
+			ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, FAILED, vformat("Couldn't flush Vulkan memory allocations (VkResult error %d).", err));
+		}
 	}
 
 	if (p_cmd_buffers.size() > 0) {

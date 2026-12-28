@@ -179,6 +179,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	DeviceFunctions device_functions;
 
 	struct PendingFlushes {
+		BinaryMutex mutex;
 		LocalVector<VmaAllocation> allocations;
 		LocalVector<VkDeviceSize> offsets;
 		LocalVector<VkDeviceSize> sizes;
