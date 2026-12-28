@@ -59,6 +59,10 @@ uint32_t GDScriptByteCodeGenerator::add_or_get_constant(const Variant &p_constan
 	return get_constant_pos(p_constant);
 }
 
+uint32_t GDScriptByteCodeGenerator::add_or_get_exact_constant(const Variant &p_constant) {
+	return get_exact_constant_pos(p_constant);
+}
+
 uint32_t GDScriptByteCodeGenerator::add_or_get_name(const StringName &p_name) {
 	return get_name_map_pos(p_name);
 }
@@ -203,11 +207,14 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 		}
 	}
 
-	if (constant_map.size()) {
-		function->_constant_count = constant_map.size();
-		function->constants.resize(constant_map.size());
+	if (constant_map.size() || exact_constant_map.size()) {
+		function->_constant_count = constant_map.size() + exact_constant_map.size();
+		function->constants.resize(function->_constant_count);
 		function->_constants_ptr = function->constants.ptrw();
 		for (const KeyValue<Variant, int> &K : constant_map) {
+			function->constants.write[K.value] = K.key;
+		}
+		for (const KeyValue<Variant, int> &K : exact_constant_map) {
 			function->constants.write[K.value] = K.key;
 		}
 		for (const KeyValue<StringName, int> &K : local_constants) {
@@ -496,7 +503,7 @@ GDScriptByteCodeGenerator::Address GDScriptByteCodeGenerator::convert_argument(c
 		for (const KeyValue<Variant, int> &K : constant_map) {
 			if (K.value == int(p_argument.address)) {
 				const double value = K.key;
-				return Address(Address::CONSTANT, get_constant_pos(value), type);
+				return Address(Address::CONSTANT, get_exact_constant_pos(value), type);
 			}
 		}
 	}
@@ -1581,7 +1588,7 @@ void GDScriptByteCodeGenerator::write_call_builtin_type(const Address &p_target,
 				GDScriptDataType type;
 				type.kind = GDScriptDataType::BUILTIN;
 				type.builtin_type = value.get_type();
-				p_arguments.push_back(Address(Address::CONSTANT, get_constant_pos(value), type));
+				p_arguments.push_back(Address(Address::CONSTANT, get_exact_constant_pos(value), type));
 			}
 		}
 	}
