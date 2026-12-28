@@ -857,6 +857,14 @@ public:
 		return true;
 	}
 
+	// The overlap of an axis that was already tested, `p_depth` is the smallest one of both directions.
+	_FORCE_INLINE_ void add_tested_axis(const Vector3 &p_axis, bool p_flip, real_t p_depth) {
+		if (p_depth < best_depth) {
+			best_depth = p_depth;
+			best_axis = p_flip ? -p_axis : p_axis;
+		}
+	}
+
 	static _FORCE_INLINE_ void test_contact_points(const Vector3 &p_point_A, int p_index_A, const Vector3 &p_point_B, int p_index_B, const Vector3 &normal, void *p_userdata) {
 		SeparatorAxisTest<ShapeA, ShapeB, withMargin> *separator = (SeparatorAxisTest<ShapeA, ShapeB, withMargin> *)p_userdata;
 		Vector3 axis = (p_point_B - p_point_A);
@@ -1924,6 +1932,214 @@ static void _collision_capsule_convex_polygon(const GodotShape3D *p_a, const Tra
 	separator.generate_contacts();
 }
 
+#ifdef MATH_SSE2
+
+struct Vector3x4 {
+	__m128 x, y, z;
+
+	_FORCE_INLINE_ Vector3x4() {}
+	_FORCE_INLINE_ Vector3x4(__m128 p_x, __m128 p_y, __m128 p_z) :
+			x(p_x), y(p_y), z(p_z) {}
+	_FORCE_INLINE_ explicit Vector3x4(const Vector3 &p_vector) :
+			x(_mm_set1_ps(p_vector.x)), y(_mm_set1_ps(p_vector.y)), z(_mm_set1_ps(p_vector.z)) {}
+
+	_FORCE_INLINE_ Vector3x4 operator+(const Vector3x4 &p_other) const { return Vector3x4(_mm_add_ps(x, p_other.x), _mm_add_ps(y, p_other.y), _mm_add_ps(z, p_other.z)); }
+	_FORCE_INLINE_ Vector3x4 operator-(const Vector3x4 &p_other) const { return Vector3x4(_mm_sub_ps(x, p_other.x), _mm_sub_ps(y, p_other.y), _mm_sub_ps(z, p_other.z)); }
+	_FORCE_INLINE_ Vector3x4 operator^(__m128 p_mask) const { return Vector3x4(_mm_xor_ps(x, p_mask), _mm_xor_ps(y, p_mask), _mm_xor_ps(z, p_mask)); }
+	_FORCE_INLINE_ __m128 dot(const Vector3x4 &p_other) const {
+		return _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, p_other.x), _mm_mul_ps(y, p_other.y)), _mm_mul_ps(z, p_other.z));
+	}
+	_FORCE_INLINE_ Vector3x4 cross(const Vector3x4 &p_other) const {
+		return Vector3x4(
+				_mm_sub_ps(_mm_mul_ps(y, p_other.z), _mm_mul_ps(z, p_other.y)),
+				_mm_sub_ps(_mm_mul_ps(z, p_other.x), _mm_mul_ps(x, p_other.z)),
+				_mm_sub_ps(_mm_mul_ps(x, p_other.y), _mm_mul_ps(y, p_other.x)));
+	}
+	// The components must be finite.
+	_FORCE_INLINE_ Vector3x4 normalized() const {
+		const __m128 length_squared = dot(*this);
+		const __m128 length = _mm_sqrt_ps(length_squared);
+		const __m128 is_not_zero = _mm_cmpneq_ps(length_squared, _mm_setzero_ps());
+		return Vector3x4(_mm_and_ps(_mm_div_ps(x, length), is_not_zero), _mm_and_ps(_mm_div_ps(y, length), is_not_zero), _mm_and_ps(_mm_div_ps(z, length), is_not_zero));
+	}
+	// Flips the vectors that point away from the given ones.
+	_FORCE_INLINE_ Vector3x4 facing(const Vector3x4 &p_other) const {
+		return *this ^ _mm_and_ps(_mm_cmplt_ps(dot(p_other), _mm_setzero_ps()), _mm_set1_ps(-0.0f));
+	}
+	_FORCE_INLINE_ __m128 is_not_finite() const {
+		// Gives NaN when any of them isn't finite.
+		const __m128 zero = _mm_add_ps(_mm_add_ps(_mm_sub_ps(x, x), _mm_sub_ps(y, y)), _mm_sub_ps(z, z));
+		return _mm_cmpunord_ps(zero, zero);
+	}
+};
+
+// Tests the axes of all of the edges of a face against a capsule, which are the same tests for each of the edges.
+// Does exactly the same operations as testing them one by one, and also uses the best axis in the order of doing that.
+class CapsuleFaceEdgesTest {
+	static constexpr int AXES_PER_EDGE = 6;
+
+	Vector3x4 basis_rows[3];
+	Vector3x4 origin;
+	Vector3x4 face_vertices[3];
+	__m128 radius;
+	__m128 half_height;
+	__m128 margin_A;
+	__m128 margin_B;
+	bool is_basis_supported = true;
+
+	struct Result {
+		Vector3x4 axis;
+		__m128 depth;
+		int flip = 0;
+	};
+	Result results[AXES_PER_EDGE];
+
+	// Returns `false` if any of the axes separates the shapes.
+	template <bool withMargin>
+	_FORCE_INLINE_ bool _test_axes(Vector3x4 p_axis, Result &r_result) const {
+		const __m128 sign_mask = _mm_set1_ps(-0.0f);
+
+		{
+			// Use an upwards separator if the axis is zero.
+			const __m128 epsilon = _mm_set1_ps((real_t)CMP_EPSILON);
+			const __m128 is_zero = _mm_and_ps(_mm_and_ps(_mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axis.x), epsilon), _mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axis.y), epsilon)), _mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axis.z), epsilon));
+			p_axis.x = _mm_andnot_ps(is_zero, p_axis.x);
+			p_axis.y = _mm_or_ps(_mm_andnot_ps(is_zero, p_axis.y), _mm_and_ps(is_zero, _mm_set1_ps(1.0f)));
+			p_axis.z = _mm_andnot_ps(is_zero, p_axis.z);
+		}
+
+		// Capsule.
+		Vector3x4 n = Vector3x4(
+				_mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_rows[0].x, p_axis.x), _mm_mul_ps(basis_rows[1].x, p_axis.y)), _mm_mul_ps(basis_rows[2].x, p_axis.z)),
+				_mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_rows[0].y, p_axis.x), _mm_mul_ps(basis_rows[1].y, p_axis.y)), _mm_mul_ps(basis_rows[2].y, p_axis.z)),
+				_mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_rows[0].z, p_axis.x), _mm_mul_ps(basis_rows[1].z, p_axis.y)), _mm_mul_ps(basis_rows[2].z, p_axis.z)))
+							  .normalized();
+		n = Vector3x4(_mm_mul_ps(n.x, radius), _mm_mul_ps(n.y, radius), _mm_mul_ps(n.z, radius));
+		n.y = _mm_add_ps(n.y, _mm_xor_ps(half_height, _mm_andnot_ps(_mm_cmpgt_ps(n.y, _mm_setzero_ps()), sign_mask)));
+
+		__m128 max_A = p_axis.dot(Vector3x4(basis_rows[0].dot(n), basis_rows[1].dot(n), basis_rows[2].dot(n)) + origin);
+		n = n ^ sign_mask;
+		__m128 min_A = p_axis.dot(Vector3x4(basis_rows[0].dot(n), basis_rows[1].dot(n), basis_rows[2].dot(n)) + origin);
+
+		// Face.
+		const __m128 a = p_axis.dot(face_vertices[0]);
+		const __m128 b = p_axis.dot(face_vertices[1]);
+		const __m128 c = p_axis.dot(face_vertices[2]);
+		__m128 min_B = _mm_min_ps(_mm_min_ps(a, b), c);
+		__m128 max_B = _mm_max_ps(_mm_max_ps(a, b), c);
+
+		if (withMargin) {
+			min_A = _mm_sub_ps(min_A, margin_A);
+			max_A = _mm_add_ps(max_A, margin_A);
+			min_B = _mm_sub_ps(min_B, margin_B);
+			max_B = _mm_add_ps(max_B, margin_B);
+		}
+
+		const __m128 half = _mm_set1_ps(0.5f);
+		const __m128 half_size_A = _mm_mul_ps(_mm_sub_ps(max_A, min_A), half);
+		const __m128 center_A = _mm_mul_ps(_mm_add_ps(min_A, max_A), half);
+		min_B = _mm_sub_ps(_mm_sub_ps(min_B, half_size_A), center_A);
+		max_B = _mm_sub_ps(_mm_add_ps(max_B, half_size_A), center_A);
+
+		if (_mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(min_B, _mm_setzero_ps()), _mm_cmplt_ps(max_B, _mm_setzero_ps())))) {
+			return false;
+		}
+
+		min_B = _mm_andnot_ps(sign_mask, min_B);
+		const __m128 use_max = _mm_cmplt_ps(max_B, min_B);
+		r_result.axis = p_axis;
+		r_result.depth = _mm_or_ps(_mm_and_ps(use_max, max_B), _mm_andnot_ps(use_max, min_B));
+		r_result.flip = ~_mm_movemask_ps(use_max);
+		return true;
+	}
+
+public:
+	enum Status {
+		STATUS_SEPARATED,
+		STATUS_OVERLAPPING,
+		STATUS_NOT_FINITE, // Not tested, the axes have to be tested one by one.
+	};
+
+	template <bool withMargin>
+	Status test(const Vector3 *p_vertices, const Vector3 &p_normal, const Vector3 &p_capsule_axis) {
+		if (unlikely(!is_basis_supported)) {
+			return STATUS_NOT_FINITE;
+		}
+
+		// The last edge is used twice.
+		const Vector3x4 vertex = Vector3x4(
+				_mm_setr_ps(p_vertices[0].x, p_vertices[1].x, p_vertices[2].x, p_vertices[2].x),
+				_mm_setr_ps(p_vertices[0].y, p_vertices[1].y, p_vertices[2].y, p_vertices[2].y),
+				_mm_setr_ps(p_vertices[0].z, p_vertices[1].z, p_vertices[2].z, p_vertices[2].z));
+		const Vector3x4 next_vertex = Vector3x4(
+				_mm_setr_ps(p_vertices[1].x, p_vertices[2].x, p_vertices[0].x, p_vertices[0].x),
+				_mm_setr_ps(p_vertices[1].y, p_vertices[2].y, p_vertices[0].y, p_vertices[0].y),
+				_mm_setr_ps(p_vertices[1].z, p_vertices[2].z, p_vertices[0].z, p_vertices[0].z));
+		const Vector3x4 normal(p_normal);
+		const Vector3x4 capsule_axis(p_capsule_axis);
+
+		// Edge-cylinder.
+		const Vector3x4 edge_axis = vertex - next_vertex;
+		const Vector3x4 edge_cross = edge_axis.cross(capsule_axis);
+		const Vector3x4 dir_axis = (origin - vertex).cross(capsule_axis).cross(capsule_axis);
+		if (unlikely(_mm_movemask_ps(_mm_or_ps(edge_cross.is_not_finite(), dir_axis.is_not_finite())))) {
+			return STATUS_NOT_FINITE;
+		}
+		if (!_test_axes<withMargin>(edge_cross.normalized().facing(normal), results[0]) || !_test_axes<withMargin>(dir_axis.normalized().facing(normal), results[1])) {
+			return STATUS_SEPARATED;
+		}
+
+		// Point-spheres.
+		for (int i = 0; i < 2; i++) {
+			const Vector3x4 sphere_pos = origin + (i == 0 ? capsule_axis : capsule_axis ^ _mm_set1_ps(-0.0f));
+			const Vector3x4 point_axis = (sphere_pos - vertex).facing(normal);
+			const Vector3x4 edge_point_axis = point_axis.cross(edge_axis).cross(edge_axis).facing(normal);
+			if (unlikely(_mm_movemask_ps(_mm_or_ps(point_axis.is_not_finite(), edge_point_axis.is_not_finite())))) {
+				return STATUS_NOT_FINITE;
+			}
+			if (!_test_axes<withMargin>(point_axis.normalized(), results[2 + i * 2]) || !_test_axes<withMargin>(edge_point_axis.normalized(), results[3 + i * 2])) {
+				return STATUS_SEPARATED;
+			}
+		}
+
+		return STATUS_OVERLAPPING;
+	}
+
+	template <typename Separator>
+	void add_results(Separator &r_separator) const {
+		alignas(16) real_t depths[AXES_PER_EDGE][4];
+		for (int i = 0; i < AXES_PER_EDGE; i++) {
+			_mm_store_ps(depths[i], results[i].depth);
+		}
+		for (int edge = 0; edge < 3; edge++) {
+			for (int i = 0; i < AXES_PER_EDGE; i++) {
+				const Vector3x4 &axis = results[i].axis;
+				const Vector3 edge_axis = Vector3(((const real_t *)&axis.x)[edge], ((const real_t *)&axis.y)[edge], ((const real_t *)&axis.z)[edge]);
+				r_separator.add_tested_axis(edge_axis, results[i].flip & (1 << edge), depths[i][edge]);
+			}
+		}
+	}
+
+	CapsuleFaceEdgesTest(const GodotCapsuleShape3D *p_capsule, const Transform3D &p_transform, const Vector3 *p_vertices, real_t p_margin_A, real_t p_margin_B) :
+			origin(p_transform.origin) {
+		for (int i = 0; i < 3; i++) {
+			basis_rows[i] = Vector3x4(p_transform.basis.rows[i]);
+			face_vertices[i] = Vector3x4(p_vertices[i]);
+			// Transforming an axis can't overflow with these, it's also `false` for NaN.
+			const Vector3 row = p_transform.basis.rows[i].abs();
+			is_basis_supported = is_basis_supported && row.x < 1e15f && row.y < 1e15f && row.z < 1e15f;
+		}
+		const real_t capsule_radius = p_capsule->get_radius();
+		const real_t capsule_half_height = p_capsule->get_height() * 0.5 - p_capsule->get_radius();
+		radius = _mm_set1_ps(capsule_radius);
+		half_height = _mm_set1_ps(capsule_half_height);
+		margin_A = _mm_set1_ps(p_margin_A);
+		margin_B = _mm_set1_ps(p_margin_B);
+	}
+};
+
+#endif // MATH_SSE2
+
 template <bool withMargin>
 static void _collision_capsule_face(const GodotShape3D *p_a, const Transform3D &p_transform_a, const GodotShape3D *p_b, const Transform3D &p_transform_b, _CollectorCallback *p_collector, real_t p_margin_a, real_t p_margin_b) {
 	const GodotCapsuleShape3D *capsule_A = static_cast<const GodotCapsuleShape3D *>(p_a);
@@ -1947,7 +2163,23 @@ static void _collision_capsule_face(const GodotShape3D *p_a, const Transform3D &
 
 	Vector3 capsule_axis = p_transform_a.basis.get_column(1) * (capsule_A->get_height() * 0.5 - capsule_A->get_radius());
 
-	for (int i = 0; i < 3; i++) {
+	bool edges_tested = false;
+
+#ifdef MATH_SSE2
+	{
+		CapsuleFaceEdgesTest edges_test(capsule_A, p_transform_a, vertex, p_margin_a, p_margin_b);
+		const CapsuleFaceEdgesTest::Status status = edges_test.test<withMargin>(vertex, normal, capsule_axis);
+		if (status == CapsuleFaceEdgesTest::STATUS_SEPARATED) {
+			return;
+		}
+		if (status == CapsuleFaceEdgesTest::STATUS_OVERLAPPING) {
+			edges_test.add_results(separator);
+			edges_tested = true;
+		}
+	}
+#endif
+
+	for (int i = 0; i < 3 && !edges_tested; i++) {
 		// edge-cylinder
 		Vector3 edge_axis = vertex[i] - vertex[(i + 1) % 3];
 
