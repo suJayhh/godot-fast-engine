@@ -282,6 +282,7 @@ bool GodotCollisionSolver3D::solve_soft_body(const GodotShape3D *p_shape_A, cons
 
 struct _ConcaveCollisionInfo {
 	bool separation_only = false;
+	LocalVector<Vector3> *directions = nullptr;
 	const Transform3D *transform_A = nullptr;
 	const GodotShape3D *shape_A = nullptr;
 	const Transform3D *transform_B = nullptr;
@@ -433,12 +434,22 @@ bool GodotCollisionSolver3D::solve_static(const GodotShape3D *p_shape_A, const T
 	}
 }
 
+static _FORCE_INLINE_ Vector3 *_get_separation_direction(LocalVector<Vector3> *p_directions, uint32_t p_index) {
+	if (!p_directions) {
+		return nullptr;
+	}
+	if (p_index >= p_directions->size()) {
+		p_directions->resize(p_index + 1);
+	}
+	return &(*p_directions)[p_index];
+}
+
 bool GodotCollisionSolver3D::concave_distance_callback(void *p_userdata, GodotShape3D *p_convex) {
 	_ConcaveCollisionInfo &cinfo = *(static_cast<_ConcaveCollisionInfo *>(p_userdata));
 	cinfo.aabb_tests++;
 
 	if (cinfo.separation_only) {
-		cinfo.collided = !gjk_epa_are_separated(cinfo.shape_A, *cinfo.transform_A, p_convex, *cinfo.transform_B);
+		cinfo.collided = !gjk_epa_are_separated(cinfo.shape_A, *cinfo.transform_A, p_convex, *cinfo.transform_B, _get_separation_direction(cinfo.directions, cinfo.aabb_tests - 1));
 		return cinfo.collided;
 	}
 
@@ -525,11 +536,11 @@ bool GodotCollisionSolver3D::solve_distance(const GodotShape3D *p_shape_A, const
 	return _solve_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, &r_point_A, &r_point_B, p_concave_hint);
 }
 
-bool GodotCollisionSolver3D::are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, const AABB &p_concave_hint) {
-	return _solve_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, nullptr, nullptr, p_concave_hint);
+bool GodotCollisionSolver3D::are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, const AABB &p_concave_hint, LocalVector<Vector3> *r_directions) {
+	return _solve_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, nullptr, nullptr, p_concave_hint, r_directions);
 }
 
-bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_point_A, Vector3 *r_point_B, const AABB &p_concave_hint) {
+bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_point_A, Vector3 *r_point_B, const AABB &p_concave_hint, LocalVector<Vector3> *r_directions) {
 	const bool separation_only = !r_point_A;
 
 	if (p_shape_B->get_type() == PhysicsServer3D::SHAPE_WORLD_BOUNDARY) {
@@ -560,6 +571,7 @@ bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, cons
 		cinfo.aabb_tests = 0;
 		cinfo.tested = false;
 		cinfo.separation_only = separation_only;
+		cinfo.directions = r_directions;
 
 		Transform3D rel_transform = p_transform_A;
 		rel_transform.origin -= p_transform_B.origin;
@@ -603,7 +615,7 @@ bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, cons
 		return !cinfo.collided;
 	} else {
 		if (separation_only) {
-			return gjk_epa_are_separated(p_shape_A, p_transform_A, p_shape_B, p_transform_B);
+			return gjk_epa_are_separated(p_shape_A, p_transform_A, p_shape_B, p_transform_B, _get_separation_direction(r_directions, 0));
 		}
 		return gjk_epa_calculate_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, *r_point_A, *r_point_B); //should pass sepaxis..
 	}

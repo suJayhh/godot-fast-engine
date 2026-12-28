@@ -326,6 +326,7 @@ bool GodotPhysicsDirectSpaceState3D::cast_motion(const ShapeParameters &p_parame
 	bool best_first = true;
 
 	Vector3 closest_A, closest_B;
+	thread_local LocalVector<Vector3> separation_directions; // Only to keep the memory.
 
 	for (int i = 0; i < amount; i++) {
 		if (!_can_collide_with(space->intersection_query_results[i], p_parameters.collision_mask, p_parameters.collide_with_bodies, p_parameters.collide_with_areas)) {
@@ -343,13 +344,14 @@ bool GodotPhysicsDirectSpaceState3D::cast_motion(const ShapeParameters &p_parame
 
 		Transform3D col_obj_xform = col_obj->get_transform() * col_obj->get_shape_transform(shape_idx);
 		//test initial overlap, does it collide if going all the way?
-		if (GodotCollisionSolver3D::are_separated(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb)) {
+		separation_directions.clear();
+		if (GodotCollisionSolver3D::are_separated(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb, &separation_directions)) {
 			continue;
 		}
 
 		//test initial overlap, ignore objects it's inside of.
 		// The closest points are only needed when requesting more information.
-		if (!(r_info ? GodotCollisionSolver3D::solve_distance(shape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, aabb) : GodotCollisionSolver3D::are_separated(shape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb))) {
+		if (!(r_info ? GodotCollisionSolver3D::solve_distance(shape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, point_A, point_B, aabb) : GodotCollisionSolver3D::are_separated(shape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb, &separation_directions))) {
 			continue;
 		}
 
@@ -363,7 +365,7 @@ bool GodotPhysicsDirectSpaceState3D::cast_motion(const ShapeParameters &p_parame
 			mshape.motion = xform_inv.basis.xform(p_parameters.motion * fraction);
 
 			Vector3 lA, lB;
-			bool collided = !(r_info ? GodotCollisionSolver3D::solve_distance(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, lA, lB, aabb) : GodotCollisionSolver3D::are_separated(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb));
+			bool collided = !(r_info ? GodotCollisionSolver3D::solve_distance(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, lA, lB, aabb) : GodotCollisionSolver3D::are_separated(&mshape, p_parameters.transform, col_obj->get_shape(shape_idx), col_obj_xform, aabb, &separation_directions));
 
 			if (collided) {
 				hi = fraction;
@@ -873,6 +875,8 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
 			real_t best_safe = 1;
 			real_t best_unsafe = 1;
 
+			thread_local LocalVector<Vector3> separation_directions; // Only to keep the memory.
+
 			for (int i = 0; i < amount; i++) {
 				const GodotCollisionObject3D *col_obj = intersection_query_results[i];
 				if (p_parameters.exclude_bodies.has(col_obj->get_self())) {
@@ -886,11 +890,12 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
 
 				Transform3D col_obj_xform = col_obj->get_transform() * col_obj->get_shape_transform(shape_idx);
 				//test initial overlap, does it collide if going all the way?
-				if (GodotCollisionSolver3D::are_separated(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb)) {
+				separation_directions.clear();
+				if (GodotCollisionSolver3D::are_separated(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb, &separation_directions)) {
 					continue;
 				}
 
-				if (!GodotCollisionSolver3D::are_separated(body_shape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb)) {
+				if (!GodotCollisionSolver3D::are_separated(body_shape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb, &separation_directions)) {
 					stuck = true;
 					break;
 				}
@@ -904,7 +909,7 @@ bool GodotSpace3D::test_body_motion(GodotBody3D *p_body, const PhysicsServer3D::
 
 					mshape.motion = body_shape_xform_inv.basis.xform(p_parameters.motion * fraction);
 
-					bool collided = !GodotCollisionSolver3D::are_separated(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb);
+					bool collided = !GodotCollisionSolver3D::are_separated(&mshape, body_shape_xform, col_obj->get_shape(shape_idx), col_obj_xform, motion_aabb, &separation_directions);
 
 					if (collided) {
 						hi = fraction;
