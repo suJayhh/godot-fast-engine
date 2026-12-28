@@ -239,13 +239,15 @@ AnimationNode::NodeTimeInfo AnimationNode::_blend_node(ProcessState &p_process_s
 			} break;
 		}
 	} else {
+		// Regular blend. Without branches, so that the compiler can vectorize it.
+		const real_t weight = p_playback_info.weight;
+		uint32_t valid = 0;
 		for (int i = 0; i < blend_count; i++) {
-			// Regular blend.
-			blendw[i] = blendr[i] * p_playback_info.weight;
-			if (!Math::is_zero_approx(blendw[i])) {
-				any_valid = true;
-			}
+			const real_t blend = blendr[i] * weight;
+			blendw[i] = blend;
+			valid |= uint32_t(!Math::is_zero_approx(blend));
 		}
+		any_valid = valid != 0;
 	}
 
 	if (r_activity) {
