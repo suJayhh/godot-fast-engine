@@ -1165,9 +1165,10 @@ MaterialStorage::MaterialStorage() {
 		global_shader_uniforms.buffer_size = uint32_t(Config::get_singleton()->max_uniform_buffer_size) / sizeof(GlobalShaderUniforms::Value);
 	}
 
-	global_shader_uniforms.buffer_values = memnew_arr(GlobalShaderUniforms::Value, global_shader_uniforms.buffer_size);
-	memset(global_shader_uniforms.buffer_values, 0, sizeof(GlobalShaderUniforms::Value) * global_shader_uniforms.buffer_size);
-	global_shader_uniforms.buffer_usage = memnew_arr(GlobalShaderUniforms::ValueUsage, global_shader_uniforms.buffer_size);
+	// Usually only a small part is used, so don't write the zeros, to not use physical memory for the rest.
+	static_assert(std::is_trivially_destructible_v<GlobalShaderUniforms::Value> && std::is_trivially_destructible_v<GlobalShaderUniforms::ValueUsage>);
+	global_shader_uniforms.buffer_values = static_cast<GlobalShaderUniforms::Value *>(memalloc_zeroed(sizeof(GlobalShaderUniforms::Value) * global_shader_uniforms.buffer_size));
+	global_shader_uniforms.buffer_usage = static_cast<GlobalShaderUniforms::ValueUsage *>(memalloc_zeroed(sizeof(GlobalShaderUniforms::ValueUsage) * global_shader_uniforms.buffer_size));
 	global_shader_uniforms.buffer_dirty_regions = memnew_arr(bool, 1 + (global_shader_uniforms.buffer_size / GlobalShaderUniforms::BUFFER_DIRTY_REGION_SIZE));
 	memset(global_shader_uniforms.buffer_dirty_regions, 0, sizeof(bool) * (1 + (global_shader_uniforms.buffer_size / GlobalShaderUniforms::BUFFER_DIRTY_REGION_SIZE)));
 	glGenBuffers(1, &global_shader_uniforms.buffer);
@@ -1594,8 +1595,8 @@ MaterialStorage::MaterialStorage() {
 MaterialStorage::~MaterialStorage() {
 	//shaders.copy.version_free(shaders.copy_version);
 
-	memdelete_arr(global_shader_uniforms.buffer_values);
-	memdelete_arr(global_shader_uniforms.buffer_usage);
+	memfree(global_shader_uniforms.buffer_values);
+	memfree(global_shader_uniforms.buffer_usage);
 	memdelete_arr(global_shader_uniforms.buffer_dirty_regions);
 	glDeleteBuffers(1, &global_shader_uniforms.buffer);
 
