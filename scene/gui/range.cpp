@@ -36,6 +36,21 @@
 
 #include <thirdparty/misc/r128.h>
 
+// Returns true if `String::num()` would write the number without decimals. `r_integer` is what it would write.
+static bool _is_written_as_integer(double p_num, int64_t &r_integer) {
+	const double abs_num = Math::abs(p_num);
+	if (abs_num >= 1e16) {
+		return false;
+	}
+	const double rounded = std::nearbyint(p_num);
+	// No decimals are written from 1e14 on.
+	if (rounded != p_num && abs_num < 1e14) {
+		return false;
+	}
+	r_integer = (int64_t)rounded;
+	return true;
+}
+
 double Range::_snapped_r128(double p_value, double p_step) {
 	if (p_step == 0.0) {
 		return p_value;
@@ -53,18 +68,31 @@ double Range::_snapped_r128(double p_value, double p_step) {
 	p_value *= scale;
 	p_step *= scale;
 	// All these lines are the equivalent of: p_value = Math::floor(p_value / p_step + 0.5) * p_step;
-	// Convert to String to force rounding to a decimal value (not a binary one).
-	String step_str = String::num(p_step);
-	String value_str = String::num(p_value);
-	R128 step_r128;
+	// Round to a decimal value (not a binary one), the way it's written in a String.
 	R128 value_r128;
-	const R128 half_r128 = R128(0.5);
-	r128FromString(&step_r128, step_str.ascii().get_data(), nullptr);
-	r128FromString(&value_r128, value_str.ascii().get_data(), nullptr);
-	r128Div(&value_r128, &value_r128, &step_r128);
-	r128Add(&value_r128, &value_r128, &half_r128);
-	r128Floor(&value_r128, &value_r128);
-	r128Mul(&value_r128, &value_r128, &step_r128);
+	int64_t step_integer;
+	int64_t value_integer;
+	if (_is_written_as_integer(p_step, step_integer) && step_integer > 0 && _is_written_as_integer(p_value, value_integer)) {
+		// This is the usual case, because of the scale. The result is exact, like with R128.
+		const int64_t dividend = value_integer * 2 + step_integer;
+		const int64_t divisor = step_integer * 2;
+		int64_t steps = dividend / divisor;
+		if (dividend < 0 && steps * divisor != dividend) {
+			steps--; // Round down.
+		}
+		r128FromInt(&value_r128, steps * step_integer);
+	} else {
+		String step_str = String::num(p_step);
+		String value_str = String::num(p_value);
+		R128 step_r128;
+		const R128 half_r128 = R128(0.5);
+		r128FromString(&step_r128, step_str.ascii().get_data(), nullptr);
+		r128FromString(&value_r128, value_str.ascii().get_data(), nullptr);
+		r128Div(&value_r128, &value_r128, &step_r128);
+		r128Add(&value_r128, &value_r128, &half_r128);
+		r128Floor(&value_r128, &value_r128);
+		r128Mul(&value_r128, &value_r128, &step_r128);
+	}
 	if (scale != 1.0) {
 		const R128 scale_r128 = R128(scale);
 		r128Div(&value_r128, &value_r128, &scale_r128);
