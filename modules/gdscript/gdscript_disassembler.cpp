@@ -72,9 +72,9 @@ static String _get_variant_string(const Variant &p_variant) {
 }
 
 static String _disassemble_address(const GDScript *p_script, const GDScriptFunction &p_function, int p_address) {
-	int addr = p_address & GDScriptFunction::ADDR_MASK;
+	int addr = GDScriptFunction::get_address_index(p_address);
 
-	switch (p_address >> GDScriptFunction::ADDR_BITS) {
+	switch (GDScriptFunction::get_address_type(p_address)) {
 		case GDScriptFunction::ADDR_TYPE_STACK: {
 			switch (addr) {
 				case GDScriptFunction::ADDR_STACK_SELF:
@@ -183,7 +183,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += DADDR(2);
 				text += " is Array[";
 
-				Ref<Script> script_type = get_constant(_code_ptr[ip + 3] & ADDR_MASK);
+				Ref<Script> script_type = get_constant(get_address_index(_code_ptr[ip + 3]));
 				Variant::Type builtin_type = (Variant::Type)_code_ptr[ip + 4];
 				StringName native_type = get_global_name(_code_ptr[ip + 5]);
 
@@ -208,7 +208,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += DADDR(2);
 				text += " is Dictionary[";
 
-				Ref<Script> key_script_type = get_constant(_code_ptr[ip + 3] & ADDR_MASK);
+				Ref<Script> key_script_type = get_constant(get_address_index(_code_ptr[ip + 3]));
 				Variant::Type key_builtin_type = (Variant::Type)_code_ptr[ip + 5];
 				StringName key_native_type = get_global_name(_code_ptr[ip + 6]);
 
@@ -224,7 +224,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				text += ", ";
 
-				Ref<Script> value_script_type = get_constant(_code_ptr[ip + 4] & ADDR_MASK);
+				Ref<Script> value_script_type = get_constant(get_address_index(_code_ptr[ip + 4]));
 				Variant::Type value_builtin_type = (Variant::Type)_code_ptr[ip + 7];
 				StringName value_native_type = get_global_name(_code_ptr[ip + 8]);
 
@@ -429,7 +429,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				if (_code_ptr[ip + 2] == ADDR_CLASS) {
 					gdscript = Ref<GDScript>(_script);
 				} else {
-					gdscript = get_constant(_code_ptr[ip + 2] & ADDR_MASK);
+					gdscript = get_constant(get_address_index(_code_ptr[ip + 2]));
 				}
 
 				text += "set_static_variable script(";
@@ -450,7 +450,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				if (_code_ptr[ip + 2] == ADDR_CLASS) {
 					gdscript = Ref<GDScript>(_script);
 				} else {
-					gdscript = get_constant(_code_ptr[ip + 2] & ADDR_MASK);
+					gdscript = get_constant(get_address_index(_code_ptr[ip + 2]));
 				}
 
 				text += "get_static_variable ";
@@ -540,7 +540,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				incr += 4;
 			} break;
 			case OPCODE_ASSIGN_TYPED_SCRIPT: {
-				Ref<Script> script = get_constant(_code_ptr[ip + 3] & ADDR_MASK);
+				Ref<Script> script = get_constant(get_address_index(_code_ptr[ip + 3]));
 
 				text += "assign typed script (";
 				text += GDScript::debug_get_script_name(script);
@@ -643,7 +643,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				int instr_var_args = _code_ptr[++ip];
 				int argc = _code_ptr[ip + 1 + instr_var_args];
 
-				Ref<Script> script_type = get_constant(_code_ptr[ip + argc + 2] & ADDR_MASK);
+				Ref<Script> script_type = get_constant(get_address_index(_code_ptr[ip + argc + 2]));
 				Variant::Type builtin_type = (Variant::Type)_code_ptr[ip + argc + 4];
 				StringName native_type = get_global_name(_code_ptr[ip + argc + 5]);
 
@@ -698,7 +698,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				int instr_var_args = _code_ptr[++ip];
 				int argc = _code_ptr[ip + 1 + instr_var_args];
 
-				Ref<Script> key_script_type = get_constant(_code_ptr[ip + argc * 2 + 2] & ADDR_MASK);
+				Ref<Script> key_script_type = get_constant(get_address_index(_code_ptr[ip + argc * 2 + 2]));
 				Variant::Type key_builtin_type = (Variant::Type)_code_ptr[ip + argc * 2 + 5];
 				StringName key_native_type = get_global_name(_code_ptr[ip + argc * 2 + 6]);
 
@@ -711,7 +711,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 					key_type_name = Variant::get_type_name(key_builtin_type);
 				}
 
-				Ref<Script> value_script_type = get_constant(_code_ptr[ip + argc * 2 + 3] & ADDR_MASK);
+				Ref<Script> value_script_type = get_constant(get_address_index(_code_ptr[ip + argc * 2 + 3]));
 				Variant::Type value_builtin_type = (Variant::Type)_code_ptr[ip + argc * 2 + 7];
 				StringName value_native_type = get_global_name(_code_ptr[ip + argc * 2 + 8]);
 
@@ -1177,7 +1177,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				incr += 3;
 			} break;
 			case OPCODE_RETURN_TYPED_SCRIPT: {
-				Ref<Script> script = get_constant(_code_ptr[ip + 2] & ADDR_MASK);
+				Ref<Script> script = get_constant(get_address_index(_code_ptr[ip + 2]));
 
 				text += "return typed script (";
 				text += GDScript::debug_get_script_name(script);

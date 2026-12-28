@@ -668,14 +668,30 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 	p_base->callp(p_method, p_args, p_argcount, r_ret, r_err);
 }
 
+// Instructions are used through pointers instead of indices, because the pointer to the current one is needed all the time
+// and there wouldn't be enough registers to also keep the start of the code in one of them.
+struct Code {
+	int *start;
+
+	_FORCE_INLINE_ int &operator[](int *p_instruction) const { return *p_instruction; }
+	_FORCE_INLINE_ int *operator+(int p_index) const { return start + p_index; }
+	_FORCE_INLINE_ int get_index(const int *p_instruction) const { return int(p_instruction - start); }
+};
+
 Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state) {
 	GodotProfileZoneScript(this, source, name, name, _initial_line);
 
 	OPCODES_TABLE;
 
 	// Keep it at hand, as it's needed for each and every instruction.
-	int *const _code_ptr = this->_code_ptr;
-	if (!_code_ptr) {
+	GODOT_GCC_WARNING_PUSH_AND_IGNORE("-Wshadow")
+	GODOT_CLANG_WARNING_PUSH_AND_IGNORE("-Wshadow")
+	GODOT_MSVC_WARNING_PUSH_AND_IGNORE(4458) // Declaration hides class member.
+	const Code _code_ptr = { this->_code_ptr };
+	GODOT_MSVC_WARNING_POP
+	GODOT_CLANG_WARNING_POP
+	GODOT_GCC_WARNING_POP
+	if (!_code_ptr.start) {
 		return _get_default_variant_for_data_type(return_type);
 	}
 
@@ -713,7 +729,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 	uint32_t alloca_size = 0;
 	GDScript *script;
-	int64_t ip = 0; // Same size as pointers, so it can be used for indexing without extending it.
+	int *ip = _code_ptr.start;
 	int line = _initial_line;
 
 	if (p_state) {
@@ -721,7 +737,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		stack = (Variant *)p_state->stack.ptr();
 		instruction_args = (Variant **)&p_state->stack.ptr()[sizeof(Variant) * p_state->stack_size]; // `ptr()` to avoid bounds check.
 		line = p_state->line;
-		ip = p_state->ip;
+		ip = _code_ptr + p_state->ip;
 		alloca_size = p_state->stack.size();
 		script = p_state->script;
 		p_instance = p_state->instance;
@@ -861,19 +877,18 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	}
 
 #define CHECK_SPACE(m_space) \
-	GD_ERR_BREAK((ip + m_space) > _code_size)
+	GD_ERR_BREAK((_code_ptr.get_index(ip) + m_space) > _code_size)
 
 #define GET_VARIANT_PTR(m_v, m_code_ofs) \
 	Variant *m_v; \
 	{ \
-		int address = _code_ptr[ip + 1 + (m_code_ofs)]; \
-		int address_type = (address & ADDR_TYPE_MASK) >> ADDR_BITS; \
-		if (unlikely(address_type < 0 || address_type >= ADDR_TYPE_MAX)) { \
+		const uint32_t address = _code_ptr[ip + 1 + (m_code_ofs)]; \
+		const uint32_t address_type = address & ADDR_TYPE_MASK; \
+		if (unlikely(address_type >= ADDR_TYPE_MAX)) { \
 			err_text = "Bad address type."; \
 			OPCODE_BREAK; \
 		} \
-		int address_index = address & ADDR_MASK; \
-		if (unlikely(address_index < 0 || address_index >= variant_address_limits[address_type])) { \
+		if (unlikely(address - address_type >= variant_address_limits[address_type])) { \
 			if (address_type == ADDR_TYPE_MEMBER && !p_instance) { \
 				err_text = "Cannot access member without instance."; \
 			} else { \
@@ -881,7 +896,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			} \
 			OPCODE_BREAK; \
 		} \
-		m_v = &variant_addresses[address_type][address_index]; \
+		m_v = reinterpret_cast<Variant *>(variant_addresses[address_type] + address); \
 		if (unlikely(!m_v)) \
 			OPCODE_BREAK; \
 	}
@@ -894,7 +909,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	Variant *m_v; \
 	{ \
 		const uint32_t address = _code_ptr[ip + 1 + (m_code_ofs)]; \
-		m_v = &variant_addresses[(address & ADDR_TYPE_MASK) >> ADDR_BITS][address & ADDR_MASK]; \
+		m_v = reinterpret_cast<Variant *>(variant_addresses[address & ADDR_TYPE_MASK] + address); \
 	}
 
 #endif // DEBUG_ENABLED
@@ -921,14 +936,19 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		profile.frame_call_count.increment();
 	}
 	bool exit_ok = false;
-	int variant_address_limits[ADDR_TYPE_MAX] = { _stack_size, _constant_count, p_instance ? (int)p_instance->members.size() : 0 };
+	const size_t variant_address_limits[ADDR_TYPE_MAX] = { _stack_size * sizeof(Variant), _constant_count * sizeof(Variant), p_instance ? p_instance->members.size() * sizeof(Variant) : 0 };
 #endif
 
 	bool awaited = false;
-	Variant *variant_addresses[ADDR_TYPE_MAX] = { stack, _constants_ptr, p_instance ? p_instance->members.ptrw() : nullptr };
+	// The type of the address is subtracted here, because addresses are added to these pointers without removing it from them.
+	const uintptr_t variant_addresses[ADDR_TYPE_MAX] = {
+		reinterpret_cast<uintptr_t>(stack) - ADDR_TYPE_STACK,
+		reinterpret_cast<uintptr_t>(_constants_ptr) - ADDR_TYPE_CONSTANT,
+		reinterpret_cast<uintptr_t>(p_instance ? p_instance->members.ptrw() : nullptr) - ADDR_TYPE_MEMBER,
+	};
 
 #ifdef DEBUG_ENABLED
-	OPCODE_WHILE(ip < _code_size) {
+	OPCODE_WHILE(_code_ptr.get_index(ip) < _code_size) {
 		int last_opcode = _code_ptr[ip];
 #else
 	OPCODE_WHILE(true) {
@@ -936,7 +956,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 		OPCODE_SWITCH(_code_ptr[ip]) {
 			OPCODE(OPCODE_OPERATOR) {
-				constexpr int _pointer_size = sizeof(Variant::ValidatedOperatorEvaluator) / sizeof(*_code_ptr);
+				constexpr int _pointer_size = sizeof(Variant::ValidatedOperatorEvaluator) / sizeof(int);
 				CHECK_SPACE(7 + _pointer_size);
 
 				bool valid;
@@ -1140,7 +1160,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		if (result == m_jump_if) { \
 			const int to = _code_ptr[ip + 7]; \
 			GD_ERR_BREAK(to < 0 || to > _code_size); \
-			ip = to; \
+			ip = _code_ptr + to; \
 		} else { \
 			ip += 8; \
 		} \
@@ -3081,7 +3101,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						memnew_placement(state_stack + i, Variant(std::move(stack[i])));
 					}
 					gdfs->state.stack_size = _stack_size;
-					gdfs->state.ip = ip + 2;
+					gdfs->state.ip = _code_ptr.get_index(ip) + 2;
 					gdfs->state.line = line;
 					gdfs->state.script = _script;
 					{
@@ -3210,7 +3230,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				int to = _code_ptr[ip + 1];
 
 				GD_ERR_BREAK(to < 0 || to > _code_size);
-				ip = to;
+				ip = _code_ptr + to;
 			}
 			DISPATCH_OPCODE;
 
@@ -3224,7 +3244,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (result) {
 					int to = _code_ptr[ip + 2];
 					GD_ERR_BREAK(to < 0 || to > _code_size);
-					ip = to;
+					ip = _code_ptr + to;
 				} else {
 					ip += 3;
 				}
@@ -3241,7 +3261,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (!result) {
 					int to = _code_ptr[ip + 2];
 					GD_ERR_BREAK(to < 0 || to > _code_size);
-					ip = to;
+					ip = _code_ptr + to;
 				} else {
 					ip += 3;
 				}
@@ -3250,7 +3270,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 			OPCODE(OPCODE_JUMP_TO_DEF_ARGUMENT) {
 				CHECK_SPACE(2);
-				ip = _default_arg_ptr[defarg];
+				ip = _code_ptr + _default_arg_ptr[defarg];
 			}
 			DISPATCH_OPCODE;
 
@@ -3262,7 +3282,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (val->is_shared()) {
 					int to = _code_ptr[ip + 2];
 					GD_ERR_BREAK(to < 0 || to > _code_size);
-					ip = to;
+					ip = _code_ptr + to;
 				} else {
 					ip += 3;
 				}
@@ -3516,7 +3536,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #endif
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				} else {
 					GET_VARIANT_PTR(iterator, 2);
 
@@ -3554,7 +3574,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3581,7 +3601,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3608,7 +3628,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3635,7 +3655,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3667,7 +3687,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3699,7 +3719,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3726,7 +3746,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3751,7 +3771,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3777,7 +3797,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3799,7 +3819,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		} else { \
 			int jumpto = _code_ptr[ip + 4]; \
 			GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size); \
-			ip = jumpto; \
+			ip = _code_ptr + jumpto; \
 		} \
 	} \
 	DISPATCH_OPCODE
@@ -3855,7 +3875,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (!has_next.booleanize()) {
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				} else {
 					*counter = ref[0];
 
@@ -3901,7 +3921,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					// Jump to end of loop.
 					int jumpto = _code_ptr[ip + 6];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto;
+					ip = _code_ptr + jumpto;
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3933,7 +3953,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #endif
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3957,7 +3977,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -3981,7 +4001,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4005,7 +4025,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4029,7 +4049,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4053,7 +4073,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4077,7 +4097,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4100,7 +4120,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4123,7 +4143,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4146,7 +4166,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4166,7 +4186,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			*VariantInternal::m_ret_get_func(iterator) = array->get(*idx); \
 			int jumpto = _code_ptr[ip + 4]; \
 			GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size); \
-			ip = jumpto; \
+			ip = _code_ptr + jumpto; \
 		} \
 	} \
 	DISPATCH_OPCODE
@@ -4234,7 +4254,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 4];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;
@@ -4261,7 +4281,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 					int jumpto = _code_ptr[ip + 5];
 					GD_ERR_BREAK(jumpto < 0 || jumpto > _code_size);
-					ip = jumpto; // Loop again.
+					ip = _code_ptr + jumpto; // Loop again.
 				}
 			}
 			DISPATCH_OPCODE;

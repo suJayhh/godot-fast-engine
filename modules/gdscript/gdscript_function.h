@@ -327,24 +327,29 @@ public:
 		OPCODE_END
 	};
 
+	// Addresses are offsets in bytes, so they don't need to be multiplied by the size of `Variant` while running.
+	// The lowest bits are always unused in those offsets, so they contain what the offset is relative to.
 	enum Address {
-		ADDR_BITS = 24,
-		ADDR_MASK = ((1 << ADDR_BITS) - 1),
-		ADDR_TYPE_MASK = ~ADDR_MASK,
 		ADDR_TYPE_STACK = 0,
 		ADDR_TYPE_CONSTANT = 1,
 		ADDR_TYPE_MEMBER = 2,
 		ADDR_TYPE_MAX = 3,
+		ADDR_TYPE_MASK = 7,
 	};
+	static_assert(sizeof(Variant) % (ADDR_TYPE_MASK + 1) == 0);
+
+	static constexpr int make_address(Address p_type, int p_index) { return p_index * int(sizeof(Variant)) + p_type; }
+	static constexpr int get_address_type(int p_address) { return p_address & ADDR_TYPE_MASK; }
+	static constexpr int get_address_index(int p_address) { return p_address / int(sizeof(Variant)); }
 
 	enum FixedAddresses {
 		ADDR_STACK_SELF = 0,
 		ADDR_STACK_CLASS = 1,
 		ADDR_STACK_NIL = 2,
 		FIXED_ADDRESSES_MAX = 3,
-		ADDR_SELF = ADDR_STACK_SELF | (ADDR_TYPE_STACK << ADDR_BITS),
-		ADDR_CLASS = ADDR_STACK_CLASS | (ADDR_TYPE_STACK << ADDR_BITS),
-		ADDR_NIL = ADDR_STACK_NIL | (ADDR_TYPE_STACK << ADDR_BITS),
+		ADDR_SELF = ADDR_STACK_SELF * int(sizeof(Variant)) + int(ADDR_TYPE_STACK),
+		ADDR_CLASS = ADDR_STACK_CLASS * int(sizeof(Variant)) + int(ADDR_TYPE_STACK),
+		ADDR_NIL = ADDR_STACK_NIL * int(sizeof(Variant)) + int(ADDR_TYPE_STACK),
 	};
 
 	// Remembers where members accessed by name were found, so the lookup can be skipped the next time that the same

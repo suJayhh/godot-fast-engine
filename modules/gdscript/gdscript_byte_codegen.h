@@ -403,12 +403,12 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 			case Address::CLASS:
 				return GDScriptFunction::ADDR_CLASS;
 			case Address::MEMBER:
-				return p_address.address | (GDScriptFunction::ADDR_TYPE_MEMBER << GDScriptFunction::ADDR_BITS);
+				return GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_MEMBER, p_address.address);
 			case Address::CONSTANT:
-				return p_address.address | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS);
+				return GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, p_address.address);
 			case Address::LOCAL_VARIABLE:
 			case Address::FUNCTION_PARAMETER:
-				return p_address.address | (GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+				return GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_STACK, p_address.address);
 			case Address::TEMPORARY:
 				temporaries.write[p_address.address].bytecode_indices.push_back(opcodes.size());
 				return -1;

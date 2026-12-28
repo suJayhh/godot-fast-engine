@@ -186,7 +186,7 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 	for (int i = 0; i < temporaries.size(); i++) {
 		int stack_index = i + max_locals + GDScriptFunction::FIXED_ADDRESSES_MAX;
 		for (int j = 0; j < temporaries[i].bytecode_indices.size(); j++) {
-			opcodes.write[temporaries[i].bytecode_indices[j]] = stack_index | (GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+			opcodes.write[temporaries[i].bytecode_indices[j]] = GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_STACK, stack_index);
 		}
 		if (temporaries[i].type != Variant::NIL) {
 			function->temporary_slots.push_back(Pair(stack_index, temporaries[i].type));
@@ -803,7 +803,7 @@ void GDScriptByteCodeGenerator::write_type_test(const Address &p_target, const A
 				append_opcode(GDScriptFunction::OPCODE_TYPE_TEST_ARRAY);
 				append(p_target);
 				append(p_source);
-				append(get_constant_pos(element_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(element_type.script_type)));
 				append(element_type.builtin_type);
 				append(element_type.native_type);
 			} else if (p_type.builtin_type == Variant::DICTIONARY && p_type.has_container_element_types()) {
@@ -812,8 +812,8 @@ void GDScriptByteCodeGenerator::write_type_test(const Address &p_target, const A
 				append_opcode(GDScriptFunction::OPCODE_TYPE_TEST_DICTIONARY);
 				append(p_target);
 				append(p_source);
-				append(get_constant_pos(key_element_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
-				append(get_constant_pos(value_element_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(key_element_type.script_type)));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(value_element_type.script_type)));
 				append(key_element_type.builtin_type);
 				append(key_element_type.native_type);
 				append(value_element_type.builtin_type);
@@ -837,7 +837,7 @@ void GDScriptByteCodeGenerator::write_type_test(const Address &p_target, const A
 			append_opcode(GDScriptFunction::OPCODE_TYPE_TEST_SCRIPT);
 			append(p_target);
 			append(p_source);
-			append(get_constant_pos(script) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+			append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(script)));
 		} break;
 		default: {
 			ERR_PRINT("Compiler bug: unresolved type in type test.");
@@ -1107,7 +1107,7 @@ void GDScriptByteCodeGenerator::write_assign_with_conversion(const Address &p_ta
 				append_opcode(GDScriptFunction::OPCODE_ASSIGN_TYPED_ARRAY);
 				append(p_target);
 				append(p_source);
-				append(get_constant_pos(element_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(element_type.script_type)));
 				append(element_type.builtin_type);
 				append(element_type.native_type);
 			} else if (p_target.type.builtin_type == Variant::DICTIONARY && p_target.type.has_container_element_types()) {
@@ -1116,8 +1116,8 @@ void GDScriptByteCodeGenerator::write_assign_with_conversion(const Address &p_ta
 				append_opcode(GDScriptFunction::OPCODE_ASSIGN_TYPED_DICTIONARY);
 				append(p_target);
 				append(p_source);
-				append(get_constant_pos(key_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
-				append(get_constant_pos(value_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(key_type.script_type)));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(value_type.script_type)));
 				append(key_type.builtin_type);
 				append(key_type.native_type);
 				append(value_type.builtin_type);
@@ -1132,7 +1132,7 @@ void GDScriptByteCodeGenerator::write_assign_with_conversion(const Address &p_ta
 		case GDScriptDataType::NATIVE: {
 			int class_idx = GDScriptLanguage::get_singleton()->get_global_map()[p_target.type.native_type];
 			Variant nc = GDScriptLanguage::get_singleton()->get_global_array()[class_idx];
-			class_idx = get_constant_pos(nc) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS);
+			class_idx = GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(nc));
 			append_opcode(GDScriptFunction::OPCODE_ASSIGN_TYPED_NATIVE);
 			append(p_target);
 			append(p_source);
@@ -1141,7 +1141,7 @@ void GDScriptByteCodeGenerator::write_assign_with_conversion(const Address &p_ta
 		case GDScriptDataType::SCRIPT:
 		case GDScriptDataType::GDSCRIPT: {
 			Variant script = p_target.type.script_type;
-			int idx = get_constant_pos(script) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS);
+			int idx = GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(script));
 
 			append_opcode(GDScriptFunction::OPCODE_ASSIGN_TYPED_SCRIPT);
 			append(p_target);
@@ -1165,7 +1165,7 @@ void GDScriptByteCodeGenerator::write_assign(const Address &p_target, const Addr
 		append_opcode(GDScriptFunction::OPCODE_ASSIGN_TYPED_ARRAY);
 		append(p_target);
 		append(p_source);
-		append(get_constant_pos(element_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+		append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(element_type.script_type)));
 		append(element_type.builtin_type);
 		append(element_type.native_type);
 	} else if (p_target.type.kind == GDScriptDataType::BUILTIN && p_target.type.builtin_type == Variant::DICTIONARY && p_target.type.has_container_element_types()) {
@@ -1174,8 +1174,8 @@ void GDScriptByteCodeGenerator::write_assign(const Address &p_target, const Addr
 		append_opcode(GDScriptFunction::OPCODE_ASSIGN_TYPED_DICTIONARY);
 		append(p_target);
 		append(p_source);
-		append(get_constant_pos(key_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
-		append(get_constant_pos(value_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+		append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(key_type.script_type)));
+		append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(value_type.script_type)));
 		append(key_type.builtin_type);
 		append(key_type.native_type);
 		append(value_type.builtin_type);
@@ -1246,12 +1246,12 @@ void GDScriptByteCodeGenerator::write_cast(const Address &p_target, const Addres
 			int class_idx = GDScriptLanguage::get_singleton()->get_global_map()[p_type.native_type];
 			Variant nc = GDScriptLanguage::get_singleton()->get_global_array()[class_idx];
 			append_opcode(GDScriptFunction::OPCODE_CAST_TO_NATIVE);
-			index = get_constant_pos(nc) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS);
+			index = GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(nc));
 		} break;
 		case GDScriptDataType::SCRIPT:
 		case GDScriptDataType::GDSCRIPT: {
 			Variant script = p_type.script_type;
-			int idx = get_constant_pos(script) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS);
+			int idx = GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(script));
 			append_opcode(GDScriptFunction::OPCODE_CAST_TO_SCRIPT);
 			index = idx;
 		} break;
@@ -1668,7 +1668,7 @@ void GDScriptByteCodeGenerator::write_call_self(const Address &p_target, const S
 	for (int i = 0; i < p_arguments.size(); i++) {
 		append(p_arguments[i]);
 	}
-	append(GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+	append(GDScriptFunction::ADDR_SELF);
 	CallTarget ct = get_call_target(p_target);
 	append(ct.target);
 	append(p_arguments.size());
@@ -1823,7 +1823,7 @@ void GDScriptByteCodeGenerator::write_construct_typed_array(const Address &p_tar
 	}
 	CallTarget ct = get_call_target(p_target);
 	append(ct.target);
-	append(get_constant_pos(p_element_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+	append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(p_element_type.script_type)));
 	append(p_arguments.size());
 	append(p_element_type.builtin_type);
 	append(p_element_type.native_type);
@@ -1848,8 +1848,8 @@ void GDScriptByteCodeGenerator::write_construct_typed_dictionary(const Address &
 	}
 	CallTarget ct = get_call_target(p_target);
 	append(ct.target);
-	append(get_constant_pos(p_key_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
-	append(get_constant_pos(p_value_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+	append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(p_key_type.script_type)));
+	append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(p_value_type.script_type)));
 	append(p_arguments.size() / 2); // This is number of key-value pairs, so only half of actual arguments.
 	append(p_key_type.builtin_type);
 	append(p_key_type.native_type);
@@ -2220,7 +2220,7 @@ void GDScriptByteCodeGenerator::write_return(const Address &p_return_value, bool
 				const GDScriptDataType &element_type = function->return_type.get_container_element_type(0);
 				append_opcode(GDScriptFunction::OPCODE_RETURN_TYPED_ARRAY);
 				append(p_return_value);
-				append(get_constant_pos(element_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(element_type.script_type)));
 				append(element_type.builtin_type);
 				append(element_type.native_type);
 			} else if (function->return_type.builtin_type == Variant::DICTIONARY && function->return_type.has_container_element_types()) {
@@ -2228,8 +2228,8 @@ void GDScriptByteCodeGenerator::write_return(const Address &p_return_value, bool
 				const GDScriptDataType &value_type = function->return_type.get_container_element_type_or_variant(1);
 				append_opcode(GDScriptFunction::OPCODE_RETURN_TYPED_DICTIONARY);
 				append(p_return_value);
-				append(get_constant_pos(key_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
-				append(get_constant_pos(value_type.script_type) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(key_type.script_type)));
+				append(GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(value_type.script_type)));
 				append(key_type.builtin_type);
 				append(key_type.native_type);
 				append(value_type.builtin_type);
@@ -2245,13 +2245,13 @@ void GDScriptByteCodeGenerator::write_return(const Address &p_return_value, bool
 			append(p_return_value);
 			int class_idx = GDScriptLanguage::get_singleton()->get_global_map()[function->return_type.native_type];
 			Variant nc = GDScriptLanguage::get_singleton()->get_global_array()[class_idx];
-			class_idx = get_constant_pos(nc) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS);
+			class_idx = GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(nc));
 			append(class_idx);
 		} break;
 		case GDScriptDataType::SCRIPT:
 		case GDScriptDataType::GDSCRIPT: {
 			Variant script = function->return_type.script_type;
-			int script_idx = get_constant_pos(script) | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS);
+			int script_idx = GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, get_constant_pos(script));
 
 			append_opcode(GDScriptFunction::OPCODE_RETURN_TYPED_SCRIPT);
 			append(p_return_value);
