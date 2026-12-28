@@ -37,6 +37,23 @@
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/storage/utilities.h"
 
+// The bounds of the bones that a surface uses, for calculating the AABB of the surface when they move.
+class MeshBoneBounds {
+	struct Bone {
+		uint32_t index = 0;
+		Vector3 min;
+		Vector3 max;
+	};
+
+	LocalVector<Bone> bones;
+
+public:
+	// The AABBs are in the space of the mesh, and those of unused bones have a size of -1.
+	void create(const Vector<AABB> &p_bone_aabbs, const Transform3D &p_mesh_to_skeleton_xform);
+	// Returns false if no bone is used. The AABB is in the space of the skeleton.
+	bool get_animated_aabb(const float *p_skeleton_data, bool p_use_2d, AABB &r_aabb) const;
+};
+
 class RendererMeshStorage {
 protected:
 	uint64_t skeleton_aabb_update_count = 0;
@@ -75,6 +92,8 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) = 0;
+	// Without bone weights, `mesh_get_aabb()` is the same for all skeletons.
+	virtual bool mesh_has_bone_weights(RID p_mesh) const = 0;
 	// Changes when `mesh_get_aabb()` updates the AABB of any mesh for a skeleton, as that doesn't notify the instances of the mesh.
 	_FORCE_INLINE_ uint64_t get_skeleton_aabb_update_count() const { return skeleton_aabb_update_count; }
 
