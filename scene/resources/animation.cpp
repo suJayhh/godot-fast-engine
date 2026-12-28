@@ -5874,18 +5874,6 @@ Variant Animation::add_variant(const Variant &a, const Variant &b) {
 		case Variant::FLOAT: {
 			return (a.operator double()) + (b.operator double());
 		} break;
-		case Variant::VECTOR2: {
-			return (a.operator Vector2()) + (b.operator Vector2());
-		} break;
-		case Variant::VECTOR3: {
-			return (a.operator Vector3()) + (b.operator Vector3());
-		} break;
-		case Variant::VECTOR4: {
-			return (a.operator Vector4()) + (b.operator Vector4());
-		} break;
-		case Variant::COLOR: {
-			return (a.operator Color()) + (b.operator Color());
-		} break;
 		case Variant::RECT2: {
 			const Rect2 ra = a.operator Rect2();
 			const Rect2 rb = b.operator Rect2();
