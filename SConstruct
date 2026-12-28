@@ -902,6 +902,10 @@ else:
     elif env["optimize"] == "none":
         env["OPTIMIZELEVEL"] = "-O0"
 
+    # Nothing checks `errno` or the floating-point exceptions after calculations, so these don't change the results.
+    # Without them, calls like `sqrt()` and conditional calculations can't be inlined or vectorized as well.
+    env.AppendUnique(CCFLAGS=["-fno-math-errno", "-fno-trapping-math"])
+
 # Needs to happen after configure to handle "auto".
 if env["lto"] != "none":
     print("Using LTO: " + env["lto"])

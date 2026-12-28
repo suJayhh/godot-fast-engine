@@ -127,6 +127,20 @@ void GodotCollisionObject2D::remove_shape(int p_index) {
 	// _shapes_changed();
 }
 
+void GodotCollisionObject2D::clear_shapes() {
+	if (shapes.is_empty()) {
+		return;
+	}
+
+	_unregister_shapes();
+	for (const Shape &shape : shapes) {
+		shape.shape->remove_owner(this);
+	}
+	shapes.clear();
+
+	_queue_shapes_update();
+}
+
 void GodotCollisionObject2D::_set_static(bool p_static) {
 	if (_static == p_static) {
 		return;
