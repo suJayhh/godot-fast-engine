@@ -33,7 +33,9 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/os/condition_variable.h"
 #include "core/os/thread_safe.h"
+#include "core/templates/fixed_vector.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/pair.h"
 #include "core/templates/rb_map.h"
 #include "core/templates/rb_set.h"
 #include "core/templates/rid_owner.h"
@@ -823,18 +825,60 @@ private:
 	BoundVertexFormat bound_vertex_formats[BOUND_VERTEX_FORMATS_SIZE];
 
 	struct VertexArray {
-		RID buffer;
-		VertexFormatID description;
+		VertexFormatID description = INVALID_ID;
 		int vertex_count = 0;
 		uint32_t max_instances_allowed = 0;
-
-		Vector<RDD::BufferID> buffers; // Not owned, just referenced.
-		Vector<RDG::ResourceTracker *> draw_trackers; // Not owned, just referenced.
-		Vector<uint64_t> offsets;
-		Vector<int32_t> transfer_worker_indices;
-		Vector<uint64_t> transfer_worker_operations;
-		HashSet<RID> untracked_buffers;
+		LocalVector<Pair<int32_t, uint64_t>> transfer_worker_operations;
+		uint32_t buffer_count = 0;
 		bool has_dynamic_buffers = false;
+
+	private:
+		// The buffers, followed by their offsets and the trackers. None of them are owned.
+		// They're only in a separate allocation when there are a lot of them, because vertex arrays are bound very often.
+		static constexpr uint32_t MAX_SMALL_DATA = 16;
+		FixedVector<uint64_t, MAX_SMALL_DATA> small_data;
+		LocalVector<uint64_t> large_data;
+
+		static_assert(sizeof(RDD::BufferID) == sizeof(uint64_t));
+
+		_FORCE_INLINE_ const uint64_t *_get_data() const { return large_data.is_empty() ? small_data.ptr() : large_data.ptr(); }
+		_FORCE_INLINE_ uint32_t _get_data_size() const { return large_data.is_empty() ? small_data.size() : large_data.size(); }
+
+		void _add_data(uint64_t p_data) {
+			if (large_data.is_empty() && small_data.size() < MAX_SMALL_DATA) {
+				small_data.push_back(p_data);
+				return;
+			}
+			if (large_data.is_empty()) {
+				large_data.reserve(MAX_SMALL_DATA * 2);
+				for (uint64_t data : small_data) {
+					large_data.push_back(data);
+				}
+				small_data.clear();
+			}
+			large_data.push_back(p_data);
+		}
+
+	public:
+		HashSet<RID> untracked_buffers;
+
+		// Must be called once before adding trackers.
+		void set_buffers(Span<RDD::BufferID> p_buffers, Span<uint64_t> p_offsets) {
+			buffer_count = p_buffers.size();
+			for (RDD::BufferID buffer : p_buffers) {
+				_add_data(buffer.id);
+			}
+			for (uint32_t i = 0; i < buffer_count; i++) {
+				_add_data(p_offsets.is_empty() ? 0 : p_offsets[i]);
+			}
+		}
+
+		void add_draw_tracker(RDG::ResourceTracker *p_tracker) { _add_data(uint64_t(reinterpret_cast<uintptr_t>(p_tracker))); }
+
+		_FORCE_INLINE_ Span<RDD::BufferID> get_buffers() const { return Span<RDD::BufferID>(reinterpret_cast<const RDD::BufferID *>(_get_data()), buffer_count); }
+		_FORCE_INLINE_ Span<uint64_t> get_offsets() const { return Span<uint64_t>(_get_data() + buffer_count, buffer_count); }
+		_FORCE_INLINE_ uint32_t get_draw_tracker_count() const { return _get_data_size() - buffer_count * 2; }
+		_FORCE_INLINE_ RDG::ResourceTracker *get_draw_tracker(uint32_t p_index) const { return reinterpret_cast<RDG::ResourceTracker *>(uintptr_t(_get_data()[buffer_count * 2 + p_index])); }
 	};
 
 	RID_Owner<VertexArray, true> vertex_array_owner;
@@ -1154,10 +1198,16 @@ private:
 	// the above restriction is not too serious.
 
 	struct UniformSet {
+		// These are used each time the set is bound, so they're kept together to be in one cache line.
 		uint32_t format = 0;
+		bool has_dynamic_buffers = false;
+		bool has_textures_to_update = false; // If any of the lists of textures to update or clear isn't empty.
+		RDD::UniformSetID driver_id;
+		Vector<RDG::ResourceTracker *> draw_trackers;
+		Vector<RDG::ResourceUsage> draw_trackers_usage;
+
 		RID shader_id;
 		uint32_t shader_set = 0;
-		RDD::UniformSetID driver_id;
 		struct AttachableTexture {
 			uint32_t bind = 0;
 			RID texture;
@@ -1169,8 +1219,6 @@ private:
 		};
 
 		LocalVector<AttachableTexture> attachable_textures; // Used for validation.
-		Vector<RDG::ResourceTracker *> draw_trackers;
-		Vector<RDG::ResourceUsage> draw_trackers_usage;
 		HashMap<RID, RDG::ResourceUsage> untracked_usage;
 		LocalVector<SharedTexture> shared_textures_to_update;
 		LocalVector<RID> pending_clear_textures;
@@ -1183,6 +1231,13 @@ private:
 
 	void _uniform_set_update_shared(UniformSet *p_uniform_set);
 	void _uniform_set_update_clears(UniformSet *p_uniform_set);
+	_FORCE_INLINE_ void _uniform_set_update_textures(UniformSet *p_uniform_set) {
+		if (unlikely(p_uniform_set->has_textures_to_update)) {
+			_uniform_set_update_shared(p_uniform_set);
+			_uniform_set_update_clears(p_uniform_set);
+			p_uniform_set->has_textures_to_update = !p_uniform_set->shared_textures_to_update.is_empty();
+		}
+	}
 
 public:
 	/** Bake a set of uniforms that can be bound at runtime with the given shader.
@@ -1560,6 +1615,13 @@ public:
 
 	void draw_list_set_blend_constants(DrawListID p_list, const Color &p_color);
 	void draw_list_bind_render_pipeline(DrawListID p_list, RID p_render_pipeline);
+	// Loads what's needed to bind these resources in advance.
+	_FORCE_INLINE_ void draw_list_prefetch(RID p_vertex_array, RID p_index_array, RID p_uniform_set) const {
+		vertex_array_owner.prefetch(p_vertex_array);
+		index_array_owner.prefetch(p_index_array);
+		uniform_set_owner.prefetch(p_uniform_set);
+	}
+
 	void draw_list_bind_uniform_set(DrawListID p_list, RID p_uniform_set, uint32_t p_index);
 	void draw_list_bind_vertex_array(DrawListID p_list, RID p_vertex_array);
 	void draw_list_bind_vertex_buffers_format(DrawListID p_list, VertexFormatID p_vertex_format, uint32_t p_vertex_count, const Span<RID> &p_vertex_buffers, const Span<uint64_t> &p_offsets = Vector<uint64_t>());
