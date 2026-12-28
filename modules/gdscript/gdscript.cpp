@@ -1396,23 +1396,32 @@ GDScript::UpdatableFuncPtr::UpdatableFuncPtr(GDScriptFunction *p_function) {
 	script = ptr->get_script();
 	ERR_FAIL_NULL(script);
 
-	MutexLock script_lock(script->func_ptrs_to_update_mutex);
-	list_element = script->func_ptrs_to_update.push_back(this);
+	script->func_ptrs_to_update_lock.lock();
+	next = script->func_ptrs_to_update;
+	if (next) {
+		next->previous = &next;
+	}
+	previous = &script->func_ptrs_to_update;
+	script->func_ptrs_to_update = this;
+	script->func_ptrs_to_update_lock.unlock();
 }
 
 GDScript::UpdatableFuncPtr::~UpdatableFuncPtr() {
 	ERR_FAIL_NULL(script);
 
-	if (list_element) {
-		MutexLock script_lock(script->func_ptrs_to_update_mutex);
-		list_element->erase();
-		list_element = nullptr;
+	if (previous) {
+		script->func_ptrs_to_update_lock.lock();
+		*previous = next;
+		if (next) {
+			next->previous = previous;
+		}
+		script->func_ptrs_to_update_lock.unlock();
 	}
 }
 
 void GDScript::_recurse_replace_function_ptrs(const HashMap<GDScriptFunction *, GDScriptFunction *> &p_replacements) const {
-	MutexLock lock(func_ptrs_to_update_mutex);
-	for (UpdatableFuncPtr *updatable : func_ptrs_to_update) {
+	func_ptrs_to_update_lock.lock();
+	for (UpdatableFuncPtr *updatable = func_ptrs_to_update; updatable; updatable = updatable->next) {
 		HashMap<GDScriptFunction *, GDScriptFunction *>::ConstIterator replacement = p_replacements.find(updatable->ptr);
 		if (replacement) {
 			updatable->ptr = replacement->value;
@@ -1421,6 +1430,7 @@ void GDScript::_recurse_replace_function_ptrs(const HashMap<GDScriptFunction *, 
 			updatable->ptr = nullptr;
 		}
 	}
+	func_ptrs_to_update_lock.unlock();
 
 	for (HashMap<StringName, Ref<GDScript>>::ConstIterator subscript = subclasses.begin(); subscript; ++subscript) {
 		subscript->value->_recurse_replace_function_ptrs(p_replacements);
@@ -1474,12 +1484,11 @@ void GDScript::clear() {
 
 	RBSet<GDScriptFunction *> functions_to_clear;
 
-	{
-		MutexLock lock(func_ptrs_to_update_mutex);
-		for (UpdatableFuncPtr *updatable : func_ptrs_to_update) {
-			updatable->ptr = nullptr;
-		}
+	func_ptrs_to_update_lock.lock();
+	for (UpdatableFuncPtr *updatable = func_ptrs_to_update; updatable; updatable = updatable->next) {
+		updatable->ptr = nullptr;
 	}
+	func_ptrs_to_update_lock.unlock();
 
 	for (const KeyValue<StringName, GDScriptFunction *> &E : member_functions) {
 		functions_to_clear.insert(E.value);
@@ -1553,9 +1562,14 @@ GDScript::~GDScript() {
 	destructing = true;
 
 	if (is_print_verbose_enabled()) {
-		MutexLock lock(func_ptrs_to_update_mutex);
-		if (!func_ptrs_to_update.is_empty()) {
-			print_line(vformat("GDScript: %d orphaned lambdas becoming invalid at destruction of script '%s'.", func_ptrs_to_update.size(), fully_qualified_name));
+		int orphaned = 0;
+		func_ptrs_to_update_lock.lock();
+		for (const UpdatableFuncPtr *updatable = func_ptrs_to_update; updatable; updatable = updatable->next) {
+			orphaned++;
+		}
+		func_ptrs_to_update_lock.unlock();
+		if (orphaned > 0) {
+			print_line(vformat("GDScript: %d orphaned lambdas becoming invalid at destruction of script '%s'.", orphaned, fully_qualified_name));
 		}
 	}
 
@@ -1569,13 +1583,12 @@ GDScript::~GDScript() {
 		script_list.remove_from_list();
 	}
 
-	{
-		// Lambdas can outlive the script, for example when they were the last ones using it.
-		MutexLock lock(func_ptrs_to_update_mutex);
-		for (UpdatableFuncPtr *updatable : func_ptrs_to_update) {
-			updatable->list_element = nullptr;
-		}
+	// Lambdas can outlive the script, for example when they were the last ones using it.
+	func_ptrs_to_update_lock.lock();
+	for (UpdatableFuncPtr *updatable = func_ptrs_to_update; updatable; updatable = updatable->next) {
+		updatable->previous = nullptr;
 	}
+	func_ptrs_to_update_lock.unlock();
 }
 
 //////////////////////////////
