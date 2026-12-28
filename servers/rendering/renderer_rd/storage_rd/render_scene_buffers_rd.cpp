@@ -492,6 +492,19 @@ Size2i RenderSceneBuffersRD::get_texture_slice_size(const StringName &p_context,
 	return named_texture.sizes[p_mipmap];
 }
 
+void RenderSceneBuffersRD::swap_textures(const StringName &p_context, const StringName &p_texture_name_a, const StringName &p_texture_name_b) {
+	NTKey key_a(p_context, p_texture_name_a);
+	NTKey key_b(p_context, p_texture_name_b);
+
+	ERR_FAIL_COND(!named_textures.has(key_a));
+	ERR_FAIL_COND(!named_textures.has(key_b));
+	if (key_a == key_b) {
+		return;
+	}
+
+	SWAP(named_textures[key_a], named_textures[key_b]);
+}
+
 void RenderSceneBuffersRD::clear_context(const StringName &p_context) {
 	Vector<NTKey> to_free; // free these
 
