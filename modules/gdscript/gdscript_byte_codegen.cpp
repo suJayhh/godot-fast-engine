@@ -1391,12 +1391,10 @@ void GDScriptByteCodeGenerator::write_call(const Address &p_target, const Addres
 		append(p_arguments[i]);
 	}
 	append(p_base);
-	CallTarget ct = get_call_target(p_target);
-	append(ct.target);
+	append(p_target); // `OPCODE_CALL` doesn't use it.
 	append(p_arguments.size());
 	append(p_function_name);
 	append(inline_cache_count++);
-	ct.cleanup();
 }
 
 void GDScriptByteCodeGenerator::write_super_call(const Address &p_target, const StringName &p_function_name, const Vector<Address> &p_arguments) {
@@ -1408,6 +1406,7 @@ void GDScriptByteCodeGenerator::write_super_call(const Address &p_target, const 
 	append(ct.target);
 	append(p_arguments.size());
 	append(p_function_name);
+	append(inline_cache_count++);
 	ct.cleanup();
 }
 
@@ -1726,12 +1725,10 @@ void GDScriptByteCodeGenerator::write_call_method_bind(const Address &p_target, 
 	for (int i = 0; i < p_arguments.size(); i++) {
 		append(p_arguments[i]);
 	}
-	CallTarget ct = get_call_target(p_target);
 	append(p_base);
-	append(ct.target);
+	append(p_target); // `OPCODE_CALL_METHOD_BIND` doesn't use it.
 	append(p_arguments.size());
 	append(p_method);
-	ct.cleanup();
 }
 
 void GDScriptByteCodeGenerator::write_call_method_bind_validated(const Address &p_target, const Address &p_base, MethodBind *p_method, const Vector<Address> &p_arguments) {
@@ -1746,7 +1743,8 @@ void GDScriptByteCodeGenerator::write_call_method_bind_validated(const Address &
 		return_type = return_info.type;
 	}
 
-	CallTarget ct = get_call_target(p_target, return_type);
+	// The target of a method which doesn't return anything is only set to null, if there's one.
+	CallTarget ct = has_return ? get_call_target(p_target, return_type) : CallTarget(p_target, false, this);
 
 	if (has_return) {
 		Variant::Type temp_type = temporaries[ct.target.address].type;
@@ -1775,12 +1773,10 @@ void GDScriptByteCodeGenerator::write_call_self(const Address &p_target, const S
 		append(p_arguments[i]);
 	}
 	append(GDScriptFunction::ADDR_SELF);
-	CallTarget ct = get_call_target(p_target);
-	append(ct.target);
+	append(p_target); // `OPCODE_CALL` doesn't use it.
 	append(p_arguments.size());
 	append(p_function_name);
 	append(inline_cache_count++);
-	ct.cleanup();
 }
 
 void GDScriptByteCodeGenerator::write_call_self_async(const Address &p_target, const StringName &p_function_name, const Vector<Address> &p_arguments) {
@@ -1803,12 +1799,10 @@ void GDScriptByteCodeGenerator::write_call_script_function(const Address &p_targ
 		append(p_arguments[i]);
 	}
 	append(p_base);
-	CallTarget ct = get_call_target(p_target);
-	append(ct.target);
+	append(p_target); // `OPCODE_CALL` doesn't use it.
 	append(p_arguments.size());
 	append(p_function_name);
 	append(inline_cache_count++);
-	ct.cleanup();
 }
 
 void GDScriptByteCodeGenerator::write_lambda(const Address &p_target, GDScriptFunction *p_function, const Vector<Address> &p_captures, bool p_use_self) {

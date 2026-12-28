@@ -1370,6 +1370,11 @@ void Variant::zero() {
 }
 
 void Variant::_clear_internal() {
+	if (type == OBJECT) { // The most common one.
+		_get_obj().unref();
+		return;
+	}
+
 	switch (type) {
 		case STRING: {
 			reinterpret_cast<String *>(_data._mem)->~String();
@@ -1418,9 +1423,6 @@ void Variant::_clear_internal() {
 		} break;
 		case NODE_PATH: {
 			reinterpret_cast<NodePath *>(_data._mem)->~NodePath();
-		} break;
-		case OBJECT: {
-			_get_obj().unref();
 		} break;
 		case RID: {
 			// Not much need probably.

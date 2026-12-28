@@ -459,6 +459,38 @@ void GDScriptFunction::InlineCache::add_class_call(const GDScript *p_script, con
 	_add(entry);
 }
 
+void GDScriptFunction::InlineCache::add_super_call(const GDScript *p_script, const StringName &p_name) {
+	if (!_can_add() || !p_script->_use_layout()) {
+		return;
+	}
+
+	Entry entry;
+	entry.layout_id = p_script->layout_id;
+	entry.function = _find_function(p_script->base.ptr(), p_name);
+	if (entry.function) {
+		entry.kind = Entry::SCRIPT_FUNCTION;
+	} else {
+		const GDScript *root = p_script;
+		while (root->base.is_valid()) {
+			root = root->base.ptr();
+		}
+		if (root->native.is_null() || p_name == GDScriptLanguage::get_singleton()->strings._init) {
+			return;
+		}
+		const StringName &native_class = root->native->get_name();
+		const ClassDB::APIType api_type = ClassDB::get_api_type(native_class);
+		if (api_type == ClassDB::API_EXTENSION || api_type == ClassDB::API_EDITOR_EXTENSION) {
+			return; // Can go away if the extension is reloaded.
+		}
+		entry.kind = Entry::NATIVE_METHOD;
+		entry.method = ClassDB::get_method(native_class, p_name);
+		if (!entry.method) {
+			return;
+		}
+	}
+	_add(entry);
+}
+
 // Whether there's nothing special about passing a value of this type to a validated call.
 static bool _is_plain_value_type(Variant::Type p_type) {
 	return p_type != Variant::NIL && p_type < Variant::OBJECT;

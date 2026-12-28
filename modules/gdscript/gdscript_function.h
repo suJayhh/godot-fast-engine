@@ -443,6 +443,8 @@ public:
 		// For calling something of the class itself, which is a static function or a method like `new()`.
 		_FORCE_INLINE_ const Entry *find_class_call(const GDScript *p_script) const;
 		void add_class_call(const GDScript *p_script, const StringName &p_name);
+		// For calling a function of the base class. The script has to be the one with the call. Use `find_class_call()` to find it.
+		void add_super_call(const GDScript *p_script, const StringName &p_name);
 		void add_get_native(const Object *p_object, const StringName &p_name);
 		void add_set_native(const Object *p_object, const StringName &p_name);
 		_FORCE_INLINE_ const BuiltinMethod *find_builtin_method(Variant::Type p_type, const Variant **p_args, int p_argcount) const;
