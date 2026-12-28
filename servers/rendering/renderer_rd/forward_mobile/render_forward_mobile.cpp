@@ -1042,7 +1042,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		global_pipeline_data_required.use_separate_post_pass = true;
 	}
 
-	_update_dirty_geometry_pipelines();
+	_update_dirty_geometry_pipelines(*p_render_data->instances);
 
 	p_render_data->scene_data->emissive_exposure_normalization = -1.0;
 
@@ -2196,7 +2196,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 	RenderList *rl = &render_list[p_render_list];
 
 	// Parse any updates on our geometry, updates surface caches and such
-	_update_dirty_geometry_instances();
+	_update_dirty_geometry_instances(*p_render_data->instances);
 
 	if (!p_append) {
 		rl->clear();
@@ -3523,18 +3523,38 @@ void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(Geometr
 	}
 }
 
-void RenderForwardMobile::_update_dirty_geometry_instances() {
+void RenderForwardMobile::_update_dirty_geometry_instances(const PagedArray<RenderGeometryInstance *> &p_instances) {
 	while (geometry_instance_dirty_list.first()) {
 		_geometry_instance_update(geometry_instance_dirty_list.first()->self());
 	}
 
-	_update_dirty_geometry_pipelines();
+	_update_dirty_geometry_pipelines(p_instances);
 }
 
-void RenderForwardMobile::_update_dirty_geometry_pipelines() {
-	if (global_pipeline_data_required.key != global_pipeline_data_compiled.key) {
-		// Go through the entire list of surfaces and compile pipelines for everything again.
-		ProcessedSurfacePipelines processed;
+void RenderForwardMobile::_update_dirty_geometry_pipelines(const PagedArray<RenderGeometryInstance *> &p_instances) {
+	// If the requirements changed, compile pipelines for everything again. Otherwise, only for the dirty list.
+	const bool update_all = global_pipeline_data_required.key != global_pipeline_data_compiled.key;
+	if (!update_all && !geometry_surface_compilation_dirty_list.first()) {
+		return;
+	}
+
+	ProcessedSurfacePipelines processed;
+
+	// Start with the instances that are about to be drawn, as that has to wait for their pipelines, but not for the ones of everything else.
+	for (uint64_t i = 0; i < p_instances.size(); i++) {
+		GeometryInstanceSurfaceDataCache *surface_cache = static_cast<GeometryInstanceForwardMobile *>(p_instances[i])->surface_caches;
+		for (; surface_cache != nullptr; surface_cache = surface_cache->next) {
+			const bool is_dirty = surface_cache->compilation_dirty_element.in_list();
+			if (update_all || is_dirty) {
+				_mesh_generate_all_pipelines_for_surface_cache(surface_cache, global_pipeline_data_required, processed);
+			}
+			if (is_dirty) {
+				surface_cache->compilation_dirty_element.remove_from_list();
+			}
+		}
+	}
+
+	if (update_all) {
 		SelfList<GeometryInstanceSurfaceDataCache> *list = geometry_surface_compilation_all_list.first();
 		while (list != nullptr) {
 			GeometryInstanceSurfaceDataCache *surface_cache = list->self();
@@ -3550,12 +3570,6 @@ void RenderForwardMobile::_update_dirty_geometry_pipelines() {
 
 		global_pipeline_data_compiled.key = global_pipeline_data_required.key;
 	} else {
-		// Compile pipelines only for the dirty list.
-		if (!geometry_surface_compilation_dirty_list.first()) {
-			return;
-		}
-
-		ProcessedSurfacePipelines processed;
 		while (geometry_surface_compilation_dirty_list.first() != nullptr) {
 			GeometryInstanceSurfaceDataCache *surface_cache = geometry_surface_compilation_dirty_list.first()->self();
 			_mesh_generate_all_pipelines_for_surface_cache(surface_cache, global_pipeline_data_compiled, processed);
