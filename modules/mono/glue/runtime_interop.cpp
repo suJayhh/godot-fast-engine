@@ -126,7 +126,7 @@ GCHandleIntPtr godotsharp_internal_object_get_associated_gchandle(Object *p_ptr)
 	void *data = CSharpLanguage::get_existing_instance_binding(p_ptr);
 
 	if (data) {
-		CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
+		CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(data);
 		if (script_binding.inited) {
 			MonoGCHandleData &gchandle = script_binding.gchandle;
 			return !gchandle.is_released() ? gchandle.get_intptr() : GCHandleIntPtr{ nullptr };
@@ -155,7 +155,7 @@ void godotsharp_internal_object_disposed(Object *p_ptr, GCHandleIntPtr p_gchandl
 	void *data = CSharpLanguage::get_existing_instance_binding(p_ptr);
 
 	if (data) {
-		CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
+		CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(data);
 		if (script_binding.inited) {
 			if (!script_binding.gchandle.is_released()) {
 				CSharpLanguage::release_binding_gchandle_thread_safe(p_gchandle_to_free, script_binding);
@@ -202,7 +202,7 @@ void godotsharp_internal_refcounted_disposed(Object *p_ptr, GCHandleIntPtr p_gch
 		void *data = CSharpLanguage::get_existing_instance_binding(rc);
 
 		if (data) {
-			CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
+			CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(data);
 			if (script_binding.inited) {
 				if (!script_binding.gchandle.is_released()) {
 					if (rc->get_reference_count() == 1 && script_binding.gchandle.is_weak()) {
@@ -248,7 +248,7 @@ GCHandleIntPtr godotsharp_internal_unmanaged_get_instance_binding_managed(Object
 
 	void *data = CSharpLanguage::get_instance_binding_with_setup(p_unmanaged);
 	ERR_FAIL_NULL_V(data, { nullptr });
-	CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->value();
+	CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(data);
 	ERR_FAIL_COND_V(!script_binding.inited, { nullptr });
 
 	return script_binding.gchandle.get_intptr();
@@ -261,7 +261,7 @@ GCHandleIntPtr godotsharp_internal_unmanaged_instance_binding_create_managed(Obj
 
 	void *data = CSharpLanguage::get_instance_binding_with_setup(p_unmanaged);
 	ERR_FAIL_NULL_V(data, { nullptr });
-	CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->value();
+	CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(data);
 	ERR_FAIL_COND_V(!script_binding.inited, { nullptr });
 
 	MonoGCHandleData &gchandle = script_binding.gchandle;
