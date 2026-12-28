@@ -28,8 +28,41 @@
 // Peter Van Sandt, Yannis Chronis, Jignesh M. Patel. Efficiently Searching In-Memory Sorted Arrays: Revenge of the Interpolation Search? 2019
 // Hugues Hoppe. New Quadric Metric for Simplifying Meshes with Appearance Attributes. 1999
 // Hugues Hoppe, Steve Marschner. Efficient Minimization of New Quadric Metric for Simplifying Meshes with Appearance Attributes. 2000
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_shufflevector)
+#define VECTOR_FLOAT4
+#endif
+#endif
+
 namespace meshopt
 {
+
+// some passes access vertices in an order that is unrelated to their order in memory; loading the upcoming ones early avoids waiting for each of them
+static inline void prefetch(const void* data)
+{
+#if defined(__GNUC__) || defined(__clang__)
+	__builtin_prefetch(data);
+#else
+	(void)data;
+#endif
+}
+
+
+#ifdef VECTOR_FLOAT4
+typedef float float4 __attribute__((vector_size(16)));
+
+static inline float4 load4(const float* data)
+{
+	float4 result;
+	memcpy(&result, data, sizeof(result));
+	return result;
+}
+
+static inline void store4(float* data, float4 value)
+{
+	memcpy(data, &value, sizeof(value));
+}
+#endif
 
 struct EdgeAdjacency
 {
@@ -241,6 +274,37 @@ static void buildPositionRemap(unsigned int* remap, unsigned int* wedge, const f
 
 static unsigned int* buildSparseRemap(unsigned int* indices, size_t index_count, size_t vertex_count, size_t* out_vertex_count, meshopt_Allocator& allocator)
 {
+	// when most vertices may be used, a direct table from sparse to dense index is faster than hashing
+	if (vertex_count / 4 <= index_count)
+	{
+		unsigned int* remap = allocator.allocate<unsigned int>(vertex_count < index_count ? vertex_count : index_count);
+		unsigned int* revremap = allocator.allocate<unsigned int>(vertex_count);
+		memset(revremap, -1, vertex_count * sizeof(unsigned int));
+
+		size_t offset = 0;
+
+		for (size_t i = 0; i < index_count; ++i)
+		{
+			unsigned int index = indices[i];
+			assert(index < vertex_count);
+
+			if (revremap[index] == ~0u)
+			{
+				remap[offset] = index;
+				revremap[index] = unsigned(offset);
+				offset++;
+			}
+
+			indices[i] = revremap[index];
+		}
+
+		allocator.deallocate(revremap);
+
+		*out_vertex_count = offset;
+
+		return remap;
+	}
+
 	// use a bit set to compute the precise number of unique vertices
 	unsigned char* filter = allocator.allocate<unsigned char>((vertex_count + 7) / 8);
 
@@ -602,7 +666,7 @@ static float rescalePositions(Vector3* result, const float* vertex_positions_dat
 	return extent;
 }
 
-static void rescaleAttributes(float* result, const float* vertex_attributes_data, size_t vertex_count, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, const unsigned int* attribute_remap, const unsigned int* sparse_remap)
+static void rescaleAttributes(float* result, const float* vertex_attributes_data, size_t vertex_count, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, size_t attribute_stride, const unsigned int* attribute_remap, const unsigned int* sparse_remap)
 {
 	size_t vertex_attributes_stride_float = vertex_attributes_stride / sizeof(float);
 
@@ -615,12 +679,15 @@ static void rescaleAttributes(float* result, const float* vertex_attributes_data
 			unsigned int rk = attribute_remap[k];
 			float a = vertex_attributes_data[ri * vertex_attributes_stride_float + rk];
 
-			result[i * attribute_count + k] = a * attribute_weights[rk];
+			result[i * attribute_stride + k] = a * attribute_weights[rk];
 		}
+
+		for (size_t k = attribute_count; k < attribute_stride; ++k)
+			result[i * attribute_stride + k] = 0.f;
 	}
 }
 
-static void finalizeVertices(float* vertex_positions_data, size_t vertex_positions_stride, float* vertex_attributes_data, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, size_t vertex_count, const Vector3* vertex_positions, const float* vertex_attributes, const unsigned int* sparse_remap, const unsigned int* attribute_remap, float vertex_scale, const float* vertex_offset, const unsigned char* vertex_kind, const unsigned char* vertex_update, const unsigned char* vertex_lock)
+static void finalizeVertices(float* vertex_positions_data, size_t vertex_positions_stride, float* vertex_attributes_data, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, size_t attribute_stride, size_t vertex_count, const Vector3* vertex_positions, const float* vertex_attributes, const unsigned int* sparse_remap, const unsigned int* attribute_remap, float vertex_scale, const float* vertex_offset, const unsigned char* vertex_kind, const unsigned char* vertex_update, const unsigned char* vertex_lock)
 {
 	size_t vertex_positions_stride_float = vertex_positions_stride / sizeof(float);
 	size_t vertex_attributes_stride_float = vertex_attributes_stride / sizeof(float);
@@ -649,7 +716,7 @@ static void finalizeVertices(float* vertex_positions_data, size_t vertex_positio
 
 		if (attribute_count)
 		{
-			const float* sa = vertex_attributes + i * attribute_count;
+			const float* sa = vertex_attributes + i * attribute_stride;
 			float* va = vertex_attributes_data + ri * vertex_attributes_stride_float;
 
 			for (size_t k = 0; k < attribute_count; ++k)
@@ -678,6 +745,19 @@ struct QuadricGrad
 	// gx*x + gy*y + gz*z + gw
 	float gx, gy, gz, gw;
 };
+
+// gradients are stored for groups of attributes with each component stored together, so that a group can be processed with SIMD
+static const size_t kAttributeGroup = 4;
+
+struct QuadricGradGroup
+{
+	float gx[kAttributeGroup], gy[kAttributeGroup], gz[kAttributeGroup], gw[kAttributeGroup];
+};
+
+static size_t attributeGroups(size_t attribute_count)
+{
+	return (attribute_count + kAttributeGroup - 1) / kAttributeGroup;
+}
 
 struct Reservoir
 {
@@ -736,15 +816,22 @@ static void quadricAdd(QuadricGrad& G, const QuadricGrad& R)
 	G.gw += R.gw;
 }
 
-static void quadricAdd(QuadricGrad* G, const QuadricGrad* R, size_t attribute_count)
+static void quadricAdd(QuadricGradGroup& G, const QuadricGradGroup& R)
 {
-	for (size_t k = 0; k < attribute_count; ++k)
-	{
-		G[k].gx += R[k].gx;
-		G[k].gy += R[k].gy;
-		G[k].gz += R[k].gz;
-		G[k].gw += R[k].gw;
-	}
+	for (size_t j = 0; j < kAttributeGroup; ++j)
+		G.gx[j] += R.gx[j];
+	for (size_t j = 0; j < kAttributeGroup; ++j)
+		G.gy[j] += R.gy[j];
+	for (size_t j = 0; j < kAttributeGroup; ++j)
+		G.gz[j] += R.gz[j];
+	for (size_t j = 0; j < kAttributeGroup; ++j)
+		G.gw[j] += R.gw[j];
+}
+
+static void quadricAdd(QuadricGradGroup* G, const QuadricGradGroup* R, size_t group_count)
+{
+	for (size_t k = 0; k < group_count; ++k)
+		quadricAdd(G[k], R[k]);
 }
 
 static float quadricEval(const Quadric& Q, const Vector3& v)
@@ -781,18 +868,35 @@ static float quadricError(const Quadric& Q, const Vector3& v)
 	return fabsf(r) * s;
 }
 
-static float quadricError(const Quadric& Q, const QuadricGrad* G, size_t attribute_count, const Vector3& v, const float* va)
+static float quadricError(const Quadric& Q, const QuadricGradGroup* G, size_t attribute_count, const Vector3& v, const float* va)
 {
 	float r = quadricEval(Q, v);
 
 	// see quadricFromAttributes for general derivation; here we need to add the parts of (eval(pos) - attr)^2 that depend on attr
+#ifdef VECTOR_FLOAT4
+	for (size_t k = 0; k < attribute_count; k += kAttributeGroup, ++G)
+	{
+		float4 a = load4(va + k);
+		float4 g = v.x * load4(G->gx) + v.y * load4(G->gy) + v.z * load4(G->gz) + load4(G->gw);
+		float4 t = a * (a * Q.w - 2 * g);
+
+		// note: unused attributes in the last group are zero and don't contribute to the sum
+		r = r + t[0] + t[1] + t[2];
+		if (attribute_count - k > 3)
+			r += t[3];
+	}
+#else
 	for (size_t k = 0; k < attribute_count; ++k)
 	{
+		const QuadricGradGroup& Gk = G[k / kAttributeGroup];
+		size_t j = k % kAttributeGroup;
+
 		float a = va[k];
-		float g = v.x * G[k].gx + v.y * G[k].gy + v.z * G[k].gz + G[k].gw;
+		float g = v.x * Gk.gx[j] + v.y * Gk.gy[j] + v.z * Gk.gz[j] + Gk.gw[j];
 
 		r += a * (a * Q.w - 2 * g);
 	}
+#endif
 
 	// note: unlike position error, we do not normalize by Q.w to retain edge scaling as described in quadricFromAttributes
 	return fabsf(r);
@@ -867,7 +971,7 @@ static void quadricFromTriangleEdge(Quadric& Q, const Vector3& p0, const Vector3
 	quadricFromPlane(Q, perp.x, perp.y, perp.z, -distance, length * weight);
 }
 
-static void quadricFromAttributes(Quadric& Q, QuadricGrad* G, const Vector3& p0, const Vector3& p1, const Vector3& p2, const float* va0, const float* va1, const float* va2, size_t attribute_count)
+static void quadricFromAttributes(Quadric& Q, QuadricGradGroup* G, const Vector3& p0, const Vector3& p1, const Vector3& p2, const float* va0, const float* va1, const float* va2, size_t attribute_count)
 {
 	// for each attribute we want to encode the following function into the quadric:
 	// (eval(pos) - attr)^2
@@ -913,6 +1017,53 @@ static void quadricFromAttributes(Quadric& Q, QuadricGrad* G, const Vector3& p0,
 
 	Q.w = w;
 
+#ifdef VECTOR_FLOAT4
+	float4 Qd = {}; // a00, a11, a22, c
+	float4 Qo = {}; // a10, a20, a21
+	float4 Qb = {}; // b0, b1, b2
+
+	for (size_t k = 0; k < attribute_count; k += kAttributeGroup, ++G)
+	{
+		float4 a0 = load4(va0 + k);
+		float4 a10 = load4(va1 + k) - a0;
+		float4 a20 = load4(va2 + k) - a0;
+
+		// compute gradients of eval(pos) for x/y/z/w, see below
+		float4 gx = gx1 * a10 + gx2 * a20;
+		float4 gy = gy1 * a10 + gy2 * a20;
+		float4 gz = gz1 * a10 + gz2 * a20;
+		float4 gw = a0 - p0.x * gx - p0.y * gy - p0.z * gz;
+
+		store4(G->gx, w * gx);
+		store4(G->gy, w * gy);
+		store4(G->gz, w * gz);
+		store4(G->gw, w * gw);
+
+		// transpose to get x/y/z/w for each attribute
+		float4 xy01 = __builtin_shufflevector(gx, gy, 0, 4, 1, 5);
+		float4 xy23 = __builtin_shufflevector(gx, gy, 2, 6, 3, 7);
+		float4 zw01 = __builtin_shufflevector(gz, gw, 0, 4, 1, 5);
+		float4 zw23 = __builtin_shufflevector(gz, gw, 2, 6, 3, 7);
+
+		float4 g[kAttributeGroup] = {
+		    __builtin_shufflevector(xy01, zw01, 0, 1, 4, 5),
+		    __builtin_shufflevector(xy01, zw01, 2, 3, 6, 7),
+		    __builtin_shufflevector(xy23, zw23, 0, 1, 4, 5),
+		    __builtin_shufflevector(xy23, zw23, 2, 3, 6, 7),
+		};
+
+		for (size_t j = 0; j < kAttributeGroup && j < attribute_count - k; ++j)
+		{
+			Qd += w * (g[j] * g[j]);
+			Qo += w * (__builtin_shufflevector(g[j], g[j], 1, 2, 2, 3) * __builtin_shufflevector(g[j], g[j], 0, 0, 1, 3));
+			Qb += w * (g[j] * g[j][3]);
+		}
+	}
+
+	Q.a00 = Qd[0], Q.a11 = Qd[1], Q.a22 = Qd[2], Q.c = Qd[3];
+	Q.a10 = Qo[0], Q.a20 = Qo[1], Q.a21 = Qo[2];
+	Q.b0 = Qb[0], Q.b1 = Qb[1], Q.b2 = Qb[2];
+#else
 	for (size_t k = 0; k < attribute_count; ++k)
 	{
 		float a0 = va0[k], a1 = va1[k], a2 = va2[k];
@@ -942,11 +1093,18 @@ static void quadricFromAttributes(Quadric& Q, QuadricGrad* G, const Vector3& p0,
 		Q.c += w * (gw * gw);
 
 		// the only remaining sum components are ones that depend on attr; these will be addded during error evaluation, see quadricError
-		G[k].gx = w * gx;
-		G[k].gy = w * gy;
-		G[k].gz = w * gz;
-		G[k].gw = w * gw;
+		QuadricGradGroup& Gk = G[k / kAttributeGroup];
+		size_t j = k % kAttributeGroup;
+
+		if (j == 0)
+			memset(&Gk, 0, sizeof(QuadricGradGroup));
+
+		Gk.gx[j] = w * gx;
+		Gk.gy[j] = w * gy;
+		Gk.gz[j] = w * gz;
+		Gk.gw[j] = w * gw;
 	}
+#endif
 }
 
 static void quadricVolumeGradient(QuadricGrad& G, const Vector3& p0, const Vector3& p1, const Vector3& p2)
@@ -1021,7 +1179,7 @@ static bool quadricSolve(Vector3& p, const Quadric& Q, const QuadricGrad& GV)
 	return fabsf(d0) > eps && fabsf(d1) > eps && fabsf(d2) > eps;
 }
 
-static void quadricReduceAttributes(Quadric& Q, const Quadric& A, const QuadricGrad* G, size_t attribute_count)
+static void quadricReduceAttributes(Quadric& Q, const Quadric& A, const QuadricGradGroup* G, size_t attribute_count)
 {
 	// update vertex quadric with attribute quadric; multiply by vertex weight to minimize normalized error
 	Q.a00 += A.a00 * Q.w;
@@ -1039,7 +1197,9 @@ static void quadricReduceAttributes(Quadric& Q, const Quadric& A, const QuadricG
 	// update linear system based on attribute gradients (BB^T/a)
 	for (size_t k = 0; k < attribute_count; ++k)
 	{
-		const QuadricGrad& g = G[k];
+		const QuadricGradGroup& Gk = G[k / kAttributeGroup];
+		size_t j = k % kAttributeGroup;
+		QuadricGrad g = {Gk.gx[j], Gk.gy[j], Gk.gz[j], Gk.gw[j]};
 
 		Q.a00 -= (g.gx * g.gx) * iaw;
 		Q.a11 -= (g.gy * g.gy) * iaw;
@@ -1156,8 +1316,11 @@ static void fillEdgeQuadrics(Quadric* vertex_quadrics, const unsigned int* indic
 	}
 }
 
-static void fillAttributeQuadrics(Quadric* attribute_quadrics, QuadricGrad* attribute_gradients, const unsigned int* indices, size_t index_count, const Vector3* vertex_positions, const float* vertex_attributes, size_t attribute_count)
+static void fillAttributeQuadrics(Quadric* attribute_quadrics, QuadricGradGroup* attribute_gradients, const unsigned int* indices, size_t index_count, const Vector3* vertex_positions, const float* vertex_attributes, size_t attribute_count)
 {
+	size_t group_count = attributeGroups(attribute_count);
+	size_t attribute_stride = group_count * kAttributeGroup;
+
 	for (size_t i = 0; i < index_count; i += 3)
 	{
 		unsigned int i0 = indices[i + 0];
@@ -1165,16 +1328,16 @@ static void fillAttributeQuadrics(Quadric* attribute_quadrics, QuadricGrad* attr
 		unsigned int i2 = indices[i + 2];
 
 		Quadric QA;
-		QuadricGrad G[kMaxAttributes];
-		quadricFromAttributes(QA, G, vertex_positions[i0], vertex_positions[i1], vertex_positions[i2], &vertex_attributes[i0 * attribute_count], &vertex_attributes[i1 * attribute_count], &vertex_attributes[i2 * attribute_count], attribute_count);
+		QuadricGradGroup G[kMaxAttributes / kAttributeGroup];
+		quadricFromAttributes(QA, G, vertex_positions[i0], vertex_positions[i1], vertex_positions[i2], &vertex_attributes[i0 * attribute_stride], &vertex_attributes[i1 * attribute_stride], &vertex_attributes[i2 * attribute_stride], attribute_count);
 
 		quadricAdd(attribute_quadrics[i0], QA);
 		quadricAdd(attribute_quadrics[i1], QA);
 		quadricAdd(attribute_quadrics[i2], QA);
 
-		quadricAdd(&attribute_gradients[i0 * attribute_count], G, attribute_count);
-		quadricAdd(&attribute_gradients[i1 * attribute_count], G, attribute_count);
-		quadricAdd(&attribute_gradients[i2 * attribute_count], G, attribute_count);
+		quadricAdd(&attribute_gradients[i0 * group_count], G, group_count);
+		quadricAdd(&attribute_gradients[i1 * group_count], G, group_count);
+		quadricAdd(&attribute_gradients[i2 * group_count], G, group_count);
 	}
 }
 
@@ -1371,8 +1534,11 @@ static size_t pickEdgeCollapses(Collapse* collapses, size_t collapse_capacity, c
 	return collapse_count;
 }
 
-static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const Vector3* vertex_positions, const float* vertex_attributes, const Quadric* vertex_quadrics, const Quadric* attribute_quadrics, const QuadricGrad* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback)
+static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const Vector3* vertex_positions, const float* vertex_attributes, const Quadric* vertex_quadrics, const Quadric* attribute_quadrics, const QuadricGradGroup* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback)
 {
+	size_t group_count = attributeGroups(attribute_count);
+	size_t attribute_stride = group_count * kAttributeGroup;
+
 	for (size_t i = 0; i < collapse_count; ++i)
 	{
 		Collapse& c = collapses[i];
@@ -1390,8 +1556,8 @@ static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const 
 
 		if (attribute_count)
 		{
-			ei += quadricError(attribute_quadrics[i0], &attribute_gradients[i0 * attribute_count], attribute_count, vertex_positions[i1], &vertex_attributes[i1 * attribute_count]);
-			ej += bidi ? quadricError(attribute_quadrics[i1], &attribute_gradients[i1 * attribute_count], attribute_count, vertex_positions[i0], &vertex_attributes[i0 * attribute_count]) : 0;
+			ei += quadricError(attribute_quadrics[i0], &attribute_gradients[i0 * group_count], attribute_count, vertex_positions[i1], &vertex_attributes[i1 * attribute_stride]);
+			ej += bidi ? quadricError(attribute_quadrics[i1], &attribute_gradients[i1 * group_count], attribute_count, vertex_positions[i0], &vertex_attributes[i0 * attribute_stride]) : 0;
 
 			// seam edges need to aggregate attribute errors between primary and secondary edges, as attribute quadrics are separate
 			if (vertex_kind[i0] == Kind_Seam)
@@ -1406,8 +1572,8 @@ static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const 
 				// note: this should never happen due to the assertion above, but when disabled if we ever hit this case we'll get a memory safety issue; for now play it safe
 				s1 = (s1 != ~0u) ? s1 : wedge[i1];
 
-				ei += quadricError(attribute_quadrics[s0], &attribute_gradients[s0 * attribute_count], attribute_count, vertex_positions[s1], &vertex_attributes[s1 * attribute_count]);
-				ej += bidi ? quadricError(attribute_quadrics[s1], &attribute_gradients[s1 * attribute_count], attribute_count, vertex_positions[s0], &vertex_attributes[s0 * attribute_count]) : 0;
+				ei += quadricError(attribute_quadrics[s0], &attribute_gradients[s0 * group_count], attribute_count, vertex_positions[s1], &vertex_attributes[s1 * attribute_stride]);
+				ej += bidi ? quadricError(attribute_quadrics[s1], &attribute_gradients[s1 * group_count], attribute_count, vertex_positions[s0], &vertex_attributes[s0 * attribute_stride]) : 0;
 			}
 			else
 			{
@@ -1417,7 +1583,7 @@ static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const 
 					{
 						unsigned int t = getComplexTarget(v, i1, remap, loop, loopback);
 
-						ei += quadricError(attribute_quadrics[v], &attribute_gradients[v * attribute_count], attribute_count, vertex_positions[t], &vertex_attributes[t * attribute_count]);
+						ei += quadricError(attribute_quadrics[v], &attribute_gradients[v * group_count], attribute_count, vertex_positions[t], &vertex_attributes[t * attribute_stride]);
 					}
 
 				if (vertex_kind[i1] == Kind_Complex && bidi)
@@ -1425,7 +1591,7 @@ static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const 
 					{
 						unsigned int t = getComplexTarget(v, i0, remap, loop, loopback);
 
-						ej += quadricError(attribute_quadrics[v], &attribute_gradients[v * attribute_count], attribute_count, vertex_positions[t], &vertex_attributes[t * attribute_count]);
+						ej += quadricError(attribute_quadrics[v], &attribute_gradients[v * group_count], attribute_count, vertex_positions[t], &vertex_attributes[t * attribute_stride]);
 					}
 			}
 		}
@@ -1495,6 +1661,8 @@ static void sortEdgeCollapses(unsigned int* sort_order, const Collapse* collapse
 	}
 }
 
+static const size_t kPrefetch = 8;
+
 static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float& result_error)
 {
 	size_t edge_collapses = 0;
@@ -1510,6 +1678,27 @@ static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* 
 
 	for (size_t i = 0; i < collapse_count; ++i)
 	{
+		// load the data for the following collapses in stages, as each stage needs data from the previous one
+		if (i + kPrefetch * 4 < collapse_count)
+		{
+			prefetch(&collapses[collapse_order[i + kPrefetch * 4]]);
+
+			const Collapse& c3 = collapses[collapse_order[i + kPrefetch * 3]];
+			prefetch(&remap[c3.v0]);
+			prefetch(&remap[c3.v1]);
+			prefetch(&vertex_kind[c3.v0]);
+
+			const Collapse& c2 = collapses[collapse_order[i + kPrefetch * 2]];
+			prefetch(&adjacency.offsets[remap[c2.v0]]);
+			prefetch(&collapse_locked[remap[c2.v0]]);
+			prefetch(&collapse_locked[remap[c2.v1]]);
+			prefetch(&vertex_positions[remap[c2.v0]]);
+			prefetch(&vertex_positions[remap[c2.v1]]);
+
+			const Collapse& c1 = collapses[collapse_order[i + kPrefetch]];
+			prefetch(&adjacency.data[adjacency.offsets[remap[c1.v0]]]);
+		}
+
 		const Collapse& c = collapses[collapse_order[i]];
 
 		TRACESTATS(0);
@@ -1635,7 +1824,7 @@ static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* 
 	return edge_collapses;
 }
 
-static void updateQuadrics(const unsigned int* collapse_remap, size_t vertex_count, Quadric* vertex_quadrics, QuadricGrad* volume_gradients, Quadric* attribute_quadrics, QuadricGrad* attribute_gradients, size_t attribute_count, const Vector3* vertex_positions, const unsigned int* remap, float& vertex_error)
+static void updateQuadrics(const unsigned int* collapse_remap, size_t vertex_count, Quadric* vertex_quadrics, QuadricGrad* volume_gradients, Quadric* attribute_quadrics, QuadricGradGroup* attribute_gradients, size_t group_count, const Vector3* vertex_positions, const unsigned int* remap, float& vertex_error)
 {
 	for (size_t i = 0; i < vertex_count; ++i)
 	{
@@ -1657,10 +1846,10 @@ static void updateQuadrics(const unsigned int* collapse_remap, size_t vertex_cou
 				quadricAdd(volume_gradients[r1], volume_gradients[r0]);
 		}
 
-		if (attribute_count)
+		if (group_count)
 		{
 			quadricAdd(attribute_quadrics[i1], attribute_quadrics[i0]);
-			quadricAdd(&attribute_gradients[i1 * attribute_count], &attribute_gradients[i0 * attribute_count], attribute_count);
+			quadricAdd(&attribute_gradients[i1 * group_count], &attribute_gradients[i0 * group_count], group_count);
 
 			if (i0 == r0)
 			{
@@ -1672,7 +1861,7 @@ static void updateQuadrics(const unsigned int* collapse_remap, size_t vertex_cou
 	}
 }
 
-static void solvePositions(Vector3* vertex_positions, size_t vertex_count, const Quadric* vertex_quadrics, const QuadricGrad* volume_gradients, const Quadric* attribute_quadrics, const QuadricGrad* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const EdgeAdjacency& adjacency, const unsigned char* vertex_kind, const unsigned char* vertex_update)
+static void solvePositions(Vector3* vertex_positions, size_t vertex_count, const Quadric* vertex_quadrics, const QuadricGrad* volume_gradients, const Quadric* attribute_quadrics, const QuadricGradGroup* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const EdgeAdjacency& adjacency, const unsigned char* vertex_kind, const unsigned char* vertex_update)
 {
 #if TRACE
 	size_t stats[6] = {};
@@ -1712,7 +1901,7 @@ static void solvePositions(Vector3* vertex_positions, size_t vertex_count, const
 			unsigned int v = unsigned(i);
 			do
 			{
-				quadricReduceAttributes(Q, attribute_quadrics[v], &attribute_gradients[v * attribute_count], attribute_count);
+				quadricReduceAttributes(Q, attribute_quadrics[v], &attribute_gradients[v * attributeGroups(attribute_count)], attribute_count);
 				v = wedge[v];
 			} while (v != i);
 
@@ -1762,8 +1951,11 @@ static void solvePositions(Vector3* vertex_positions, size_t vertex_count, const
 #endif
 }
 
-static void solveAttributes(Vector3* vertex_positions, float* vertex_attributes, size_t vertex_count, const Quadric* attribute_quadrics, const QuadricGrad* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned char* vertex_update)
+static void solveAttributes(Vector3* vertex_positions, float* vertex_attributes, size_t vertex_count, const Quadric* attribute_quadrics, const QuadricGradGroup* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned char* vertex_update)
 {
+	size_t group_count = attributeGroups(attribute_count);
+	size_t attribute_stride = group_count * kAttributeGroup;
+
 	for (size_t i = 0; i < vertex_count; ++i)
 	{
 		if (!vertex_update[i])
@@ -1782,7 +1974,7 @@ static void solveAttributes(Vector3* vertex_positions, float* vertex_attributes,
 				shared = unsigned(i);
 
 				for (unsigned int v = wedge[i]; v != i; v = wedge[v])
-					if (vertex_attributes[v * attribute_count + k] != vertex_attributes[i * attribute_count + k])
+					if (vertex_attributes[v * attribute_stride + k] != vertex_attributes[i * attribute_stride + k])
 						shared = ~0u;
 					else if (shared != ~0u && attribute_quadrics[v].w > attribute_quadrics[shared].w)
 						shared = v;
@@ -1796,12 +1988,14 @@ static void solveAttributes(Vector3* vertex_positions, float* vertex_attributes,
 
 				const Vector3& p = vertex_positions[i]; // same for all wedges
 				const Quadric& A = attribute_quadrics[r];
-				const QuadricGrad& G = attribute_gradients[r * attribute_count + k];
+				const QuadricGradGroup& Gk = attribute_gradients[r * group_count + k / kAttributeGroup];
+				size_t j = k % kAttributeGroup;
+				QuadricGrad G = {Gk.gx[j], Gk.gy[j], Gk.gz[j], Gk.gw[j]};
 
 				float iw = A.w == 0 ? 0.f : 1.f / A.w;
 				float av = (G.gx * p.x + G.gy * p.y + G.gz * p.z + G.gw) * iw;
 
-				vertex_attributes[v * attribute_count + k] = av;
+				vertex_attributes[v * attribute_stride + k] = av;
 				v = wedge[v];
 			} while (v != i);
 		}
@@ -2405,6 +2599,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	float vertex_scale = rescalePositions(vertex_positions, vertex_positions_data, vertex_count, vertex_positions_stride, sparse_remap, vertex_offset);
 
 	float* vertex_attributes = NULL;
+	size_t group_count = 0;
 	unsigned int attribute_remap[kMaxAttributes];
 
 	if (attribute_count)
@@ -2416,15 +2611,16 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 				attribute_remap[attributes_used++] = unsigned(i);
 
 		attribute_count = attributes_used;
-		vertex_attributes = allocator.allocate<float>(vertex_count * attribute_count);
-		rescaleAttributes(vertex_attributes, vertex_attributes_data, vertex_count, vertex_attributes_stride, attribute_weights, attribute_count, attribute_remap, sparse_remap);
+		group_count = attributeGroups(attribute_count);
+		vertex_attributes = allocator.allocate<float>(vertex_count * group_count * kAttributeGroup);
+		rescaleAttributes(vertex_attributes, vertex_attributes_data, vertex_count, vertex_attributes_stride, attribute_weights, attribute_count, group_count * kAttributeGroup, attribute_remap, sparse_remap);
 	}
 
 	Quadric* vertex_quadrics = allocator.allocate<Quadric>(vertex_count);
 	memset(vertex_quadrics, 0, vertex_count * sizeof(Quadric));
 
 	Quadric* attribute_quadrics = NULL;
-	QuadricGrad* attribute_gradients = NULL;
+	QuadricGradGroup* attribute_gradients = NULL;
 	QuadricGrad* volume_gradients = NULL;
 
 	if (attribute_count)
@@ -2432,8 +2628,8 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		attribute_quadrics = allocator.allocate<Quadric>(vertex_count);
 		memset(attribute_quadrics, 0, vertex_count * sizeof(Quadric));
 
-		attribute_gradients = allocator.allocate<QuadricGrad>(vertex_count * attribute_count);
-		memset(attribute_gradients, 0, vertex_count * attribute_count * sizeof(QuadricGrad));
+		attribute_gradients = allocator.allocate<QuadricGradGroup>(vertex_count * group_count);
+		memset(attribute_gradients, 0, vertex_count * group_count * sizeof(QuadricGradGroup));
 
 		if (options & meshopt_SimplifyInternalSolve)
 		{
@@ -2523,7 +2719,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		if (collapses == 0)
 			break;
 
-		updateQuadrics(collapse_remap, vertex_count, vertex_quadrics, volume_gradients, attribute_quadrics, attribute_gradients, attribute_count, vertex_positions, remap, vertex_error);
+		updateQuadrics(collapse_remap, vertex_count, vertex_quadrics, volume_gradients, attribute_quadrics, attribute_gradients, group_count, vertex_positions, remap, vertex_error);
 
 		// updateQuadrics will update vertex error if we use attributes, but if we don't then result_error and vertex_error are equivalent
 		vertex_error = attribute_count == 0 ? result_error : vertex_error;
@@ -2595,7 +2791,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		if (attribute_count)
 			solveAttributes(vertex_positions, vertex_attributes, vertex_count, attribute_quadrics, attribute_gradients, attribute_count, remap, wedge, vertex_kind, vertex_update);
 
-		finalizeVertices(const_cast<float*>(vertex_positions_data), vertex_positions_stride, const_cast<float*>(vertex_attributes_data), vertex_attributes_stride, attribute_weights, attribute_count, vertex_count, vertex_positions, vertex_attributes, sparse_remap, attribute_remap, vertex_scale, vertex_offset, vertex_kind, vertex_update, vertex_lock);
+		finalizeVertices(const_cast<float*>(vertex_positions_data), vertex_positions_stride, const_cast<float*>(vertex_attributes_data), vertex_attributes_stride, attribute_weights, attribute_count, group_count * kAttributeGroup, vertex_count, vertex_positions, vertex_attributes, sparse_remap, attribute_remap, vertex_scale, vertex_offset, vertex_kind, vertex_update, vertex_lock);
 	}
 
 	// if debug visualization data is requested, fill it instead of index data; for simplicity, this doesn't work with sparsity
