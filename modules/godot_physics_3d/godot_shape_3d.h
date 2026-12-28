@@ -311,7 +311,6 @@ struct GodotConcavePolygonShape3D : public GodotConcaveShape3D {
 		int indices[3] = {};
 	};
 
-	Vector<Face> faces;
 	Vector<Vector3> vertices;
 
 	// The nodes are stored in the order in which they're visited, so there's no need for a stack or recursion:
@@ -323,10 +322,17 @@ struct GodotConcavePolygonShape3D : public GodotConcaveShape3D {
 		int32_t face_index = -1; // Only valid in the leaves.
 	};
 
-	Vector<BVH> bvh;
+	// The faces and the nodes can be built by another thread. These don't belong to the shape,
+	// so it can be freed or changed without having to wait.
+	struct Tree;
+	Tree *tree = nullptr;
 	AABB faces_aabb;
 
 	bool backface_collision = false;
+
+	const Tree *_get_tree() const;
+	void _set_tree(Tree *p_tree);
+	static void _build_tree_task(void *p_tree);
 
 	struct _BVHBuildParams;
 	static void _build_bvh(_BVHBuildParams &p_params, uint32_t p_from, uint32_t p_size, int p_sorted_axis);
@@ -352,7 +358,11 @@ public:
 	virtual void set_data(const Variant &p_data) override;
 	virtual Variant get_data() const override;
 
+	// Waits for the trees that are still being built for shapes that may not exist anymore.
+	static void finish_tree_tasks();
+
 	GodotConcavePolygonShape3D();
+	~GodotConcavePolygonShape3D();
 };
 
 struct GodotHeightMapShape3D : public GodotConcaveShape3D {
