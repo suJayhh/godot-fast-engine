@@ -928,6 +928,7 @@ void Mesh::_bind_methods() {
 void Mesh::clear_cache() const {
 	MutexLock lock(mesh_cache_mutex);
 	triangle_mesh.unref();
+	surface_triangle_meshes.clear();
 	snapped_faces.clear();
 	debug_lines.clear();
 }
@@ -2038,6 +2039,7 @@ void ArrayMesh::clear_surfaces() {
 	RS::get_singleton()->mesh_clear(mesh);
 	surfaces.clear();
 	aabb = AABB();
+	clear_cache();
 }
 
 void ArrayMesh::surface_remove(int p_surface) {

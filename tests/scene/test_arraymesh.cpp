@@ -549,6 +549,33 @@ TEST_CASE("[SceneTree][ArrayMesh] The faces are the same as those of the triangl
 	CHECK(mesh->generate_triangle_mesh().is_null());
 }
 
+static void add_triangle(const Ref<ArrayMesh> &p_mesh, real_t p_size) {
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = Vector<Vector3>({ Vector3(), Vector3(p_size, 0, 0), Vector3(0, p_size, 0) });
+	p_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+}
+
+TEST_CASE("[SceneTree][ArrayMesh] Clearing the surfaces also clears the stored faces") {
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	add_triangle(mesh, 1);
+	CHECK(get_mesh_faces(mesh).size() == 3);
+	CHECK(mesh->generate_triangle_mesh().is_valid());
+	CHECK(mesh->get_surface_faces(0)[0].vertex[1] == Vector3(1, 0, 0));
+
+	mesh->clear_surfaces();
+	CHECK(get_mesh_faces(mesh).is_empty());
+	CHECK(mesh->generate_triangle_mesh().is_null());
+
+	add_triangle(mesh, 2);
+	const Vector<Vector3> faces = get_mesh_faces(mesh);
+	REQUIRE(faces.size() == 3);
+	CHECK(faces[1] == Vector3(2, 0, 0));
+	CHECK(mesh->generate_triangle_mesh()->get_faces_scriptwrap() == faces);
+	CHECK(mesh->get_surface_faces(0)[0].vertex[1] == Vector3(2, 0, 0));
+}
+
 } // namespace TestArrayMesh
 
 #endif // _3D_DISABLED
