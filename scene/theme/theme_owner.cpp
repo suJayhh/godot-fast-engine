@@ -174,14 +174,18 @@ void ThemeOwner::propagate_theme_changed(Node *p_to_node, Node *p_owner_node, bo
 	}
 }
 
-bool ThemeOwner::begin_cached_items_update(const StringName &p_type_variation, bool p_has_overrides) {
-	const bool reusable = (!owner_node || Thread::is_main_thread()) && !p_has_overrides;
+bool ThemeOwner::begin_cached_items_update(const StringName &p_type_variation, bool p_has_overrides, bool p_only_color_overrides_changed) {
+	const bool themes_readable = !owner_node || Thread::is_main_thread();
+	const bool reusable = themes_readable && !p_has_overrides;
 	const uint64_t owner_themes = _get_owner_themes_id();
 	const uint64_t modification_count = Theme::get_modification_count();
 	const ThemeContext *context = _get_active_owner_context();
 
+	const bool same_themes = cached_items_modification_count == modification_count && cached_items_owner_themes == owner_themes && cached_items_context == context && cached_items_type_variation == p_type_variation;
+
 	// If other items were cached since the last update, they have to be cleared.
-	cached_items_current = cached_items_reusable && !cached_items_added && reusable && cached_items_modification_count == modification_count && cached_items_owner_themes == owner_themes && cached_items_context == context && cached_items_type_variation == p_type_variation;
+	cached_items_current = cached_items_reusable && !cached_items_added && reusable && same_themes;
+	cached_items_only_colors = p_only_color_overrides_changed && !cached_items_current && themes_readable && same_themes;
 
 	cached_items_updating = true;
 	cached_items_reusable = reusable;
@@ -194,10 +198,13 @@ bool ThemeOwner::begin_cached_items_update(const StringName &p_type_variation, b
 
 void ThemeOwner::update_cached_items() {
 	if (!cached_items_current) {
-		ThemeDB::get_singleton()->update_class_instance_items(holder);
+		ThemeDB::get_singleton()->update_class_instance_items(holder, cached_items_only_colors);
+	}
+	if (!cached_items_only_colors) {
+		cached_items_added = false;
 	}
 	cached_items_current = false;
-	cached_items_added = false;
+	cached_items_only_colors = false;
 	cached_items_updating = false;
 }
 

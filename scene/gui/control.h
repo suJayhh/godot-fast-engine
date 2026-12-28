@@ -316,6 +316,9 @@ private:
 		StringName theme_type_variation;
 
 		bool bulk_theme_override = false;
+		bool theme_items_outdated = false; // More than the colors, since the last update of the cached items.
+		bool notifying_theme_color_override = false;
+		bool only_theme_colors_changed = false;
 		Theme::ThemeIconMap theme_icon_override;
 		Theme::ThemeStyleMap theme_style_override;
 		Theme::ThemeFontMap theme_font_override;
@@ -411,7 +414,8 @@ private:
 
 	void _theme_changed();
 	void _notify_theme_override_changed();
-	void _invalidate_theme_cache();
+	void _notify_theme_color_override_changed();
+	void _invalidate_theme_cache(bool p_only_color_overrides_changed = false);
 
 	void _ensure_allocated_offset_transform();
 
@@ -437,6 +441,10 @@ protected:
 	// Theming.
 
 	virtual void _update_theme_item_cache();
+	// Only for `NOTIFICATION_THEME_CHANGED`. Returns `true` if it's sent for a color override, and everything else is the same as before.
+	_FORCE_INLINE_ bool _are_only_theme_colors_changed() const { return data.only_theme_colors_changed; }
+	// The same for `_update_theme_item_cache()`.
+	bool _are_only_theme_colors_outdated() const;
 
 	// Internationalization.
 

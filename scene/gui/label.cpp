@@ -163,24 +163,29 @@ int Label::_get_layout_width(bool &r_is_maximum) const {
 	return get_size().width - style_width;
 }
 
-bool Label::_is_layout_affected_by_size() const {
-	if (dirty || font_dirty || text_dirty || overrun_behavior != TextServer::OVERRUN_NO_TRIMMING) {
-		return true;
-	}
-	if (autowrap_mode == TextServer::AUTOWRAP_OFF && horizontal_alignment != HORIZONTAL_ALIGNMENT_FILL) {
-		return false;
-	}
-	// The height is only used to find the line to trim.
-	bool is_maximum;
-	return _get_layout_width(is_maximum) != layout_width;
-}
-
 void Label::_shape() const {
 	const String &lang = language.is_empty() ? _get_locale() : language;
 
 	bool wrap_with_max_width;
 	const int width = _get_layout_width(wrap_with_max_width);
 	const int maximum_width = wrap_with_max_width ? width : -1;
+
+	if (colors_dirty) {
+		// The text stays the same, unless there are changes that only have an effect when it's shaped again.
+		const bool settings_changed = settings.is_valid() && settings->get_layout_version() != settings_layout_version;
+		if (theme_items_changed || settings_changed || text_direction == TEXT_DIRECTION_INHERITED || st_parser == TextServer::STRUCTURED_TEXT_CUSTOM || overrun_behavior != TextServer::OVERRUN_NO_TRIMMING) {
+			font_dirty = true;
+		}
+	}
+	if (size_dirty) {
+		// The height is only used to find the line to trim.
+		const bool width_used = autowrap_mode != TextServer::AUTOWRAP_OFF || horizontal_alignment == HORIZONTAL_ALIGNMENT_FILL;
+		if (overrun_behavior != TextServer::OVERRUN_NO_TRIMMING || (width_used && width != layout_width)) {
+			for (Paragraph &para : paragraphs) {
+				para.lines_dirty = true;
+			}
+		}
+	}
 	layout_width = width;
 
 	if (text_dirty) {
@@ -276,7 +281,12 @@ void Label::_shape() const {
 		total_line_count += para.lines_rid.size();
 	}
 	dirty = false;
-	font_dirty = false;
+	if (font_dirty) {
+		font_dirty = false;
+		theme_items_changed = false;
+	}
+	colors_dirty = false;
+	size_dirty = false;
 
 	if (xl_text.length() == 0) {
 		minsize = Size2(1, get_line_height());
@@ -293,11 +303,13 @@ void Label::_shape() const {
 	}
 	for (Paragraph &para : paragraphs) {
 		if (autowrap_mode == TextServer::AUTOWRAP_OFF) {
-			for (const RID &line_rid : para.lines_rid) {
-				if (minsize.width < TS->shaped_text_get_size(line_rid).x) {
-					minsize.width = TS->shaped_text_get_size(line_rid).x;
+			if (para.lines_dirty) {
+				para.lines_width = 0.0f;
+				for (const RID &line_rid : para.lines_rid) {
+					para.lines_width = MAX(para.lines_width, TS->shaped_text_get_size(line_rid).x);
 				}
 			}
+			minsize.width = MAX(minsize.width, para.lines_width);
 		} else if (wrap_with_max_width) {
 			minsize.width = MAX(minsize.width, TS->shaped_text_get_size(para.text_rid).x);
 		}
@@ -467,7 +479,7 @@ inline void draw_glyph_outline(const Glyph &p_gl, GlyphDrawBatch &p_batch, const
 }
 
 void Label::_ensure_shaped() const {
-	if (dirty || font_dirty || text_dirty) {
+	if (dirty || font_dirty || text_dirty || colors_dirty || size_dirty) {
 		_shape();
 	} else {
 		for (const Paragraph &para : paragraphs) {
@@ -747,6 +759,13 @@ PackedStringArray Label::get_configuration_warnings() const {
 	return warnings;
 }
 
+void Label::_update_theme_item_cache() {
+	if (!_are_only_theme_colors_outdated()) {
+		theme_items_changed = true;
+	}
+	Control::_update_theme_item_cache();
+}
+
 void Label::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ACCESSIBILITY_UPDATE: {
@@ -943,18 +962,18 @@ void Label::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_THEME_CHANGED: {
-			font_dirty = true;
+			if (_are_only_theme_colors_changed()) {
+				colors_dirty = true;
+			} else {
+				font_dirty = true;
+			}
 			queue_redraw();
 			update_desired_size();
 			update_configuration_warnings();
 		} break;
 
 		case NOTIFICATION_RESIZED: {
-			if (_is_layout_affected_by_size()) {
-				for (Paragraph &para : paragraphs) {
-					para.lines_dirty = true;
-				}
-			}
+			size_dirty = true;
 		} break;
 	}
 }
@@ -1188,6 +1207,19 @@ void Label::_invalidate() {
 	update_configuration_warnings();
 }
 
+void Label::_settings_changed() {
+	const bool only_colors_changed = settings->get_layout_version() == settings_layout_version && settings->get_color_version() != settings_color_version;
+	settings_layout_version = settings->get_layout_version();
+	settings_color_version = settings->get_color_version();
+	if (only_colors_changed) {
+		colors_dirty = true;
+		queue_redraw();
+		update_configuration_warnings();
+	} else {
+		_invalidate();
+	}
+}
+
 void Label::_maximum_size_changed() {
 	if (autowrap_mode == TextServer::AUTOWRAP_OFF && overrun_behavior == TextServer::OVERRUN_NO_TRIMMING) {
 		return;
@@ -1205,11 +1237,13 @@ void Label::_maximum_size_changed() {
 void Label::set_label_settings(const Ref<LabelSettings> &p_settings) {
 	if (settings != p_settings) {
 		if (settings.is_valid()) {
-			settings->disconnect_changed(callable_mp(this, &Label::_invalidate));
+			settings->disconnect_changed(callable_mp(this, &Label::_settings_changed));
 		}
 		settings = p_settings;
 		if (settings.is_valid()) {
-			settings->connect_changed(callable_mp(this, &Label::_invalidate), CONNECT_REFERENCE_COUNTED);
+			settings->connect_changed(callable_mp(this, &Label::_settings_changed), CONNECT_REFERENCE_COUNTED);
+			settings_layout_version = settings->get_layout_version();
+			settings_color_version = settings->get_color_version();
 		}
 		_invalidate();
 		update_configuration_warnings();

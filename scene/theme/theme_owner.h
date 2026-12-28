@@ -50,6 +50,7 @@ class ThemeOwner : public Object {
 	bool cached_items_reusable = false;
 	bool cached_items_added = false;
 	bool cached_items_current = false;
+	bool cached_items_only_colors = false;
 	bool cached_items_updating = false;
 	uint64_t cached_items_owner_themes = 0;
 	uint64_t cached_items_modification_count = 0;
@@ -82,8 +83,11 @@ public:
 
 	// Returns `true` if the theme items cached by the holder would be the same after clearing and updating them,
 	// in which case they have to be kept. Always followed by `update_cached_items()`.
-	bool begin_cached_items_update(const StringName &p_type_variation, bool p_has_overrides);
+	// With `p_only_color_overrides_changed`, all overrides except for colors are the same as in the last update.
+	bool begin_cached_items_update(const StringName &p_type_variation, bool p_has_overrides, bool p_only_color_overrides_changed = false);
 	void update_cached_items();
+	// If `true` between the methods above, everything except for the colors is up to date, and has to be kept.
+	_FORCE_INLINE_ bool are_only_colors_outdated() const { return cached_items_only_colors; }
 	_FORCE_INLINE_ void cached_item_added() { cached_items_added = true; }
 
 	// Theme lookup.

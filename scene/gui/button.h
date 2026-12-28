@@ -41,6 +41,8 @@ private:
 	String text;
 	String xl_text;
 	Ref<TextParagraph> text_buf;
+	mutable bool shape_skipped = false; // The text wasn't shaped again because it's the same, and wasn't used since then.
+	mutable bool theme_items_changed = true; // More than the colors, since the text was shaped.
 
 	String language;
 	TextDirection text_direction = TEXT_DIRECTION_AUTO;

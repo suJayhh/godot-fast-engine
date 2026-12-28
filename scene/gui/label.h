@@ -58,9 +58,13 @@ private:
 		String text;
 		RID text_rid;
 		Vector<RID> lines_rid;
+		float lines_width = 0; // Without justification and trimming. Only used if autowrap is disabled.
 	};
 	mutable bool dirty = true;
 	mutable bool font_dirty = true;
+	mutable bool colors_dirty = false; // The text is only shaped again if needed.
+	mutable bool theme_items_changed = true; // More than the colors, since the text was shaped.
+	mutable bool size_dirty = false; // The lines are only shaped again if needed.
 	mutable bool text_dirty = true;
 	mutable Vector<Paragraph> paragraphs;
 	mutable int total_line_count = 0;
@@ -81,6 +85,8 @@ private:
 	PackedFloat32Array tab_stops;
 
 	Ref<LabelSettings> settings;
+	uint32_t settings_layout_version = 0;
+	uint32_t settings_color_version = 0;
 
 	struct ThemeCache {
 		Ref<StyleBox> normal_style;
@@ -103,12 +109,14 @@ private:
 	void _update_visible() const;
 	const Font *_get_used_font() const;
 	int _get_layout_width(bool &r_is_maximum) const;
-	bool _is_layout_affected_by_size() const;
 	void _shape() const;
 	void _invalidate();
+	void _settings_changed();
 	void _maximum_size_changed();
 
 protected:
+	virtual void _update_theme_item_cache() override;
+
 	RID get_line_rid(int p_line) const;
 	Rect2 get_line_rect(int p_line) const;
 	int get_layout_data(Vector2 &r_offset, int &r_last_line, int &r_line_spacing) const;
