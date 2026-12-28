@@ -35,6 +35,7 @@
 #include "core/object/method_info.h"
 #include "core/object/object_id.h"
 #include "core/object/property_info.h"
+#include "core/os/memory.h"
 #include "core/os/mutex.h"
 #include "core/os/spin_lock.h"
 #include "core/templates/hash_map.h"
@@ -885,6 +886,14 @@ public:
 
 	Object();
 	virtual ~Object();
+
+	// Used by `memnew`, see `Memory::alloc_object()`. The other ones do the same for `new` and `delete`, and placement `new` stays as it is.
+	static void *operator new(size_t p_size, DefaultAllocator p_allocator);
+	static void *operator new(size_t p_size);
+	static void *operator new(size_t p_size, void *p_place) { return p_place; }
+	static void operator delete(void *p_mem, DefaultAllocator p_allocator);
+	static void operator delete(void *p_mem);
+	static void operator delete(void *p_mem, void *p_place) {}
 };
 
 bool predelete_handler(Object *p_object);

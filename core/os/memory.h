@@ -36,6 +36,8 @@
 #include <type_traits>
 #include <utility>
 
+class Object;
+
 namespace Memory {
 constexpr size_t get_aligned_address(size_t p_address, size_t p_alignment) {
 	const size_t n_bytes_unaligned = p_address % p_alignment;
@@ -69,6 +71,12 @@ _FORCE_INLINE_ static void *alloc_static_zeroed(size_t p_bytes, bool p_pad_align
 }
 void *realloc_static(void *p_memory, size_t p_bytes, bool p_pad_align = false);
 void free_static(void *p_ptr, bool p_pad_align = false);
+
+// For classes that inherit `Object`. Scripts can still have pointers to freed objects, and in builds without `DEBUG_ENABLED`,
+// using them mostly works by accident, because many allocators don't change freed memory at once. Mimalloc overwrites the first
+// 8 bytes, where the pointer to the virtual functions is, so objects get the header from above, and that is overwritten instead.
+void *alloc_object(size_t p_bytes);
+void free_object(void *p_ptr);
 
 //	                            ↓ return value of alloc_aligned_static
 //	┌─────────────────┬─────────┬─────────┬──────────────────┐
@@ -146,7 +154,8 @@ _ALWAYS_INLINE_ memnew_result_t<T> _post_initialize(T *p_obj) {
 	return result;
 }
 
-#define memnew(m_class) _post_initialize(::new (DefaultAllocator{}) m_class)
+// Without `::`, so that classes that inherit `Object` use `Object::operator new`.
+#define memnew(m_class) _post_initialize(new (DefaultAllocator{}) m_class)
 
 #define memnew_allocator(m_class, m_allocator) _post_initialize(::new (m_allocator::alloc) m_class)
 #define memnew_placement(m_placement, m_class) _post_initialize(::new (m_placement) m_class)
@@ -164,7 +173,11 @@ void memdelete(T *p_class) {
 		p_class->~T();
 	}
 
-	Memory::free_static(p_class, false);
+	if constexpr (std::is_base_of_v<Object, T>) {
+		Memory::free_object(p_class);
+	} else {
+		Memory::free_static(p_class, false);
+	}
 }
 
 template <typename T, typename A>

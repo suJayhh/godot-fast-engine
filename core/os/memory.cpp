@@ -222,6 +222,34 @@ void Memory::free_static(void *p_ptr, bool p_pad_align) {
 	}
 }
 
+#ifdef MIMALLOC_ENABLED
+// In the place of the element count of arrays, which mimalloc doesn't overwrite. It wouldn't notice that something is freed twice and
+// use the memory for two things from then on. Other allocators stop the process instead.
+static constexpr uint64_t OBJECT_ALLOCATED = 0x7463656A624F;
+
+void *Memory::alloc_object(size_t p_bytes) {
+	void *mem = alloc_static(p_bytes, true);
+	ERR_FAIL_NULL_V(mem, nullptr);
+	*_get_element_count_ptr((uint8_t *)mem) = OBJECT_ALLOCATED;
+	return mem;
+}
+
+void Memory::free_object(void *p_ptr) {
+	uint64_t *state = _get_element_count_ptr((uint8_t *)p_ptr);
+	CRASH_COND_MSG(*state != OBJECT_ALLOCATED, "An object was freed twice.");
+	*state = 0;
+	free_static(p_ptr, true);
+}
+#else
+void *Memory::alloc_object(size_t p_bytes) {
+	return alloc_static(p_bytes);
+}
+
+void Memory::free_object(void *p_ptr) {
+	free_static(p_ptr);
+}
+#endif
+
 uint64_t Memory::get_mem_available() {
 	return -1; // 0xFFFF...
 }

@@ -2375,6 +2375,24 @@ void Object::detach_from_objectdb() {
 	}
 }
 
+void *Object::operator new(size_t p_size, DefaultAllocator p_allocator) {
+	return Memory::alloc_object(p_size);
+}
+
+void *Object::operator new(size_t p_size) {
+	return Memory::alloc_object(p_size);
+}
+
+void Object::operator delete(void *p_mem, DefaultAllocator p_allocator) {
+	Memory::free_object(p_mem);
+}
+
+void Object::operator delete(void *p_mem) {
+	if (p_mem) {
+		Memory::free_object(p_mem);
+	}
+}
+
 Object::~Object() {
 	if (_emitting) {
 		//@todo this may need to actually reach the debugger prioritarily somehow because it may crash before
