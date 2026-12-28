@@ -60,12 +60,10 @@ class GodotSoftBody3D : public GodotCollisionObject3D {
 	};
 
 	struct Link {
-		Vector3 c3; // gradient
 		Node *n[2] = { nullptr, nullptr }; // Node pointers
 		real_t rl = 0.0; // Rest length
 		real_t c0 = 0.0; // (ima+imb)*kLST
 		real_t c1 = 0.0; // rl^2
-		real_t c2 = 0.0; // |gradient|^2/c0
 	};
 
 	struct Face {
@@ -207,8 +205,11 @@ public:
 	void set_drag_coefficient(real_t p_val);
 	_FORCE_INLINE_ real_t get_drag_coefficient() const { return drag_coefficient; }
 
+	// These two only change this soft body, so they can be called for different ones at the same time.
 	void predict_motion(real_t p_delta);
 	void solve_constraints(real_t p_delta);
+
+	void update_bounds();
 
 	_FORCE_INLINE_ uint32_t get_node_index(void *p_node) const { return static_cast<Node *>(p_node)->index; }
 	_FORCE_INLINE_ uint32_t get_face_index(void *p_face) const { return static_cast<Face *>(p_face)->index; }
@@ -225,7 +226,6 @@ protected:
 
 private:
 	void update_normals_and_centroids();
-	void update_bounds();
 	void update_constants();
 	void update_area();
 	void reset_link_rest_lengths();

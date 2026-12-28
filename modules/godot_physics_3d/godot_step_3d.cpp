@@ -120,6 +120,14 @@ void GodotStep3D::_populate_island_soft_body(GodotSoftBody3D *p_soft_body, Local
 	}
 }
 
+void GodotStep3D::_predict_soft_body_motion(uint32_t p_soft_body_index, void *p_userdata) {
+	soft_bodies[p_soft_body_index]->predict_motion(delta);
+}
+
+void GodotStep3D::_solve_soft_body_constraints(uint32_t p_soft_body_index, void *p_userdata) {
+	soft_bodies[p_soft_body_index]->solve_constraints(delta);
+}
+
 void GodotStep3D::_setup_constraint(uint32_t p_constraint_index, void *p_userdata) {
 	GodotConstraint3D *constraint = all_constraints[p_constraint_index];
 	constraint->setup(delta);
@@ -225,9 +233,15 @@ void GodotStep3D::step(GodotSpace3D *p_space, real_t p_delta) {
 
 	const SelfList<GodotSoftBody3D> *sb = soft_body_list->first();
 	while (sb) {
-		sb->self()->predict_motion(p_delta);
+		soft_bodies.push_back(sb->self());
 		sb = sb->next();
 		active_count++;
+	}
+	predict_soft_bodies_task.run(this, &GodotStep3D::_predict_soft_body_motion, soft_bodies.size(), SNAME("Physics3DSoftBodyMotion"));
+
+	// This moves them in the broadphase, which has to be done in the same order as always.
+	for (GodotSoftBody3D *soft_body : soft_bodies) {
+		soft_body->update_bounds();
 	}
 
 	p_space->set_active_objects(active_count);
@@ -399,11 +413,8 @@ void GodotStep3D::step(GodotSpace3D *p_space, real_t p_delta) {
 
 	/* UPDATE SOFT BODY CONSTRAINTS */
 
-	sb = soft_body_list->first();
-	while (sb) {
-		sb->self()->solve_constraints(p_delta);
-		sb = sb->next();
-	}
+	solve_soft_bodies_task.run(this, &GodotStep3D::_solve_soft_body_constraints, soft_bodies.size(), SNAME("Physics3DSoftBodySolveConstraints"));
+	soft_bodies.clear();
 
 	{ //profile
 		profile_endtime = OS::get_singleton()->get_ticks_usec();

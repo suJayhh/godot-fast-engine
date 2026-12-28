@@ -1079,9 +1079,6 @@ void GodotSoftBody3D::predict_motion(real_t p_delta) {
 		node.f = Vector3();
 	}
 
-	// Bounds and tree update.
-	update_bounds();
-
 	// Node tree update.
 	for (const Node &node : nodes) {
 		AABB node_aabb(node.x, Vector3());
@@ -1103,11 +1100,6 @@ void GodotSoftBody3D::predict_motion(real_t p_delta) {
 
 void GodotSoftBody3D::solve_constraints(real_t p_delta) {
 	const real_t inv_delta = 1.0 / p_delta;
-
-	for (Link &link : links) {
-		link.c3 = link.n[1]->q - link.n[0]->q;
-		link.c2 = 1 / (link.c3.length_squared() * link.c0);
-	}
 
 	// Solve velocities.
 	for (Node &node : nodes) {
