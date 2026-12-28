@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 #nullable enable
@@ -98,6 +99,7 @@ namespace Godot
         /// </summary>
         /// <param name="point">The position to use for the calculation.</param>
         /// <returns>The shortest distance.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t DistanceTo(Vector3 point)
         {
             return _normal.Dot(point) - _d;
@@ -120,6 +122,7 @@ namespace Godot
         /// <param name="point">The point to check.</param>
         /// <param name="tolerance">The tolerance threshold.</param>
         /// <returns>A <see langword="bool"/> for whether or not the plane has the point.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool HasPoint(Vector3 point, real_t tolerance = Mathf.Epsilon)
         {
             real_t dist = _normal.Dot(point) - _d;
@@ -230,6 +233,7 @@ namespace Godot
         /// Returns the plane scaled to unit length.
         /// </summary>
         /// <returns>A normalized version of the plane.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Plane Normalized()
         {
             real_t len = _normal.Length();
@@ -247,6 +251,7 @@ namespace Godot
         /// </summary>
         /// <param name="point">The point to project.</param>
         /// <returns>The projected point.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3 Project(Vector3 point)
         {
             return point - (_normal * DistanceTo(point));
@@ -285,6 +290,7 @@ namespace Godot
         /// <param name="b">The Y component of the plane's normal vector.</param>
         /// <param name="c">The Z component of the plane's normal vector.</param>
         /// <param name="d">The plane's distance from the origin. This value is typically non-negative.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Plane(real_t a, real_t b, real_t c, real_t d)
         {
             _normal = new Vector3(a, b, c);
@@ -296,6 +302,7 @@ namespace Godot
         /// The plane will intersect the origin.
         /// </summary>
         /// <param name="normal">The normal of the plane, must be a unit vector.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Plane(Vector3 normal)
         {
             _normal = normal;
@@ -308,6 +315,7 @@ namespace Godot
         /// </summary>
         /// <param name="normal">The normal of the plane, must be a unit vector.</param>
         /// <param name="d">The plane's distance from the origin. This value is typically non-negative.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Plane(Vector3 normal, real_t d)
         {
             _normal = normal;

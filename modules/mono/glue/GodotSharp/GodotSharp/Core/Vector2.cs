@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 #nullable enable
@@ -83,12 +84,14 @@ namespace Godot
         /// <summary>
         /// Helper method for deconstruction into a tuple.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly void Deconstruct(out real_t x, out real_t y)
         {
             x = X;
             y = Y;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void Normalize()
         {
             real_t lengthsq = LengthSquared();
@@ -109,6 +112,7 @@ namespace Godot
         /// Returns a new vector with all components in absolute values (i.e. positive).
         /// </summary>
         /// <returns>A vector with <see cref="Mathf.Abs(real_t)"/> called on each component.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Abs()
         {
             return new Vector2(Mathf.Abs(X), Mathf.Abs(Y));
@@ -169,6 +173,7 @@ namespace Godot
         /// Returns a new vector with all components rounded up (towards positive infinity).
         /// </summary>
         /// <returns>A vector with <see cref="Mathf.Ceil(real_t)"/> called on each component.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Ceil()
         {
             return new Vector2(Mathf.Ceil(X), Mathf.Ceil(Y));
@@ -182,6 +187,7 @@ namespace Godot
         /// <param name="min">The vector with minimum allowed values.</param>
         /// <param name="max">The vector with maximum allowed values.</param>
         /// <returns>The vector with all components clamped.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Clamp(Vector2 min, Vector2 max)
         {
             return new Vector2
@@ -199,6 +205,7 @@ namespace Godot
         /// <param name="min">The minimum allowed value.</param>
         /// <param name="max">The maximum allowed value.</param>
         /// <returns>The vector with all components clamped.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Clamp(real_t min, real_t max)
         {
             return new Vector2
@@ -213,6 +220,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other vector.</param>
         /// <returns>The cross product value.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Cross(Vector2 with)
         {
             return (X * with.Y) - (Y * with.X);
@@ -299,6 +307,7 @@ namespace Godot
         /// </summary>
         /// <param name="to">The other vector to point towards.</param>
         /// <returns>The direction from this vector to <paramref name="to"/>.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 DirectionTo(Vector2 to)
         {
             return new Vector2(to.X - X, to.Y - Y).Normalized();
@@ -311,6 +320,7 @@ namespace Godot
         /// </summary>
         /// <param name="to">The other vector to use.</param>
         /// <returns>The squared distance between the two vectors.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t DistanceSquaredTo(Vector2 to)
         {
             return (X - to.X) * (X - to.X) + (Y - to.Y) * (Y - to.Y);
@@ -321,6 +331,7 @@ namespace Godot
         /// </summary>
         /// <param name="to">The other vector to use.</param>
         /// <returns>The distance between the two vectors.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t DistanceTo(Vector2 to)
         {
             return Mathf.Sqrt((X - to.X) * (X - to.X) + (Y - to.Y) * (Y - to.Y));
@@ -331,6 +342,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other vector to use.</param>
         /// <returns>The dot product of the two vectors.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Dot(Vector2 with)
         {
             return (X * with.X) + (Y * with.Y);
@@ -340,6 +352,7 @@ namespace Godot
         /// Returns a new vector with all components rounded down (towards negative infinity).
         /// </summary>
         /// <returns>A vector with <see cref="Mathf.Floor(real_t)"/> called on each component.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Floor()
         {
             return new Vector2(Mathf.Floor(X), Mathf.Floor(Y));
@@ -368,6 +381,7 @@ namespace Godot
         /// Returns <see langword="true"/> if the vector is normalized, and <see langword="false"/> otherwise.
         /// </summary>
         /// <returns>A <see langword="bool"/> indicating whether or not the vector is normalized.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool IsNormalized()
         {
             return Mathf.IsEqualApprox(LengthSquared(), 1, Mathf.Epsilon);
@@ -378,6 +392,7 @@ namespace Godot
         /// </summary>
         /// <seealso cref="LengthSquared"/>
         /// <returns>The length of this vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Length()
         {
             return Mathf.Sqrt((X * X) + (Y * Y));
@@ -389,6 +404,7 @@ namespace Godot
         /// you need to compare vectors or need the squared length for some formula.
         /// </summary>
         /// <returns>The squared length of this vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t LengthSquared()
         {
             return (X * X) + (Y * Y);
@@ -401,6 +417,7 @@ namespace Godot
         /// <param name="to">The destination vector for interpolation.</param>
         /// <param name="weight">A value on the range of 0.0 to 1.0, representing the amount of interpolation.</param>
         /// <returns>The resulting vector of the interpolation.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Lerp(Vector2 to, real_t weight)
         {
             return new Vector2
@@ -436,6 +453,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other vector to use.</param>
         /// <returns>The resulting maximum vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Max(Vector2 with)
         {
             return new Vector2
@@ -452,6 +470,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other value to use.</param>
         /// <returns>The resulting maximum vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Max(real_t with)
         {
             return new Vector2
@@ -468,6 +487,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other vector to use.</param>
         /// <returns>The resulting minimum vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Min(Vector2 with)
         {
             return new Vector2
@@ -484,6 +504,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other value to use.</param>
         /// <returns>The resulting minimum vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Min(real_t with)
         {
             return new Vector2
@@ -534,6 +555,7 @@ namespace Godot
         /// Returns the vector scaled to unit length. Equivalent to <c>v / v.Length()</c>.
         /// </summary>
         /// <returns>A normalized version of the vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Normalized()
         {
             Vector2 v = this;
@@ -581,6 +603,7 @@ namespace Godot
         /// </summary>
         /// <param name="onNormal">The vector to project onto.</param>
         /// <returns>The projected vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Project(Vector2 onNormal)
         {
             return onNormal * (Dot(onNormal) / onNormal.LengthSquared());
@@ -622,6 +645,7 @@ namespace Godot
         /// with halfway cases rounded towards the nearest multiple of two.
         /// </summary>
         /// <returns>The rounded vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Round()
         {
             return new Vector2(Mathf.Round(X), Mathf.Round(Y));
@@ -633,6 +657,7 @@ namespace Godot
         /// by calling <see cref="Mathf.Sign(real_t)"/> on each component.
         /// </summary>
         /// <returns>A vector with all components as either <c>1</c>, <c>-1</c>, or <c>0</c>.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Sign()
         {
             Vector2 v;
@@ -707,6 +732,7 @@ namespace Godot
         /// compared to the original, with the same length.
         /// </summary>
         /// <returns>The perpendicular vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 Orthogonal()
         {
             return new Vector2(Y, -X);
@@ -764,6 +790,7 @@ namespace Godot
         /// </summary>
         /// <param name="x">The vector's X component.</param>
         /// <param name="y">The vector's Y component.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Vector2(real_t x, real_t y)
         {
             X = x;
@@ -789,6 +816,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>The added vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator +(Vector2 left, Vector2 right)
         {
             left.X += right.X;
@@ -803,6 +831,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>The subtracted vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator -(Vector2 left, Vector2 right)
         {
             left.X -= right.X;
@@ -819,6 +848,7 @@ namespace Godot
         /// </summary>
         /// <param name="vec">The vector to negate/flip.</param>
         /// <returns>The negated/flipped vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator -(Vector2 vec)
         {
             vec.X = -vec.X;
@@ -833,6 +863,7 @@ namespace Godot
         /// <param name="vec">The vector to multiply.</param>
         /// <param name="scale">The scale to multiply by.</param>
         /// <returns>The multiplied vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator *(Vector2 vec, real_t scale)
         {
             vec.X *= scale;
@@ -847,6 +878,7 @@ namespace Godot
         /// <param name="scale">The scale to multiply by.</param>
         /// <param name="vec">The vector to multiply.</param>
         /// <returns>The multiplied vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator *(real_t scale, Vector2 vec)
         {
             vec.X *= scale;
@@ -861,6 +893,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>The multiplied vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator *(Vector2 left, Vector2 right)
         {
             left.X *= right.X;
@@ -875,6 +908,7 @@ namespace Godot
         /// <param name="vec">The dividend vector.</param>
         /// <param name="divisor">The divisor value.</param>
         /// <returns>The divided vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator /(Vector2 vec, real_t divisor)
         {
             vec.X /= divisor;
@@ -889,6 +923,7 @@ namespace Godot
         /// <param name="vec">The dividend vector.</param>
         /// <param name="divisorv">The divisor vector.</param>
         /// <returns>The divided vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator /(Vector2 vec, Vector2 divisorv)
         {
             vec.X /= divisorv.X;
@@ -912,6 +947,7 @@ namespace Godot
         /// <param name="vec">The dividend vector.</param>
         /// <param name="divisor">The divisor value.</param>
         /// <returns>The remainder vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator %(Vector2 vec, real_t divisor)
         {
             vec.X %= divisor;
@@ -935,6 +971,7 @@ namespace Godot
         /// <param name="vec">The dividend vector.</param>
         /// <param name="divisorv">The divisor vector.</param>
         /// <returns>The remainder vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator %(Vector2 vec, Vector2 divisorv)
         {
             vec.X %= divisorv.X;
@@ -950,6 +987,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>Whether or not the vectors are exactly equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator ==(Vector2 left, Vector2 right)
         {
             return left.Equals(right);
@@ -963,6 +1001,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>Whether or not the vectors are not equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator !=(Vector2 left, Vector2 right)
         {
             return !left.Equals(right);
@@ -979,6 +1018,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>Whether or not the left is less than the right.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator <(Vector2 left, Vector2 right)
         {
             if (left.X == right.X)
@@ -999,6 +1039,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>Whether or not the left is greater than the right.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator >(Vector2 left, Vector2 right)
         {
             if (left.X == right.X)
@@ -1019,6 +1060,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>Whether or not the left is less than or equal to the right.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator <=(Vector2 left, Vector2 right)
         {
             if (left.X == right.X)
@@ -1039,6 +1081,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>Whether or not the left is greater than or equal to the right.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator >=(Vector2 left, Vector2 right)
         {
             if (left.X == right.X)
@@ -1068,6 +1111,7 @@ namespace Godot
         /// </summary>
         /// <param name="other">The other vector.</param>
         /// <returns>Whether or not the vectors are exactly equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool Equals(Vector2 other)
         {
             return X == other.X && Y == other.Y;
