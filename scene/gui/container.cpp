@@ -55,7 +55,7 @@ void Container::add_child_notify(Node *p_child) {
 	control->connect(SceneStringName(size_flags_changed), callable_mp(this, &Container::queue_sort));
 	control->connect(SceneStringName(minimum_size_changed), callable_mp(this, &Container::_child_minsize_changed));
 	control->connect(SceneStringName(maximum_size_changed), callable_mp(this, &Container::_child_minsize_changed));
-	control->connect("_desired_size_changed", callable_mp(this, &Container::_child_desired_size_changed));
+	control->connect(SNAME("_desired_size_changed"), callable_mp(this, &Container::_child_desired_size_changed));
 	control->connect(SceneStringName(visibility_changed), callable_mp(this, &Container::_child_minsize_changed));
 
 	update_minimum_size();
@@ -84,7 +84,7 @@ void Container::remove_child_notify(Node *p_child) {
 	control->disconnect(SceneStringName(size_flags_changed), callable_mp(this, &Container::queue_sort));
 	control->disconnect(SceneStringName(minimum_size_changed), callable_mp(this, &Container::_child_minsize_changed));
 	control->disconnect(SceneStringName(maximum_size_changed), callable_mp(this, &Container::_child_minsize_changed));
-	control->disconnect("_desired_size_changed", callable_mp(this, &Container::_child_desired_size_changed));
+	control->disconnect(SNAME("_desired_size_changed"), callable_mp(this, &Container::_child_desired_size_changed));
 	control->disconnect(SceneStringName(visibility_changed), callable_mp(this, &Container::_child_minsize_changed));
 
 	update_minimum_size();

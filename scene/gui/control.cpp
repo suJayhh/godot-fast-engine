@@ -1986,7 +1986,7 @@ void Control::_update_desired_size() {
 	if (desired_size != data.last_desired_size) {
 		data.last_desired_size = desired_size;
 		grow_to_desired_size();
-		emit_signal("_desired_size_changed");
+		emit_signal(SNAME("_desired_size_changed"));
 	}
 }
 
