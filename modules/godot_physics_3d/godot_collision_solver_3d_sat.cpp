@@ -616,8 +616,77 @@ static void _generate_contacts_from_supports(const Vector3 *p_points_A, int p_po
 	contacts_func(points_A, pointcount_A, points_B, pointcount_B, p_callback);
 }
 
+#ifdef MATH_SSE2
+
+struct Vector3x4 {
+	__m128 x, y, z;
+
+	_FORCE_INLINE_ Vector3x4() {}
+	_FORCE_INLINE_ Vector3x4(__m128 p_x, __m128 p_y, __m128 p_z) :
+			x(p_x), y(p_y), z(p_z) {}
+	_FORCE_INLINE_ explicit Vector3x4(const Vector3 &p_vector) :
+			x(_mm_set1_ps(p_vector.x)), y(_mm_set1_ps(p_vector.y)), z(_mm_set1_ps(p_vector.z)) {}
+
+	_FORCE_INLINE_ Vector3x4(const Vector3 &p_a, const Vector3 &p_b, const Vector3 &p_c, const Vector3 &p_d) :
+			x(_mm_setr_ps(p_a.x, p_b.x, p_c.x, p_d.x)), y(_mm_setr_ps(p_a.y, p_b.y, p_c.y, p_d.y)), z(_mm_setr_ps(p_a.z, p_b.z, p_c.z, p_d.z)) {}
+
+	_FORCE_INLINE_ Vector3 get(int p_index) const {
+		return Vector3(((const real_t *)&x)[p_index], ((const real_t *)&y)[p_index], ((const real_t *)&z)[p_index]);
+	}
+
+	_FORCE_INLINE_ Vector3x4 operator+(const Vector3x4 &p_other) const { return Vector3x4(_mm_add_ps(x, p_other.x), _mm_add_ps(y, p_other.y), _mm_add_ps(z, p_other.z)); }
+	_FORCE_INLINE_ Vector3x4 operator-(const Vector3x4 &p_other) const { return Vector3x4(_mm_sub_ps(x, p_other.x), _mm_sub_ps(y, p_other.y), _mm_sub_ps(z, p_other.z)); }
+	_FORCE_INLINE_ Vector3x4 operator^(__m128 p_mask) const { return Vector3x4(_mm_xor_ps(x, p_mask), _mm_xor_ps(y, p_mask), _mm_xor_ps(z, p_mask)); }
+	_FORCE_INLINE_ Vector3x4 operator*(__m128 p_scale) const { return Vector3x4(_mm_mul_ps(x, p_scale), _mm_mul_ps(y, p_scale), _mm_mul_ps(z, p_scale)); }
+	_FORCE_INLINE_ __m128 dot(const Vector3x4 &p_other) const {
+		return _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, p_other.x), _mm_mul_ps(y, p_other.y)), _mm_mul_ps(z, p_other.z));
+	}
+	_FORCE_INLINE_ Vector3x4 cross(const Vector3x4 &p_other) const {
+		return Vector3x4(
+				_mm_sub_ps(_mm_mul_ps(y, p_other.z), _mm_mul_ps(z, p_other.y)),
+				_mm_sub_ps(_mm_mul_ps(z, p_other.x), _mm_mul_ps(x, p_other.z)),
+				_mm_sub_ps(_mm_mul_ps(x, p_other.y), _mm_mul_ps(y, p_other.x)));
+	}
+	// Like for a single vector, it's zero when any of the components isn't finite.
+	_FORCE_INLINE_ Vector3x4 normalized() const {
+		const __m128 length_squared = dot(*this);
+		const __m128 length = _mm_sqrt_ps(length_squared);
+		const __m128 is_not_zero = _mm_andnot_ps(is_not_finite(), _mm_cmpneq_ps(length_squared, _mm_setzero_ps()));
+		return Vector3x4(_mm_and_ps(_mm_div_ps(x, length), is_not_zero), _mm_and_ps(_mm_div_ps(y, length), is_not_zero), _mm_and_ps(_mm_div_ps(z, length), is_not_zero));
+	}
+	// Flips the vectors that point away from the given ones.
+	_FORCE_INLINE_ Vector3x4 facing(const Vector3x4 &p_other) const {
+		return *this ^ _mm_and_ps(_mm_cmplt_ps(dot(p_other), _mm_setzero_ps()), _mm_set1_ps(-0.0f));
+	}
+	_FORCE_INLINE_ __m128 is_not_finite() const {
+		// Gives NaN when any of them isn't finite.
+		const __m128 zero = _mm_add_ps(_mm_add_ps(_mm_sub_ps(x, x), _mm_sub_ps(y, y)), _mm_sub_ps(z, z));
+		return _mm_cmpunord_ps(zero, zero);
+	}
+};
+
+struct Basisx4 {
+	Vector3x4 rows[3];
+
+	_FORCE_INLINE_ Vector3x4 xform(const Vector3x4 &p_vector) const {
+		return Vector3x4(rows[0].dot(p_vector), rows[1].dot(p_vector), rows[2].dot(p_vector));
+	}
+	_FORCE_INLINE_ Vector3x4 xform_inv(const Vector3x4 &p_vector) const {
+		return Vector3x4(
+				_mm_add_ps(_mm_add_ps(_mm_mul_ps(rows[0].x, p_vector.x), _mm_mul_ps(rows[1].x, p_vector.y)), _mm_mul_ps(rows[2].x, p_vector.z)),
+				_mm_add_ps(_mm_add_ps(_mm_mul_ps(rows[0].y, p_vector.x), _mm_mul_ps(rows[1].y, p_vector.y)), _mm_mul_ps(rows[2].y, p_vector.z)),
+				_mm_add_ps(_mm_add_ps(_mm_mul_ps(rows[0].z, p_vector.x), _mm_mul_ps(rows[1].z, p_vector.y)), _mm_mul_ps(rows[2].z, p_vector.z)));
+	}
+
+	_FORCE_INLINE_ explicit Basisx4(const Basis &p_basis) :
+			rows{ Vector3x4(p_basis.rows[0]), Vector3x4(p_basis.rows[1]), Vector3x4(p_basis.rows[2]) } {}
+};
+
+#endif // MATH_SSE2
+
 // Projects a shape on many axes. These give the same results as `project_range()`,
 // but without a virtual call and without repeating the work that doesn't depend on the axis.
+// Some of them can also project the shape on 4 axes at once, with `project_range_x4()`.
 template <typename Shape>
 class ShapeProjector {
 	const Shape *shape = nullptr;
@@ -646,7 +715,7 @@ public:
 	}
 
 	_FORCE_INLINE_ ShapeProjector(const GodotSphereShape3D *p_shape, const Transform3D &p_transform) :
-			radius(p_shape->get_radius()), transform(&p_transform) {}
+			radius(p_shape -> get_radius()), transform(&p_transform) {}
 };
 
 template <>
@@ -663,7 +732,7 @@ public:
 	}
 
 	_FORCE_INLINE_ ShapeProjector(const GodotBoxShape3D *p_shape, const Transform3D &p_transform) :
-			half_extents(p_shape->get_half_extents()), transform(&p_transform) {}
+			half_extents(p_shape -> get_half_extents()), transform(&p_transform) {}
 };
 
 template <>
@@ -682,8 +751,24 @@ public:
 		r_min = p_normal.dot(transform->xform(-n));
 	}
 
+#ifdef MATH_SSE2
+	static constexpr bool can_project_x4() { return true; }
+
+	_FORCE_INLINE_ void project_range_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+		const Basisx4 basis(transform->basis);
+		const Vector3x4 origin(transform->origin);
+		const __m128 sign_mask = _mm_set1_ps(-0.0f);
+
+		Vector3x4 n = basis.xform_inv(p_normals).normalized() * _mm_set1_ps(radius);
+		n.y = _mm_add_ps(n.y, _mm_xor_ps(_mm_set1_ps(half_height), _mm_andnot_ps(_mm_cmpgt_ps(n.y, _mm_setzero_ps()), sign_mask)));
+
+		r_max = p_normals.dot(basis.xform(n) + origin);
+		r_min = p_normals.dot(basis.xform(n ^ sign_mask) + origin);
+	}
+#endif
+
 	_FORCE_INLINE_ ShapeProjector(const GodotCapsuleShape3D *p_shape, const Transform3D &p_transform) :
-			radius(p_shape->get_radius()), half_height(p_shape->get_height() * 0.5 - p_shape->get_radius()), transform(&p_transform) {}
+			radius(p_shape -> get_radius()), half_height(p_shape->get_height() * 0.5 - p_shape->get_radius()), transform(&p_transform) {}
 };
 
 template <>
@@ -698,6 +783,18 @@ public:
 		r_min = MIN(MIN(a, b), c);
 		r_max = MAX(MAX(a, b), c);
 	}
+
+#ifdef MATH_SSE2
+	static constexpr bool can_project_x4() { return true; }
+
+	_FORCE_INLINE_ void project_range_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+		const __m128 a = p_normals.dot(Vector3x4(vertices[0]));
+		const __m128 b = p_normals.dot(Vector3x4(vertices[1]));
+		const __m128 c = p_normals.dot(Vector3x4(vertices[2]));
+		r_min = _mm_min_ps(_mm_min_ps(a, b), c);
+		r_max = _mm_max_ps(_mm_max_ps(a, b), c);
+	}
+#endif
 
 	_FORCE_INLINE_ ShapeProjector(const GodotFaceShape3D *p_shape, const Transform3D &p_transform) {
 		for (int i = 0; i < 3; i++) {
@@ -720,6 +817,26 @@ class ShapeProjector<GodotConvexPolygonShape3D> {
 	alignas(16) mutable real_t vertices_y[MAX_VERTICES];
 	alignas(16) mutable real_t vertices_z[MAX_VERTICES];
 
+#ifdef MATH_SSE2
+	// Projects the vertices on one of the axes, the results still have to be merged.
+	template <int Index>
+	_FORCE_INLINE_ void _project_vertices(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+		const Vector3x4 normal(
+				_mm_shuffle_ps(p_normals.x, p_normals.x, _MM_SHUFFLE(Index, Index, Index, Index)),
+				_mm_shuffle_ps(p_normals.y, p_normals.y, _MM_SHUFFLE(Index, Index, Index, Index)),
+				_mm_shuffle_ps(p_normals.z, p_normals.z, _MM_SHUFFLE(Index, Index, Index, Index)));
+		__m128 min = _mm_set1_ps(Math::INF);
+		__m128 max = _mm_set1_ps(-Math::INF);
+		for (uint32_t i = 0; i < vertex_count; i += 4) {
+			const __m128 distance = normal.dot(Vector3x4(_mm_load_ps(vertices_x + i), _mm_load_ps(vertices_y + i), _mm_load_ps(vertices_z + i)));
+			min = _mm_min_ps(min, distance);
+			max = _mm_max_ps(max, distance);
+		}
+		r_min = min;
+		r_max = max;
+	}
+#endif
+
 	_NO_INLINE_ void _initialize() const {
 		initialized = true;
 
@@ -729,12 +846,18 @@ class ShapeProjector<GodotConvexPolygonShape3D> {
 			return;
 		}
 
+		bool is_finite = true;
 		vertex_count = (count + 3) & ~3u;
 		for (uint32_t i = 0; i < vertex_count; i++) {
 			const Vector3 vertex = transform->xform(shape->mesh.vertices[MIN(i, uint32_t(count) - 1)]);
 			vertices_x[i] = vertex.x;
 			vertices_y[i] = vertex.y;
 			vertices_z[i] = vertex.z;
+			// The result would depend on the order when there are NaN values, it's also `false` for NaN.
+			is_finite = is_finite && Math::abs(vertex.x) < 1e15f && Math::abs(vertex.y) < 1e15f && Math::abs(vertex.z) < 1e15f;
+		}
+		if (unlikely(!is_finite)) {
+			vertex_count = 0;
 		}
 	}
 
@@ -750,17 +873,9 @@ public:
 		}
 
 #ifdef MATH_SSE2
-		const __m128 normal_x = _mm_set1_ps(p_normal.x);
-		const __m128 normal_y = _mm_set1_ps(p_normal.y);
-		const __m128 normal_z = _mm_set1_ps(p_normal.z);
-		__m128 min = _mm_set1_ps(Math::INF);
-		__m128 max = _mm_set1_ps(-Math::INF);
-		for (uint32_t i = 0; i < vertex_count; i += 4) {
-			const __m128 xy = _mm_add_ps(_mm_mul_ps(normal_x, _mm_load_ps(vertices_x + i)), _mm_mul_ps(normal_y, _mm_load_ps(vertices_y + i)));
-			const __m128 distance = _mm_add_ps(xy, _mm_mul_ps(normal_z, _mm_load_ps(vertices_z + i)));
-			min = _mm_min_ps(min, distance);
-			max = _mm_max_ps(max, distance);
-		}
+		__m128 min;
+		__m128 max;
+		_project_vertices<0>(Vector3x4(p_normal), min, max);
 		min = _mm_min_ps(min, _mm_movehl_ps(min, min));
 		max = _mm_max_ps(max, _mm_movehl_ps(max, max));
 		r_min = _mm_cvtss_f32(_mm_min_ss(min, _mm_shuffle_ps(min, min, _MM_SHUFFLE(1, 1, 1, 1))));
@@ -775,6 +890,28 @@ public:
 		}
 #endif
 	}
+
+#ifdef MATH_SSE2
+	_FORCE_INLINE_ bool can_project_x4() const {
+		if (unlikely(!initialized)) {
+			_initialize();
+		}
+		return vertex_count > 0;
+	}
+
+	_FORCE_INLINE_ void project_range_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+		__m128 min[4];
+		__m128 max[4];
+		_project_vertices<0>(p_normals, min[0], max[0]);
+		_project_vertices<1>(p_normals, min[1], max[1]);
+		_project_vertices<2>(p_normals, min[2], max[2]);
+		_project_vertices<3>(p_normals, min[3], max[3]);
+		_MM_TRANSPOSE4_PS(min[0], min[1], min[2], min[3]);
+		_MM_TRANSPOSE4_PS(max[0], max[1], max[2], max[3]);
+		r_min = _mm_min_ps(_mm_min_ps(min[0], min[1]), _mm_min_ps(min[2], min[3]));
+		r_max = _mm_max_ps(_mm_max_ps(max[0], max[1]), _mm_max_ps(max[2], max[3]));
+	}
+#endif
 
 	_FORCE_INLINE_ ShapeProjector(const GodotConvexPolygonShape3D *p_shape, const Transform3D &p_transform) :
 			shape(p_shape), transform(&p_transform) {}
@@ -864,6 +1001,78 @@ public:
 			best_axis = p_flip ? -p_axis : p_axis;
 		}
 	}
+
+#ifdef MATH_SSE2
+	struct TestedAxes {
+		Vector3x4 axes;
+		__m128 depths;
+		__m128 is_flipped;
+	};
+
+	// Whether `test_axes()` can be used, otherwise the axes have to be tested one by one.
+	_FORCE_INLINE_ bool can_test_axes() const {
+		return projector_A.can_project_x4() && projector_B.can_project_x4();
+	}
+
+	// Tests 4 axes at once, doing the same operations as `test_axis()` for each of them.
+	// Returns `false` if any of them separates the shapes. Otherwise, `add_tested_axes()` has to be used with the results.
+	_FORCE_INLINE_ bool test_axes(const Vector3x4 &p_axes, TestedAxes &r_tested) const {
+		const __m128 zero = _mm_setzero_ps();
+		const __m128 sign_mask = _mm_set1_ps(-0.0f);
+
+		// Use an upwards separator for the ones that are zero.
+		const __m128 epsilon = _mm_set1_ps((real_t)CMP_EPSILON);
+		const __m128 is_zero = _mm_and_ps(_mm_and_ps(_mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axes.x), epsilon), _mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axes.y), epsilon)), _mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axes.z), epsilon));
+		r_tested.axes = Vector3x4(_mm_andnot_ps(is_zero, p_axes.x), _mm_or_ps(_mm_andnot_ps(is_zero, p_axes.y), _mm_and_ps(is_zero, _mm_set1_ps(1.0f))), _mm_andnot_ps(is_zero, p_axes.z));
+
+		__m128 min_A, max_A, min_B, max_B;
+		projector_A.project_range_x4(r_tested.axes, min_A, max_A);
+		projector_B.project_range_x4(r_tested.axes, min_B, max_B);
+
+		if (withMargin) {
+			min_A = _mm_sub_ps(min_A, _mm_set1_ps(margin_A));
+			max_A = _mm_add_ps(max_A, _mm_set1_ps(margin_A));
+			min_B = _mm_sub_ps(min_B, _mm_set1_ps(margin_B));
+			max_B = _mm_add_ps(max_B, _mm_set1_ps(margin_B));
+		}
+
+		const __m128 half = _mm_set1_ps(0.5f);
+		const __m128 half_size_A = _mm_mul_ps(_mm_sub_ps(max_A, min_A), half);
+		const __m128 center_A = _mm_mul_ps(_mm_add_ps(min_A, max_A), half);
+		min_B = _mm_sub_ps(_mm_sub_ps(min_B, half_size_A), center_A);
+		max_B = _mm_sub_ps(_mm_add_ps(max_B, half_size_A), center_A);
+
+		if (_mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(min_B, zero), _mm_cmplt_ps(max_B, zero)))) {
+			return false;
+		}
+
+		min_B = _mm_andnot_ps(sign_mask, min_B);
+		const __m128 use_max = _mm_cmplt_ps(max_B, min_B);
+		r_tested.depths = _mm_or_ps(_mm_and_ps(use_max, max_B), _mm_andnot_ps(use_max, min_B));
+		r_tested.is_flipped = _mm_cmpeq_ps(_mm_and_ps(use_max, _mm_set1_ps(1.0f)), zero);
+		return true;
+	}
+
+	// The order is the first axis of each of the groups, then the second one of each of them, and so on.
+	_FORCE_INLINE_ void add_tested_axes(const TestedAxes *p_tested, int p_group_count) {
+		__m128 is_better = _mm_setzero_ps();
+		for (int i = 0; i < p_group_count; i++) {
+			is_better = _mm_or_ps(is_better, _mm_cmplt_ps(p_tested[i].depths, _mm_set1_ps(best_depth)));
+		}
+		const int better_mask = _mm_movemask_ps(is_better);
+		if (better_mask == 0) {
+			return;
+		}
+		for (int i = 0; i < 4; i++) {
+			if (better_mask & (1 << i)) {
+				for (int j = 0; j < p_group_count; j++) {
+					const TestedAxes &tested = p_tested[j];
+					add_tested_axis(tested.axes.get(i), _mm_movemask_ps(tested.is_flipped) & (1 << i), ((const real_t *)&tested.depths)[i]);
+				}
+			}
+		}
+	}
+#endif
 
 	static _FORCE_INLINE_ void test_contact_points(const Vector3 &p_point_A, int p_index_A, const Vector3 &p_point_B, int p_index_B, const Vector3 &normal, void *p_userdata) {
 		SeparatorAxisTest<ShapeA, ShapeB, withMargin> *separator = (SeparatorAxisTest<ShapeA, ShapeB, withMargin> *)p_userdata;
@@ -1865,6 +2074,32 @@ static void _collision_capsule_cylinder(const GodotShape3D *p_a, const Transform
 	analytic_sphere_cylinder_collision<withMargin>(capsule_A->get_radius(), cylinder_B->get_radius(), cylinder_B->get_height(), sphere_transform, p_transform_b, p_collector, p_margin_a, p_margin_b);
 }
 
+#ifdef MATH_SSE2
+
+// These get 4 consecutive elements. The last one is repeated at the end, testing the same axis again changes nothing.
+
+static _FORCE_INLINE_ Vector3x4 get_face_normals_x4(const Geometry3D::MeshData::Face *p_faces, int p_count, int p_from) {
+	const int last = p_count - 1;
+	return Vector3x4(p_faces[p_from].plane.normal, p_faces[MIN(p_from + 1, last)].plane.normal, p_faces[MIN(p_from + 2, last)].plane.normal, p_faces[MIN(p_from + 3, last)].plane.normal);
+}
+
+static _FORCE_INLINE_ Vector3x4 get_vertices_x4(const Vector3 *p_vertices, int p_count, int p_from) {
+	const int last = p_count - 1;
+	return Vector3x4(p_vertices[p_from], p_vertices[MIN(p_from + 1, last)], p_vertices[MIN(p_from + 2, last)], p_vertices[MIN(p_from + 3, last)]);
+}
+
+static _FORCE_INLINE_ void get_edge_vertices_x4(const Geometry3D::MeshData::Edge *p_edges, int p_count, const Vector3 *p_vertices, int p_from, Vector3x4 &r_vertices_a, Vector3x4 &r_vertices_b) {
+	const int last = p_count - 1;
+	const Geometry3D::MeshData::Edge &a = p_edges[p_from];
+	const Geometry3D::MeshData::Edge &b = p_edges[MIN(p_from + 1, last)];
+	const Geometry3D::MeshData::Edge &c = p_edges[MIN(p_from + 2, last)];
+	const Geometry3D::MeshData::Edge &d = p_edges[MIN(p_from + 3, last)];
+	r_vertices_a = Vector3x4(p_vertices[a.vertex_a], p_vertices[b.vertex_a], p_vertices[c.vertex_a], p_vertices[d.vertex_a]);
+	r_vertices_b = Vector3x4(p_vertices[a.vertex_b], p_vertices[b.vertex_b], p_vertices[c.vertex_b], p_vertices[d.vertex_b]);
+}
+
+#endif // MATH_SSE2
+
 template <bool withMargin>
 static void _collision_capsule_convex_polygon(const GodotShape3D *p_a, const Transform3D &p_transform_a, const GodotShape3D *p_b, const Transform3D &p_transform_b, _CollectorCallback *p_collector, real_t p_margin_a, real_t p_margin_b) {
 	const GodotCapsuleShape3D *capsule_A = static_cast<const GodotCapsuleShape3D *>(p_a);
@@ -1886,6 +2121,55 @@ static void _collision_capsule_convex_polygon(const GodotShape3D *p_a, const Tra
 
 	// Precalculating this makes the transforms faster.
 	Basis b_xform_normal = p_transform_b.basis.inverse().transposed();
+
+#ifdef MATH_SSE2
+	if (separator.can_test_axes()) {
+		typename decltype(separator)::TestedAxes tested;
+
+		// faces of B
+		const Basisx4 b_xform_normal_x4(b_xform_normal);
+		for (int i = 0; i < face_count; i += 4) {
+			if (!separator.test_axes(b_xform_normal_x4.xform(get_face_normals_x4(faces, face_count, i)).normalized(), tested)) {
+				return;
+			}
+			separator.add_tested_axes(&tested, 1);
+		}
+
+		// edges of B, capsule cylinder
+		const Basisx4 basis_b(p_transform_b.basis);
+		const Vector3x4 capsule_direction(p_transform_a.basis.get_column(1));
+		for (int i = 0; i < edge_count; i += 4) {
+			Vector3x4 vertices_a, vertices_b;
+			get_edge_vertices_x4(edges, edge_count, vertices, i, vertices_a, vertices_b);
+			const Vector3x4 edge_axes = basis_b.xform(vertices_a) - basis_b.xform(vertices_b);
+			if (!separator.test_axes(edge_axes.cross(capsule_direction).normalized(), tested)) {
+				return;
+			}
+			separator.add_tested_axes(&tested, 1);
+		}
+
+		// capsule balls, edges of B
+		const Vector3 capsule_axis = p_transform_a.basis.get_column(1) * (capsule_A->get_height() * 0.5 - capsule_A->get_radius());
+		const Vector3x4 origin_b(p_transform_b.origin);
+		for (int i = 0; i < 2; i++) {
+			const Vector3x4 sphere_pos(p_transform_a.origin + ((i == 0) ? capsule_axis : -capsule_axis));
+			for (int j = 0; j < edge_count; j += 4) {
+				Vector3x4 vertices_a, vertices_b;
+				get_edge_vertices_x4(edges, edge_count, vertices, j, vertices_a, vertices_b);
+				const Vector3x4 rotated_a = basis_b.xform(vertices_a);
+				const Vector3x4 n1 = sphere_pos - (rotated_a + origin_b);
+				const Vector3x4 n2 = rotated_a - basis_b.xform(vertices_b);
+				if (!separator.test_axes(n1.cross(n2).cross(n2).normalized(), tested)) {
+					return;
+				}
+				separator.add_tested_axes(&tested, 1);
+			}
+		}
+
+		separator.generate_contacts();
+		return;
+	}
+#endif
 
 	// faces of B
 	for (int i = 0; i < face_count; i++) {
@@ -1934,209 +2218,43 @@ static void _collision_capsule_convex_polygon(const GodotShape3D *p_a, const Tra
 
 #ifdef MATH_SSE2
 
-struct Vector3x4 {
-	__m128 x, y, z;
-
-	_FORCE_INLINE_ Vector3x4() {}
-	_FORCE_INLINE_ Vector3x4(__m128 p_x, __m128 p_y, __m128 p_z) :
-			x(p_x), y(p_y), z(p_z) {}
-	_FORCE_INLINE_ explicit Vector3x4(const Vector3 &p_vector) :
-			x(_mm_set1_ps(p_vector.x)), y(_mm_set1_ps(p_vector.y)), z(_mm_set1_ps(p_vector.z)) {}
-
-	_FORCE_INLINE_ Vector3x4 operator+(const Vector3x4 &p_other) const { return Vector3x4(_mm_add_ps(x, p_other.x), _mm_add_ps(y, p_other.y), _mm_add_ps(z, p_other.z)); }
-	_FORCE_INLINE_ Vector3x4 operator-(const Vector3x4 &p_other) const { return Vector3x4(_mm_sub_ps(x, p_other.x), _mm_sub_ps(y, p_other.y), _mm_sub_ps(z, p_other.z)); }
-	_FORCE_INLINE_ Vector3x4 operator^(__m128 p_mask) const { return Vector3x4(_mm_xor_ps(x, p_mask), _mm_xor_ps(y, p_mask), _mm_xor_ps(z, p_mask)); }
-	_FORCE_INLINE_ __m128 dot(const Vector3x4 &p_other) const {
-		return _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, p_other.x), _mm_mul_ps(y, p_other.y)), _mm_mul_ps(z, p_other.z));
-	}
-	_FORCE_INLINE_ Vector3x4 cross(const Vector3x4 &p_other) const {
-		return Vector3x4(
-				_mm_sub_ps(_mm_mul_ps(y, p_other.z), _mm_mul_ps(z, p_other.y)),
-				_mm_sub_ps(_mm_mul_ps(z, p_other.x), _mm_mul_ps(x, p_other.z)),
-				_mm_sub_ps(_mm_mul_ps(x, p_other.y), _mm_mul_ps(y, p_other.x)));
-	}
-	// The components must be finite.
-	_FORCE_INLINE_ Vector3x4 normalized() const {
-		const __m128 length_squared = dot(*this);
-		const __m128 length = _mm_sqrt_ps(length_squared);
-		const __m128 is_not_zero = _mm_cmpneq_ps(length_squared, _mm_setzero_ps());
-		return Vector3x4(_mm_and_ps(_mm_div_ps(x, length), is_not_zero), _mm_and_ps(_mm_div_ps(y, length), is_not_zero), _mm_and_ps(_mm_div_ps(z, length), is_not_zero));
-	}
-	// Flips the vectors that point away from the given ones.
-	_FORCE_INLINE_ Vector3x4 facing(const Vector3x4 &p_other) const {
-		return *this ^ _mm_and_ps(_mm_cmplt_ps(dot(p_other), _mm_setzero_ps()), _mm_set1_ps(-0.0f));
-	}
-	_FORCE_INLINE_ __m128 is_not_finite() const {
-		// Gives NaN when any of them isn't finite.
-		const __m128 zero = _mm_add_ps(_mm_add_ps(_mm_sub_ps(x, x), _mm_sub_ps(y, y)), _mm_sub_ps(z, z));
-		return _mm_cmpunord_ps(zero, zero);
-	}
-};
-
 // Tests the axes of all of the edges of a face against a capsule, which are the same tests for each of the edges.
-// Does exactly the same operations as testing them one by one, and also uses the best axis in the order of doing that.
-class CapsuleFaceEdgesTest {
-	static constexpr int AXES_PER_EDGE = 6;
+// Returns `false` if any of them separates the shapes.
+template <typename Separator>
+static _FORCE_INLINE_ bool _test_capsule_face_edges_axes(Separator &r_separator, const Vector3 &p_capsule_origin, const Vector3 &p_capsule_axis, const Vector3 *p_vertices, const Vector3 &p_normal) {
+	// The last edge is used twice, testing the same axis again changes nothing.
+	const Vector3x4 vertex(p_vertices[0], p_vertices[1], p_vertices[2], p_vertices[2]);
+	const Vector3x4 next_vertex(p_vertices[1], p_vertices[2], p_vertices[0], p_vertices[0]);
+	const Vector3x4 normal(p_normal);
+	const Vector3x4 origin(p_capsule_origin);
+	const Vector3x4 capsule_axis(p_capsule_axis);
 
-	Vector3x4 basis_rows[3];
-	Vector3x4 origin;
-	Vector3x4 face_vertices[3];
-	__m128 radius;
-	__m128 half_height;
-	__m128 margin_A;
-	__m128 margin_B;
-	bool is_basis_supported = true;
+	typename Separator::TestedAxes tested[6];
 
-	struct Result {
-		Vector3x4 axis;
-		__m128 depth;
-		int flip = 0;
-	};
-	Result results[AXES_PER_EDGE];
+	// edge-cylinder
+	const Vector3x4 edge_axis = vertex - next_vertex;
+	if (!r_separator.test_axes(edge_axis.cross(capsule_axis).normalized().facing(normal), tested[0])) {
+		return false;
+	}
+	if (!r_separator.test_axes((origin - vertex).cross(capsule_axis).cross(capsule_axis).normalized().facing(normal), tested[1])) {
+		return false;
+	}
 
-	// Returns `false` if any of the axes separates the shapes.
-	template <bool withMargin>
-	_FORCE_INLINE_ bool _test_axes(Vector3x4 p_axis, Result &r_result) const {
-		const __m128 sign_mask = _mm_set1_ps(-0.0f);
-
-		{
-			// Use an upwards separator if the axis is zero.
-			const __m128 epsilon = _mm_set1_ps((real_t)CMP_EPSILON);
-			const __m128 is_zero = _mm_and_ps(_mm_and_ps(_mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axis.x), epsilon), _mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axis.y), epsilon)), _mm_cmplt_ps(_mm_andnot_ps(sign_mask, p_axis.z), epsilon));
-			p_axis.x = _mm_andnot_ps(is_zero, p_axis.x);
-			p_axis.y = _mm_or_ps(_mm_andnot_ps(is_zero, p_axis.y), _mm_and_ps(is_zero, _mm_set1_ps(1.0f)));
-			p_axis.z = _mm_andnot_ps(is_zero, p_axis.z);
-		}
-
-		// Capsule.
-		Vector3x4 n = Vector3x4(
-				_mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_rows[0].x, p_axis.x), _mm_mul_ps(basis_rows[1].x, p_axis.y)), _mm_mul_ps(basis_rows[2].x, p_axis.z)),
-				_mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_rows[0].y, p_axis.x), _mm_mul_ps(basis_rows[1].y, p_axis.y)), _mm_mul_ps(basis_rows[2].y, p_axis.z)),
-				_mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_rows[0].z, p_axis.x), _mm_mul_ps(basis_rows[1].z, p_axis.y)), _mm_mul_ps(basis_rows[2].z, p_axis.z)))
-							  .normalized();
-		n = Vector3x4(_mm_mul_ps(n.x, radius), _mm_mul_ps(n.y, radius), _mm_mul_ps(n.z, radius));
-		n.y = _mm_add_ps(n.y, _mm_xor_ps(half_height, _mm_andnot_ps(_mm_cmpgt_ps(n.y, _mm_setzero_ps()), sign_mask)));
-
-		__m128 max_A = p_axis.dot(Vector3x4(basis_rows[0].dot(n), basis_rows[1].dot(n), basis_rows[2].dot(n)) + origin);
-		n = n ^ sign_mask;
-		__m128 min_A = p_axis.dot(Vector3x4(basis_rows[0].dot(n), basis_rows[1].dot(n), basis_rows[2].dot(n)) + origin);
-
-		// Face.
-		const __m128 a = p_axis.dot(face_vertices[0]);
-		const __m128 b = p_axis.dot(face_vertices[1]);
-		const __m128 c = p_axis.dot(face_vertices[2]);
-		__m128 min_B = _mm_min_ps(_mm_min_ps(a, b), c);
-		__m128 max_B = _mm_max_ps(_mm_max_ps(a, b), c);
-
-		if (withMargin) {
-			min_A = _mm_sub_ps(min_A, margin_A);
-			max_A = _mm_add_ps(max_A, margin_A);
-			min_B = _mm_sub_ps(min_B, margin_B);
-			max_B = _mm_add_ps(max_B, margin_B);
-		}
-
-		const __m128 half = _mm_set1_ps(0.5f);
-		const __m128 half_size_A = _mm_mul_ps(_mm_sub_ps(max_A, min_A), half);
-		const __m128 center_A = _mm_mul_ps(_mm_add_ps(min_A, max_A), half);
-		min_B = _mm_sub_ps(_mm_sub_ps(min_B, half_size_A), center_A);
-		max_B = _mm_sub_ps(_mm_add_ps(max_B, half_size_A), center_A);
-
-		if (_mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(min_B, _mm_setzero_ps()), _mm_cmplt_ps(max_B, _mm_setzero_ps())))) {
+	// point-spheres
+	for (int i = 0; i < 2; i++) {
+		const Vector3x4 sphere_pos(p_capsule_origin + ((i == 0) ? p_capsule_axis : -p_capsule_axis));
+		const Vector3x4 point_axis = (sphere_pos - vertex).facing(normal);
+		if (!r_separator.test_axes(point_axis.normalized(), tested[2 + i * 2])) {
 			return false;
 		}
-
-		min_B = _mm_andnot_ps(sign_mask, min_B);
-		const __m128 use_max = _mm_cmplt_ps(max_B, min_B);
-		r_result.axis = p_axis;
-		r_result.depth = _mm_or_ps(_mm_and_ps(use_max, max_B), _mm_andnot_ps(use_max, min_B));
-		r_result.flip = ~_mm_movemask_ps(use_max);
-		return true;
-	}
-
-public:
-	enum Status {
-		STATUS_SEPARATED,
-		STATUS_OVERLAPPING,
-		STATUS_NOT_FINITE, // Not tested, the axes have to be tested one by one.
-	};
-
-	template <bool withMargin>
-	Status test(const Vector3 *p_vertices, const Vector3 &p_normal, const Vector3 &p_capsule_axis) {
-		if (unlikely(!is_basis_supported)) {
-			return STATUS_NOT_FINITE;
-		}
-
-		// The last edge is used twice.
-		const Vector3x4 vertex = Vector3x4(
-				_mm_setr_ps(p_vertices[0].x, p_vertices[1].x, p_vertices[2].x, p_vertices[2].x),
-				_mm_setr_ps(p_vertices[0].y, p_vertices[1].y, p_vertices[2].y, p_vertices[2].y),
-				_mm_setr_ps(p_vertices[0].z, p_vertices[1].z, p_vertices[2].z, p_vertices[2].z));
-		const Vector3x4 next_vertex = Vector3x4(
-				_mm_setr_ps(p_vertices[1].x, p_vertices[2].x, p_vertices[0].x, p_vertices[0].x),
-				_mm_setr_ps(p_vertices[1].y, p_vertices[2].y, p_vertices[0].y, p_vertices[0].y),
-				_mm_setr_ps(p_vertices[1].z, p_vertices[2].z, p_vertices[0].z, p_vertices[0].z));
-		const Vector3x4 normal(p_normal);
-		const Vector3x4 capsule_axis(p_capsule_axis);
-
-		// Edge-cylinder.
-		const Vector3x4 edge_axis = vertex - next_vertex;
-		const Vector3x4 edge_cross = edge_axis.cross(capsule_axis);
-		const Vector3x4 dir_axis = (origin - vertex).cross(capsule_axis).cross(capsule_axis);
-		if (unlikely(_mm_movemask_ps(_mm_or_ps(edge_cross.is_not_finite(), dir_axis.is_not_finite())))) {
-			return STATUS_NOT_FINITE;
-		}
-		if (!_test_axes<withMargin>(edge_cross.normalized().facing(normal), results[0]) || !_test_axes<withMargin>(dir_axis.normalized().facing(normal), results[1])) {
-			return STATUS_SEPARATED;
-		}
-
-		// Point-spheres.
-		for (int i = 0; i < 2; i++) {
-			const Vector3x4 sphere_pos = origin + (i == 0 ? capsule_axis : capsule_axis ^ _mm_set1_ps(-0.0f));
-			const Vector3x4 point_axis = (sphere_pos - vertex).facing(normal);
-			const Vector3x4 edge_point_axis = point_axis.cross(edge_axis).cross(edge_axis).facing(normal);
-			if (unlikely(_mm_movemask_ps(_mm_or_ps(point_axis.is_not_finite(), edge_point_axis.is_not_finite())))) {
-				return STATUS_NOT_FINITE;
-			}
-			if (!_test_axes<withMargin>(point_axis.normalized(), results[2 + i * 2]) || !_test_axes<withMargin>(edge_point_axis.normalized(), results[3 + i * 2])) {
-				return STATUS_SEPARATED;
-			}
-		}
-
-		return STATUS_OVERLAPPING;
-	}
-
-	template <typename Separator>
-	void add_results(Separator &r_separator) const {
-		alignas(16) real_t depths[AXES_PER_EDGE][4];
-		for (int i = 0; i < AXES_PER_EDGE; i++) {
-			_mm_store_ps(depths[i], results[i].depth);
-		}
-		for (int edge = 0; edge < 3; edge++) {
-			for (int i = 0; i < AXES_PER_EDGE; i++) {
-				const Vector3x4 &axis = results[i].axis;
-				const Vector3 edge_axis = Vector3(((const real_t *)&axis.x)[edge], ((const real_t *)&axis.y)[edge], ((const real_t *)&axis.z)[edge]);
-				r_separator.add_tested_axis(edge_axis, results[i].flip & (1 << edge), depths[i][edge]);
-			}
+		if (!r_separator.test_axes(point_axis.cross(edge_axis).cross(edge_axis).facing(normal).normalized(), tested[3 + i * 2])) {
+			return false;
 		}
 	}
 
-	CapsuleFaceEdgesTest(const GodotCapsuleShape3D *p_capsule, const Transform3D &p_transform, const Vector3 *p_vertices, real_t p_margin_A, real_t p_margin_B) :
-			origin(p_transform.origin) {
-		for (int i = 0; i < 3; i++) {
-			basis_rows[i] = Vector3x4(p_transform.basis.rows[i]);
-			face_vertices[i] = Vector3x4(p_vertices[i]);
-			// Transforming an axis can't overflow with these, it's also `false` for NaN.
-			const Vector3 row = p_transform.basis.rows[i].abs();
-			is_basis_supported = is_basis_supported && row.x < 1e15f && row.y < 1e15f && row.z < 1e15f;
-		}
-		const real_t capsule_radius = p_capsule->get_radius();
-		const real_t capsule_half_height = p_capsule->get_height() * 0.5 - p_capsule->get_radius();
-		radius = _mm_set1_ps(capsule_radius);
-		half_height = _mm_set1_ps(capsule_half_height);
-		margin_A = _mm_set1_ps(p_margin_A);
-		margin_B = _mm_set1_ps(p_margin_B);
-	}
-};
+	r_separator.add_tested_axes(tested, 6);
+	return true;
+}
 
 #endif // MATH_SSE2
 
@@ -2166,17 +2284,10 @@ static void _collision_capsule_face(const GodotShape3D *p_a, const Transform3D &
 	bool edges_tested = false;
 
 #ifdef MATH_SSE2
-	{
-		CapsuleFaceEdgesTest edges_test(capsule_A, p_transform_a, vertex, p_margin_a, p_margin_b);
-		const CapsuleFaceEdgesTest::Status status = edges_test.test<withMargin>(vertex, normal, capsule_axis);
-		if (status == CapsuleFaceEdgesTest::STATUS_SEPARATED) {
-			return;
-		}
-		if (status == CapsuleFaceEdgesTest::STATUS_OVERLAPPING) {
-			edges_test.add_results(separator);
-			edges_tested = true;
-		}
+	if (!_test_capsule_face_edges_axes(separator, p_transform_a.origin, capsule_axis, vertex, normal)) {
+		return;
 	}
+	edges_tested = true;
 #endif
 
 	for (int i = 0; i < 3 && !edges_tested; i++) {
@@ -2438,6 +2549,148 @@ static _FORCE_INLINE_ bool is_minkowski_face(const Vector3 &A, const Vector3 &B,
 	return (CBA * DBA < 0.0f) && (ADC * BDC < 0.0f) && (CBA * BDC > 0.0f);
 }
 
+#ifdef MATH_SSE2
+
+// Tests all of the axes, returns `false` if any of them separates the shapes.
+template <bool withMargin, typename Separator>
+static bool _test_convex_polygons_axes(Separator &r_separator, const Geometry3D::MeshData &p_mesh_A, const Transform3D &p_transform_a, const Geometry3D::MeshData &p_mesh_B, const Transform3D &p_transform_b) {
+	const Geometry3D::MeshData::Face *faces_A = p_mesh_A.faces.ptr();
+	const int face_count_A = p_mesh_A.faces.size();
+	const Geometry3D::MeshData::Edge *edges_A = p_mesh_A.edges.ptr();
+	const int edge_count_A = p_mesh_A.edges.size();
+	const Vector3 *vertices_A = p_mesh_A.vertices.ptr();
+	const int vertex_count_A = p_mesh_A.vertices.size();
+
+	const Geometry3D::MeshData::Face *faces_B = p_mesh_B.faces.ptr();
+	const int face_count_B = p_mesh_B.faces.size();
+	const Geometry3D::MeshData::Edge *edges_B = p_mesh_B.edges.ptr();
+	const int edge_count_B = p_mesh_B.edges.size();
+	const Vector3 *vertices_B = p_mesh_B.vertices.ptr();
+	const int vertex_count_B = p_mesh_B.vertices.size();
+
+	typename Separator::TestedAxes tested;
+
+	// faces of A
+	const Basisx4 a_xform_normal(p_transform_a.basis.inverse().transposed());
+	for (int i = 0; i < face_count_A; i += 4) {
+		if (!r_separator.test_axes(a_xform_normal.xform(get_face_normals_x4(faces_A, face_count_A, i)).normalized(), tested)) {
+			return false;
+		}
+		r_separator.add_tested_axes(&tested, 1);
+	}
+
+	// faces of B
+	const Basisx4 b_xform_normal(p_transform_b.basis.inverse().transposed());
+	for (int i = 0; i < face_count_B; i += 4) {
+		if (!r_separator.test_axes(b_xform_normal.xform(get_face_normals_x4(faces_B, face_count_B, i)).normalized(), tested)) {
+			return false;
+		}
+		r_separator.add_tested_axes(&tested, 1);
+	}
+
+	// A<->B edges
+
+	const Basisx4 basis_b(p_transform_b.basis);
+	const Vector3x4 origin_b(p_transform_b.origin);
+
+	struct EdgesB {
+		Vector3x4 directions;
+		Vector3x4 normals_a;
+		Vector3x4 normals_b;
+	};
+	thread_local LocalVector<EdgesB> transformed_edges_B; // Only to keep the memory.
+	transformed_edges_B.resize_uninitialized((edge_count_B + 3) / 4);
+	for (int i = 0; i < edge_count_B; i += 4) {
+		Vector3 normals_a[4];
+		Vector3 normals_b[4];
+		for (int j = 0; j < 4; j++) {
+			const Geometry3D::MeshData::Edge &edge = edges_B[MIN(i + j, edge_count_B - 1)];
+			normals_a[j] = faces_B[edge.face_a].plane.normal;
+			normals_b[j] = faces_B[edge.face_b].plane.normal;
+		}
+		Vector3x4 vertices_a, vertices_b;
+		get_edge_vertices_x4(edges_B, edge_count_B, vertices_B, i, vertices_a, vertices_b);
+		EdgesB &edges = transformed_edges_B[i / 4];
+		edges.directions = (basis_b.xform(vertices_b) + origin_b) - (basis_b.xform(vertices_a) + origin_b);
+		edges.normals_a = basis_b.xform(Vector3x4(normals_a[0], normals_a[1], normals_a[2], normals_a[3])).normalized();
+		edges.normals_b = basis_b.xform(Vector3x4(normals_b[0], normals_b[1], normals_b[2], normals_b[3])).normalized();
+	}
+
+	const __m128 zero = _mm_setzero_ps();
+	for (int i = 0; i < edge_count_A; i++) {
+		const Vector3 e1 = p_transform_a.xform(vertices_A[edges_A[i].vertex_b]) - p_transform_a.xform(vertices_A[edges_A[i].vertex_a]);
+		const Vector3x4 u1(p_transform_a.basis.xform(faces_A[edges_A[i].face_a].plane.normal).normalized());
+		const Vector3x4 v1(p_transform_a.basis.xform(faces_A[edges_A[i].face_b].plane.normal).normalized());
+		const Vector3x4 e1_x4(e1);
+
+		for (const EdgesB &edges : transformed_edges_B) {
+			// The same as `is_minkowski_face(u1, v1, -e1, -normal_a, -normal_b, -direction)`, without the signs that cancel out.
+			const __m128 cba = edges.normals_a.dot(e1_x4);
+			const __m128 dba = edges.normals_b.dot(e1_x4);
+			const __m128 adc = u1.dot(edges.directions);
+			const __m128 bdc = v1.dot(edges.directions);
+			const __m128 is_face = _mm_and_ps(_mm_and_ps(_mm_cmplt_ps(_mm_mul_ps(cba, dba), zero), _mm_cmplt_ps(_mm_mul_ps(adc, bdc), zero)), _mm_cmplt_ps(_mm_mul_ps(cba, bdc), zero));
+			const int face_mask = _mm_movemask_ps(is_face);
+			if (face_mask == 0) {
+				continue;
+			}
+			for (int j = 0; j < 4; j++) {
+				if ((face_mask & (1 << j)) && !r_separator.test_axis(e1.cross(edges.directions.get(j)).normalized())) {
+					return false;
+				}
+			}
+		}
+	}
+
+	if (withMargin) {
+		const Basisx4 basis_a(p_transform_a.basis);
+		const Vector3x4 origin_a(p_transform_a.origin);
+
+		//vertex-vertex
+		for (int i = 0; i < vertex_count_A; i++) {
+			const Vector3x4 va(p_transform_a.xform(vertices_A[i]));
+
+			for (int j = 0; j < vertex_count_B; j += 4) {
+				if (!r_separator.test_axes((va - (basis_b.xform(get_vertices_x4(vertices_B, vertex_count_B, j)) + origin_b)).normalized(), tested)) {
+					return false;
+				}
+				r_separator.add_tested_axes(&tested, 1);
+			}
+		}
+
+		//edge-vertex (shell)
+		for (int i = 0; i < edge_count_A; i++) {
+			const Vector3x4 e1(p_transform_a.basis.xform(vertices_A[edges_A[i].vertex_a]));
+			const Vector3x4 n = Vector3x4(p_transform_a.basis.xform(vertices_A[edges_A[i].vertex_b])) - e1;
+
+			for (int j = 0; j < vertex_count_B; j += 4) {
+				const Vector3x4 e3 = basis_b.xform(get_vertices_x4(vertices_B, vertex_count_B, j)) + origin_b;
+				if (!r_separator.test_axes((e1 - e3).cross(n).cross(n).normalized(), tested)) {
+					return false;
+				}
+				r_separator.add_tested_axes(&tested, 1);
+			}
+		}
+
+		for (int i = 0; i < edge_count_B; i++) {
+			const Vector3x4 e1(p_transform_b.basis.xform(vertices_B[edges_B[i].vertex_a]));
+			const Vector3x4 n = Vector3x4(p_transform_b.basis.xform(vertices_B[edges_B[i].vertex_b])) - e1;
+
+			for (int j = 0; j < vertex_count_A; j += 4) {
+				const Vector3x4 e3 = basis_a.xform(get_vertices_x4(vertices_A, vertex_count_A, j)) + origin_a;
+				if (!r_separator.test_axes((e1 - e3).cross(n).cross(n).normalized(), tested)) {
+					return false;
+				}
+				r_separator.add_tested_axes(&tested, 1);
+			}
+		}
+	}
+
+	return true;
+}
+
+#endif // MATH_SSE2
+
 template <bool withMargin>
 static void _collision_convex_polygon_convex_polygon(const GodotShape3D *p_a, const Transform3D &p_transform_a, const GodotShape3D *p_b, const Transform3D &p_transform_b, _CollectorCallback *p_collector, real_t p_margin_a, real_t p_margin_b) {
 	const GodotConvexPolygonShape3D *convex_polygon_A = static_cast<const GodotConvexPolygonShape3D *>(p_a);
@@ -2451,14 +2704,23 @@ static void _collision_convex_polygon_convex_polygon(const GodotShape3D *p_a, co
 
 	const Geometry3D::MeshData &mesh_A = convex_polygon_A->get_mesh();
 
+	const Geometry3D::MeshData &mesh_B = convex_polygon_B->get_mesh();
+
+#ifdef MATH_SSE2
+	if (separator.can_test_axes()) {
+		if (_test_convex_polygons_axes<withMargin>(separator, mesh_A, p_transform_a, mesh_B, p_transform_b)) {
+			separator.generate_contacts();
+		}
+		return;
+	}
+#endif
+
 	const Geometry3D::MeshData::Face *faces_A = mesh_A.faces.ptr();
 	int face_count_A = mesh_A.faces.size();
 	const Geometry3D::MeshData::Edge *edges_A = mesh_A.edges.ptr();
 	int edge_count_A = mesh_A.edges.size();
 	const Vector3 *vertices_A = mesh_A.vertices.ptr();
 	int vertex_count_A = mesh_A.vertices.size();
-
-	const Geometry3D::MeshData &mesh_B = convex_polygon_B->get_mesh();
 
 	const Geometry3D::MeshData::Face *faces_B = mesh_B.faces.ptr();
 	int face_count_B = mesh_B.faces.size();
@@ -2572,6 +2834,95 @@ static void _collision_convex_polygon_convex_polygon(const GodotShape3D *p_a, co
 	separator.generate_contacts();
 }
 
+#ifdef MATH_SSE2
+
+// Tests all of the axes except for the normal of the face, returns `false` if any of them separates the shapes.
+template <bool withMargin, typename Separator>
+static bool _test_convex_polygon_face_axes(Separator &r_separator, const Geometry3D::MeshData &p_mesh, const Transform3D &p_transform_a, const Vector3 *p_face_vertices, const Vector3 &p_face_normal) {
+	const Geometry3D::MeshData::Face *faces = p_mesh.faces.ptr();
+	const int face_count = p_mesh.faces.size();
+	const Geometry3D::MeshData::Edge *edges = p_mesh.edges.ptr();
+	const int edge_count = p_mesh.edges.size();
+	const Vector3 *vertices = p_mesh.vertices.ptr();
+	const int vertex_count = p_mesh.vertices.size();
+
+	const Basisx4 basis_a(p_transform_a.basis);
+	const Vector3x4 origin_a(p_transform_a.origin);
+	const Vector3x4 normal(p_face_normal);
+	const Vector3x4 face_vertices[3] = { Vector3x4(p_face_vertices[0]), Vector3x4(p_face_vertices[1]), Vector3x4(p_face_vertices[2]) };
+
+	typename Separator::TestedAxes tested[3];
+
+	// faces of A
+	for (int i = 0; i < face_count; i += 4) {
+		if (!r_separator.test_axes(basis_a.xform(get_face_normals_x4(faces, face_count, i)).normalized().facing(normal), tested[0])) {
+			return false;
+		}
+		r_separator.add_tested_axes(tested, 1);
+	}
+
+	// A<->B edges
+	for (int i = 0; i < edge_count; i += 4) {
+		Vector3x4 vertices_a, vertices_b;
+		get_edge_vertices_x4(edges, edge_count, vertices, i, vertices_a, vertices_b);
+		const Vector3x4 e1 = (basis_a.xform(vertices_a) + origin_a) - (basis_a.xform(vertices_b) + origin_a);
+
+		for (int j = 0; j < 3; j++) {
+			const Vector3x4 e2 = face_vertices[j] - face_vertices[(j + 1) % 3];
+			if (!r_separator.test_axes(e1.cross(e2).normalized().facing(normal), tested[j])) {
+				return false;
+			}
+		}
+		r_separator.add_tested_axes(tested, 3);
+	}
+
+	if (withMargin) {
+		//vertex-vertex
+		for (int i = 0; i < vertex_count; i += 4) {
+			const Vector3x4 va = basis_a.xform(get_vertices_x4(vertices, vertex_count, i)) + origin_a;
+
+			for (int j = 0; j < 3; j++) {
+				if (!r_separator.test_axes((va - face_vertices[j]).normalized().facing(normal), tested[j])) {
+					return false;
+				}
+			}
+			r_separator.add_tested_axes(tested, 3);
+		}
+
+		//edge-vertex (shell)
+		for (int i = 0; i < edge_count; i += 4) {
+			Vector3x4 vertices_a, vertices_b;
+			get_edge_vertices_x4(edges, edge_count, vertices, i, vertices_a, vertices_b);
+			const Vector3x4 e1 = basis_a.xform(vertices_a);
+			const Vector3x4 n = basis_a.xform(vertices_b) - e1;
+
+			for (int j = 0; j < 3; j++) {
+				if (!r_separator.test_axes((e1 - face_vertices[j]).cross(n).cross(n).normalized().facing(normal), tested[j])) {
+					return false;
+				}
+			}
+			r_separator.add_tested_axes(tested, 3);
+		}
+
+		for (int i = 0; i < 3; i++) {
+			const Vector3x4 &e1 = face_vertices[i];
+			const Vector3x4 n = face_vertices[(i + 1) % 3] - e1;
+
+			for (int j = 0; j < vertex_count; j += 4) {
+				const Vector3x4 e3 = basis_a.xform(get_vertices_x4(vertices, vertex_count, j)) + origin_a;
+				if (!r_separator.test_axes((e1 - e3).cross(n).cross(n).normalized().facing(normal), tested[0])) {
+					return false;
+				}
+				r_separator.add_tested_axes(tested, 1);
+			}
+		}
+	}
+
+	return true;
+}
+
+#endif // MATH_SSE2
+
 template <bool withMargin>
 static void _collision_convex_polygon_face(const GodotShape3D *p_a, const Transform3D &p_transform_a, const GodotShape3D *p_b, const Transform3D &p_transform_b, _CollectorCallback *p_collector, real_t p_margin_a, real_t p_margin_b) {
 	const GodotConvexPolygonShape3D *convex_polygon_A = static_cast<const GodotConvexPolygonShape3D *>(p_a);
@@ -2600,27 +2951,22 @@ static void _collision_convex_polygon_face(const GodotShape3D *p_a, const Transf
 		return;
 	}
 
-	// faces of A
-	for (int i = 0; i < face_count; i++) {
-		//Vector3 axis = p_transform_a.xform( faces[i].plane ).normal;
-		Vector3 axis = p_transform_a.basis.xform(faces[i].plane.normal).normalized();
-		if (axis.dot(normal) < 0.0) {
-			axis *= -1.0;
-		}
+	bool axes_tested = false;
 
-		if (!separator.test_axis(axis)) {
+#ifdef MATH_SSE2
+	if (separator.can_test_axes()) {
+		if (!_test_convex_polygon_face_axes<withMargin>(separator, mesh, p_transform_a, vertex, normal)) {
 			return;
 		}
+		axes_tested = true;
 	}
+#endif
 
-	// A<->B edges
-	for (int i = 0; i < edge_count; i++) {
-		Vector3 e1 = p_transform_a.xform(vertices[edges[i].vertex_a]) - p_transform_a.xform(vertices[edges[i].vertex_b]);
-
-		for (int j = 0; j < 3; j++) {
-			Vector3 e2 = vertex[j] - vertex[(j + 1) % 3];
-
-			Vector3 axis = e1.cross(e2).normalized();
+	if (!axes_tested) {
+		// faces of A
+		for (int i = 0; i < face_count; i++) {
+			//Vector3 axis = p_transform_a.xform( faces[i].plane ).normal;
+			Vector3 axis = p_transform_a.basis.xform(faces[i].plane.normal).normalized();
 			if (axis.dot(normal) < 0.0) {
 				axis *= -1.0;
 			}
@@ -2629,35 +2975,15 @@ static void _collision_convex_polygon_face(const GodotShape3D *p_a, const Transf
 				return;
 			}
 		}
-	}
 
-	if (withMargin) {
-		//vertex-vertex
-		for (int i = 0; i < vertex_count; i++) {
-			Vector3 va = p_transform_a.xform(vertices[i]);
-
-			for (int j = 0; j < 3; j++) {
-				Vector3 axis = (va - vertex[j]).normalized();
-				if (axis.dot(normal) < 0.0) {
-					axis *= -1.0;
-				}
-
-				if (!separator.test_axis(axis)) {
-					return;
-				}
-			}
-		}
-		//edge-vertex (shell)
-
+		// A<->B edges
 		for (int i = 0; i < edge_count; i++) {
-			Vector3 e1 = p_transform_a.basis.xform(vertices[edges[i].vertex_a]);
-			Vector3 e2 = p_transform_a.basis.xform(vertices[edges[i].vertex_b]);
-			Vector3 n = (e2 - e1);
+			Vector3 e1 = p_transform_a.xform(vertices[edges[i].vertex_a]) - p_transform_a.xform(vertices[edges[i].vertex_b]);
 
 			for (int j = 0; j < 3; j++) {
-				Vector3 e3 = vertex[j];
+				Vector3 e2 = vertex[j] - vertex[(j + 1) % 3];
 
-				Vector3 axis = (e1 - e3).cross(n).cross(n).normalized();
+				Vector3 axis = e1.cross(e2).normalized();
 				if (axis.dot(normal) < 0.0) {
 					axis *= -1.0;
 				}
@@ -2668,21 +2994,59 @@ static void _collision_convex_polygon_face(const GodotShape3D *p_a, const Transf
 			}
 		}
 
-		for (int i = 0; i < 3; i++) {
-			Vector3 e1 = vertex[i];
-			Vector3 e2 = vertex[(i + 1) % 3];
-			Vector3 n = (e2 - e1);
+		if (withMargin) {
+			//vertex-vertex
+			for (int i = 0; i < vertex_count; i++) {
+				Vector3 va = p_transform_a.xform(vertices[i]);
 
-			for (int j = 0; j < vertex_count; j++) {
-				Vector3 e3 = p_transform_a.xform(vertices[j]);
+				for (int j = 0; j < 3; j++) {
+					Vector3 axis = (va - vertex[j]).normalized();
+					if (axis.dot(normal) < 0.0) {
+						axis *= -1.0;
+					}
 
-				Vector3 axis = (e1 - e3).cross(n).cross(n).normalized();
-				if (axis.dot(normal) < 0.0) {
-					axis *= -1.0;
+					if (!separator.test_axis(axis)) {
+						return;
+					}
 				}
+			}
+			//edge-vertex (shell)
 
-				if (!separator.test_axis(axis)) {
-					return;
+			for (int i = 0; i < edge_count; i++) {
+				Vector3 e1 = p_transform_a.basis.xform(vertices[edges[i].vertex_a]);
+				Vector3 e2 = p_transform_a.basis.xform(vertices[edges[i].vertex_b]);
+				Vector3 n = (e2 - e1);
+
+				for (int j = 0; j < 3; j++) {
+					Vector3 e3 = vertex[j];
+
+					Vector3 axis = (e1 - e3).cross(n).cross(n).normalized();
+					if (axis.dot(normal) < 0.0) {
+						axis *= -1.0;
+					}
+
+					if (!separator.test_axis(axis)) {
+						return;
+					}
+				}
+			}
+
+			for (int i = 0; i < 3; i++) {
+				Vector3 e1 = vertex[i];
+				Vector3 e2 = vertex[(i + 1) % 3];
+				Vector3 n = (e2 - e1);
+
+				for (int j = 0; j < vertex_count; j++) {
+					Vector3 e3 = p_transform_a.xform(vertices[j]);
+
+					Vector3 axis = (e1 - e3).cross(n).cross(n).normalized();
+					if (axis.dot(normal) < 0.0) {
+						axis *= -1.0;
+					}
+
+					if (!separator.test_axis(axis)) {
+						return;
+					}
 				}
 			}
 		}
