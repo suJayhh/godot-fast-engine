@@ -238,7 +238,7 @@ private:
 	void apply_forces(const LocalVector<GodotArea3D *> &p_wind_areas);
 
 	bool create_from_trimesh(const Vector<int> &p_indices, const Vector<Vector3> &p_vertices);
-	void generate_bending_constraints(int p_distance);
+	void generate_bending_constraints();
 	void reoptimize_link_order();
 	void append_link(uint32_t p_node1, uint32_t p_node2);
 	void append_face(uint32_t p_node1, uint32_t p_node2, uint32_t p_node3);

@@ -575,19 +575,16 @@ bool GodotSoftBody3D::create_from_trimesh(const Vector<int> &p_indices, const Ve
 	}
 
 	// Create links and faces from triangles.
-	LocalVector<bool> chks;
-	chks.resize(node_count * node_count);
-	memset(chks.ptr(), 0, chks.size() * sizeof(bool));
+	HashSet<uint64_t> linked_nodes;
+	linked_nodes.reserve(triangle_count * 3 / 2);
 
 	for (uint32_t i = 0; i < triangle_count * 3; i += 3) {
 		const int idx[] = { triangles[i], triangles[i + 1], triangles[i + 2] };
 
 		for (int j = 2, k = 0; k < 3; j = k++) {
-			int chk = idx[k] * node_count + idx[j];
-			if (!chks[chk]) {
-				chks[chk] = true;
-				int inv_chk = idx[j] * node_count + idx[k];
-				chks[inv_chk] = true;
+			const uint64_t nodes_key = ((uint64_t)MAX(idx[j], idx[k]) << 32) | (uint32_t)MIN(idx[j], idx[k]);
+			if (!linked_nodes.has(nodes_key)) {
+				linked_nodes.insert(nodes_key);
 
 				append_link(idx[j], idx[k]);
 			}
@@ -609,7 +606,7 @@ bool GodotSoftBody3D::create_from_trimesh(const Vector<int> &p_indices, const Ve
 		node.im = 0.0;
 	}
 
-	generate_bending_constraints(2);
+	generate_bending_constraints();
 	reoptimize_link_order();
 
 	update_constants();
@@ -619,101 +616,47 @@ bool GodotSoftBody3D::create_from_trimesh(const Vector<int> &p_indices, const Ve
 	return true;
 }
 
-void GodotSoftBody3D::generate_bending_constraints(int p_distance) {
-	uint32_t i, j;
+void GodotSoftBody3D::generate_bending_constraints() {
+	// Link all the nodes that are two links away from each other.
+	const uint32_t node_count = nodes.size();
+	LocalVector<LocalVector<uint32_t>> node_links;
+	node_links.resize(node_count);
 
-	if (p_distance > 1) {
-		// Build graph.
-		const uint32_t n = nodes.size();
-		const unsigned inf = (~(unsigned)0) >> 1;
-		const uint32_t adj_size = n * n;
-		unsigned *adj = memnew_arr(unsigned, adj_size);
+	for (const Link &link : links) {
+		node_links[link.n[0]->index].push_back(link.n[1]->index);
+		node_links[link.n[1]->index].push_back(link.n[0]->index);
+	}
 
-#define IDX(_x_, _y_) ((_y_) * n + (_x_))
-		for (j = 0; j < n; ++j) {
-			for (i = 0; i < n; ++i) {
-				int idx_ij = j * n + i;
-				int idx_ji = i * n + j;
-				if (i != j) {
-					adj[idx_ij] = adj[idx_ji] = inf;
-				} else {
-					adj[idx_ij] = adj[idx_ji] = 0;
-				}
-			}
-		}
-		for (Link &link : links) {
-			const int ia = (int)(link.n[0] - &nodes[0]);
-			const int ib = (int)(link.n[1] - &nodes[0]);
-			int idx = ib * n + ia;
-			int idx_inv = ia * n + ib;
-			adj[idx] = 1;
-			adj[idx_inv] = 1;
+	LocalVector<uint32_t> last_seen_by; // Last node whose neighbors included this one.
+	last_seen_by.resize(node_count);
+	for (uint32_t &node_index : last_seen_by) {
+		node_index = UINT32_MAX;
+	}
+
+	LocalVector<uint32_t> distant_nodes;
+	for (uint32_t i = 0; i < node_count; i++) {
+		last_seen_by[i] = i;
+		for (const uint32_t &neighbor : node_links[i]) {
+			last_seen_by[neighbor] = i;
 		}
 
-		// Special optimized case for distance == 2.
-		if (p_distance == 2) {
-			LocalVector<LocalVector<int>> node_links;
-
-			// Build node links.
-			node_links.resize(nodes.size());
-
-			for (Link &link : links) {
-				const int ia = (int)(link.n[0] - &nodes[0]);
-				const int ib = (int)(link.n[1] - &nodes[0]);
-				if (!node_links[ia].has(ib)) {
-					node_links[ia].push_back(ib);
-				}
-
-				if (!node_links[ib].has(ia)) {
-					node_links[ib].push_back(ia);
-				}
-			}
-			for (uint32_t ii = 0; ii < node_links.size(); ii++) {
-				for (uint32_t jj = 0; jj < node_links[ii].size(); jj++) {
-					int k = node_links[ii][jj];
-					for (const int &l : node_links[k]) {
-						if ((int)ii != l) {
-							int idx_ik = k * n + ii;
-							int idx_kj = l * n + k;
-							const unsigned sum = adj[idx_ik] + adj[idx_kj];
-							ERR_FAIL_COND(sum != 2);
-							int idx_ij = l * n + ii;
-							if (adj[idx_ij] > sum) {
-								int idx_ji = l * n + ii;
-								adj[idx_ij] = adj[idx_ji] = sum;
-							}
-						}
-					}
-				}
-			}
-		} else {
-			// Generic Floyd's algorithm.
-			for (uint32_t k = 0; k < n; ++k) {
-				for (j = 0; j < n; ++j) {
-					for (i = j + 1; i < n; ++i) {
-						int idx_ik = k * n + i;
-						int idx_kj = j * n + k;
-						const unsigned sum = adj[idx_ik] + adj[idx_kj];
-						int idx_ij = j * n + i;
-						if (adj[idx_ij] > sum) {
-							int idx_ji = j * n + i;
-							adj[idx_ij] = adj[idx_ji] = sum;
-						}
+		distant_nodes.clear();
+		for (const uint32_t &neighbor : node_links[i]) {
+			for (const uint32_t &distant_node : node_links[neighbor]) {
+				if (last_seen_by[distant_node] != i) {
+					last_seen_by[distant_node] = i;
+					if (distant_node > i) {
+						distant_nodes.push_back(distant_node);
 					}
 				}
 			}
 		}
 
-		// Build links.
-		for (j = 0; j < n; ++j) {
-			for (i = j + 1; i < n; ++i) {
-				int idx_ij = j * n + i;
-				if (adj[idx_ij] == (unsigned)p_distance) {
-					append_link(i, j);
-				}
-			}
+		// The order matters for the results of the simulation.
+		distant_nodes.sort();
+		for (const uint32_t &distant_node : distant_nodes) {
+			append_link(distant_node, i);
 		}
-		memdelete_arr(adj);
 	}
 }
 
