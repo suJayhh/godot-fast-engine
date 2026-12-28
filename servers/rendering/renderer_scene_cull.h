@@ -538,6 +538,7 @@ public:
 		struct InstanceGroup {
 			InstanceBounds bounds;
 			bool dirty = true;
+			bool ignores_culling = false; // Whether any of the instances does.
 		};
 
 		LocalVector<InstanceGroup> instance_groups;
@@ -1441,7 +1442,8 @@ public:
 	struct VisibleInstanceGroup {
 		static constexpr uint64_t IN_CAMERA = 1 << 0;
 		static constexpr uint64_t IN_SDFGI = 1 << 1;
-		static constexpr uint32_t SHADOWS_SHIFT = 2; // One bit for each cascade of each light.
+		static constexpr uint64_t IGNORES_CULLING = 1 << 2;
+		static constexpr uint32_t SHADOWS_SHIFT = 3; // One bit for each cascade of each light.
 		static_assert(SHADOWS_SHIFT + RendererSceneRender::MAX_DIRECTIONAL_LIGHTS * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES <= 64);
 
 		uint64_t tests = 0;

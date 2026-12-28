@@ -213,7 +213,6 @@ public:
 				h = hash_murmur3_one_32(ubershader, h);
 				return hash_fmix32(h);
 			}
-
 		};
 
 		void _create_pipeline(PipelineKey p_pipeline_key);
