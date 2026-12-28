@@ -582,6 +582,7 @@ private:
 
 	int compute_item_height(TreeItem *p_item) const;
 	int get_item_height(TreeItem *p_item) const;
+	bool _has_autowrap(const TreeItem *p_item) const;
 	Point2i convert_rtl_position(const Point2i &p_pos, int p_width = 0) const;
 	Point2 convert_rtl_position(const Point2 &p_pos, int p_width = 0) const;
 	Rect2i convert_rtl_rect(const Rect2i &p_rect) const;
