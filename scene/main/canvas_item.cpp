@@ -899,7 +899,7 @@ void CanvasItem::draw_ellipse_arc(const Vector2 &p_center, real_t p_major, real_
 	ERR_DRAW_GUARD;
 
 	Vector<Point2> points;
-	points.resize(p_point_count);
+	points.resize_uninitialized(p_point_count);
 	Point2 *points_ptr = points.ptrw();
 
 	// Clamp angle difference to full circle so arc won't overlap itself.
@@ -977,18 +977,31 @@ void CanvasItem::draw_ellipse(const Point2 &p_pos, real_t p_major, real_t p_mino
 		RenderingServer::get_singleton()->canvas_item_add_ellipse(canvas_item, p_pos, p_major + 0.5 * p_width, p_minor + 0.5 * p_width, p_color, p_antialiased);
 	} else {
 		// Tessellation count is hardcoded. Keep in sync with the same variable in `RendererCanvasCull::canvas_item_add_circle()`.
-		const int circle_segments = 64;
+		constexpr int circle_segments = 64;
+
+		// The points of a circle with a radius of 1.
+		struct UnitCircle {
+			float cos[circle_segments];
+			float sin[circle_segments];
+
+			UnitCircle() {
+				const real_t circle_point_step = Math::TAU / circle_segments;
+				for (int i = 0; i < circle_segments; i++) {
+					float angle = i * circle_point_step;
+					cos[i] = Math::cos(angle);
+					sin[i] = Math::sin(angle);
+				}
+			}
+		};
+		static const UnitCircle unit_circle;
 
 		Vector<Vector2> points;
-		points.resize(circle_segments + 1);
+		points.resize_uninitialized(circle_segments + 1);
 
 		Vector2 *points_ptr = points.ptrw();
-		const real_t circle_point_step = Math::TAU / circle_segments;
-
 		for (int i = 0; i < circle_segments; i++) {
-			float angle = i * circle_point_step;
-			points_ptr[i].x = Math::cos(angle) * p_major;
-			points_ptr[i].y = Math::sin(angle) * p_minor;
+			points_ptr[i].x = unit_circle.cos[i] * p_major;
+			points_ptr[i].y = unit_circle.sin[i] * p_minor;
 			points_ptr[i] += p_pos;
 		}
 		points_ptr[circle_segments] = points_ptr[0];

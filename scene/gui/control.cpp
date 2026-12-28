@@ -3585,13 +3585,28 @@ void Control::_theme_changed() {
 void Control::_notify_theme_override_changed() {
 	if (!data.bulk_theme_override && is_inside_tree()) {
 		notification(NOTIFICATION_THEME_CHANGED);
+	} else {
+		data.theme_items_outdated = true;
 	}
 }
 
-void Control::_invalidate_theme_cache() {
+void Control::_notify_theme_color_override_changed() {
+	if (!data.bulk_theme_override && is_inside_tree()) {
+		data.notifying_theme_color_override = true;
+		notification(NOTIFICATION_THEME_CHANGED);
+	}
+}
+
+void Control::_invalidate_theme_cache(bool p_only_color_overrides_changed) {
 	const bool has_overrides = !data.theme_icon_override.is_empty() || !data.theme_style_override.is_empty() || !data.theme_font_override.is_empty() || !data.theme_font_size_override.is_empty() || !data.theme_color_override.is_empty() || !data.theme_constant_override.is_empty();
-	if (data.theme_owner->begin_cached_items_update(data.theme_type_variation, has_overrides)) {
+	p_only_color_overrides_changed = p_only_color_overrides_changed && !data.theme_items_outdated;
+	data.theme_items_outdated = false;
+	if (data.theme_owner->begin_cached_items_update(data.theme_type_variation, has_overrides, p_only_color_overrides_changed)) {
 		return; // The items would be the same.
+	}
+	if (data.theme_owner->are_only_colors_outdated()) {
+		data.theme_color_cache.clear();
+		return;
 	}
 
 	data.theme_icon_cache.clear();
@@ -3600,6 +3615,10 @@ void Control::_invalidate_theme_cache() {
 	data.theme_font_size_cache.clear();
 	data.theme_color_cache.clear();
 	data.theme_constant_cache.clear();
+}
+
+bool Control::_are_only_theme_colors_outdated() const {
+	return data.theme_owner->are_only_colors_outdated();
 }
 
 void Control::_update_theme_item_cache() {
@@ -4072,7 +4091,7 @@ void Control::add_theme_font_size_override(const StringName &p_name, int p_font_
 void Control::add_theme_color_override(const StringName &p_name, const Color &p_color) {
 	ERR_MAIN_THREAD_GUARD;
 	data.theme_color_override[p_name] = p_color;
-	_notify_theme_override_changed();
+	_notify_theme_color_override_changed();
 }
 
 void Control::add_theme_constant_override(const StringName &p_name, int p_constant) {
@@ -4120,7 +4139,7 @@ void Control::remove_theme_font_size_override(const StringName &p_name) {
 void Control::remove_theme_color_override(const StringName &p_name) {
 	ERR_MAIN_THREAD_GUARD;
 	data.theme_color_override.erase(p_name);
-	_notify_theme_override_changed();
+	_notify_theme_color_override_changed();
 }
 
 void Control::remove_theme_constant_override(const StringName &p_name) {
@@ -4668,14 +4687,24 @@ void Control::_notification(int p_notification) {
 		} break;
 
 		case NOTIFICATION_THEME_CHANGED: {
+			// This notification can be sent again by what's called below.
+			const bool only_color_overrides_changed = data.notifying_theme_color_override;
+			data.notifying_theme_color_override = false;
+			if (!only_color_overrides_changed) {
+				data.theme_items_outdated = true;
+			}
+
 			emit_signal(SceneStringName(theme_changed));
 
-			_invalidate_theme_cache();
+			_invalidate_theme_cache(only_color_overrides_changed);
+			const bool only_colors_changed = data.theme_owner->are_only_colors_outdated();
 			_update_theme_item_cache();
 			queue_redraw();
 
 			update_minimum_size();
 			_size_changed();
+
+			data.only_theme_colors_changed = only_colors_changed;
 		} break;
 
 		case NOTIFICATION_VISIBILITY_CHANGED: {

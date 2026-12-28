@@ -73,6 +73,12 @@ private:
 	PropertyListHelper stacked_outline_property_helper;
 	PropertyListHelper stacked_shadow_property_helper;
 
+	// Used to find out if something other than a color was changed.
+	uint32_t layout_version = 0;
+	uint32_t color_version = 0;
+
+	void _emit_layout_changed();
+	void _emit_color_changed();
 	void _font_changed();
 
 protected:
@@ -95,6 +101,9 @@ protected:
 	}
 
 public:
+	uint32_t get_layout_version() const { return layout_version; }
+	uint32_t get_color_version() const { return color_version; }
+
 	void set_line_spacing(real_t p_spacing);
 	real_t get_line_spacing() const;
 

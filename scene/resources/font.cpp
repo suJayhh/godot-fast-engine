@@ -316,21 +316,46 @@ void Font::set_cache_capacity(int p_single_line, int p_multi_line) {
 	cache_wrap.set_capacity(p_multi_line);
 }
 
-Size2 Font::get_string_size(const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation) const {
+Ref<TextLine> Font::_get_text_line(const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation) const {
 	bool fill = (p_alignment == HORIZONTAL_ALIGNMENT_FILL);
 	ShapedTextKey key = ShapedTextKey(p_text, p_font_size, fill ? p_width : 0.0, fill ? p_jst_flags : BitField(TextServer::JUSTIFICATION_NONE), TextServer::BREAK_NONE, p_direction, p_orientation);
 
-	Ref<TextLine> buffer;
-	if (cache.has(key)) {
-		buffer = cache.get(key);
-	} else {
-		buffer.instantiate();
-		buffer->set_direction(p_direction);
-		buffer->set_orientation(p_orientation);
-		buffer->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_CHAR);
-		buffer->add_string(p_text, Ref<Font>(this), p_font_size);
-		cache.insert(key, buffer);
+	if (const Ref<TextLine> *cached_line = cache.getptr(key)) {
+		return *cached_line;
 	}
+
+	Ref<TextLine> buffer;
+	buffer.instantiate();
+	buffer->set_direction(p_direction);
+	buffer->set_orientation(p_orientation);
+	buffer->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_CHAR);
+	buffer->add_string(p_text, Ref<Font>(this), p_font_size);
+	cache.insert(key, buffer);
+	return buffer;
+}
+
+Ref<TextParagraph> Font::_get_text_paragraph(const String &p_text, float p_width, int p_font_size, BitField<TextServer::LineBreakFlag> p_brk_flags, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation) const {
+	const ShapedTextKey key = ShapedTextKey(p_text, p_font_size, p_width, p_jst_flags, p_brk_flags, p_direction, p_orientation);
+
+	if (const Ref<TextParagraph> *cached_paragraph = cache_wrap.getptr(key)) {
+		return *cached_paragraph;
+	}
+
+	Ref<TextParagraph> lines_buffer;
+	lines_buffer.instantiate();
+	lines_buffer->set_direction(p_direction);
+	lines_buffer->set_orientation(p_orientation);
+	lines_buffer->add_string(p_text, Ref<Font>(this), p_font_size);
+	lines_buffer->set_width(p_width);
+	lines_buffer->set_break_flags(p_brk_flags);
+	lines_buffer->set_justification_flags(p_jst_flags);
+	lines_buffer->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_CHAR);
+	cache_wrap.insert(key, lines_buffer);
+	return lines_buffer;
+}
+
+Size2 Font::get_string_size(const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation) const {
+	const Ref<TextLine> buffer = _get_text_line(p_text, p_alignment, p_width, p_font_size, p_jst_flags, p_direction, p_orientation);
 
 	buffer->set_width(p_width);
 	buffer->set_horizontal_alignment(p_alignment);
@@ -342,22 +367,7 @@ Size2 Font::get_string_size(const String &p_text, HorizontalAlignment p_alignmen
 }
 
 Size2 Font::get_multiline_string_size(const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, int p_max_lines, BitField<TextServer::LineBreakFlag> p_brk_flags, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation) const {
-	ShapedTextKey key = ShapedTextKey(p_text, p_font_size, p_width, p_jst_flags, p_brk_flags, p_direction, p_orientation);
-
-	Ref<TextParagraph> lines_buffer;
-	if (cache_wrap.has(key)) {
-		lines_buffer = cache_wrap.get(key);
-	} else {
-		lines_buffer.instantiate();
-		lines_buffer->set_direction(p_direction);
-		lines_buffer->set_orientation(p_orientation);
-		lines_buffer->add_string(p_text, Ref<Font>(this), p_font_size);
-		lines_buffer->set_width(p_width);
-		lines_buffer->set_break_flags(p_brk_flags);
-		lines_buffer->set_justification_flags(p_jst_flags);
-		lines_buffer->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_CHAR);
-		cache_wrap.insert(key, lines_buffer);
-	}
+	const Ref<TextParagraph> lines_buffer = _get_text_paragraph(p_text, p_width, p_font_size, p_brk_flags, p_jst_flags, p_direction, p_orientation);
 
 	lines_buffer->set_alignment(p_alignment);
 	lines_buffer->set_max_lines_visible(p_max_lines);
@@ -366,20 +376,7 @@ Size2 Font::get_multiline_string_size(const String &p_text, HorizontalAlignment 
 }
 
 void Font::draw_string(RID p_canvas_item, const Point2 &p_pos, const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, const Color &p_modulate, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation, float p_oversampling) const {
-	bool fill = (p_alignment == HORIZONTAL_ALIGNMENT_FILL);
-	ShapedTextKey key = ShapedTextKey(p_text, p_font_size, fill ? p_width : 0.0, fill ? p_jst_flags : BitField(TextServer::JUSTIFICATION_NONE), TextServer::BREAK_NONE, p_direction, p_orientation);
-
-	Ref<TextLine> buffer;
-	if (cache.has(key)) {
-		buffer = cache.get(key);
-	} else {
-		buffer.instantiate();
-		buffer->set_direction(p_direction);
-		buffer->set_orientation(p_orientation);
-		buffer->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_CHAR);
-		buffer->add_string(p_text, Ref<Font>(this), p_font_size);
-		cache.insert(key, buffer);
-	}
+	const Ref<TextLine> buffer = _get_text_line(p_text, p_alignment, p_width, p_font_size, p_jst_flags, p_direction, p_orientation);
 
 	Vector2 ofs = p_pos;
 	if (p_orientation == TextServer::ORIENTATION_HORIZONTAL) {
@@ -398,22 +395,7 @@ void Font::draw_string(RID p_canvas_item, const Point2 &p_pos, const String &p_t
 }
 
 void Font::draw_multiline_string(RID p_canvas_item, const Point2 &p_pos, const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, int p_max_lines, const Color &p_modulate, BitField<TextServer::LineBreakFlag> p_brk_flags, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation, float p_oversampling) const {
-	ShapedTextKey key = ShapedTextKey(p_text, p_font_size, p_width, p_jst_flags, p_brk_flags, p_direction, p_orientation);
-
-	Ref<TextParagraph> lines_buffer;
-	if (cache_wrap.has(key)) {
-		lines_buffer = cache_wrap.get(key);
-	} else {
-		lines_buffer.instantiate();
-		lines_buffer->set_direction(p_direction);
-		lines_buffer->set_orientation(p_orientation);
-		lines_buffer->add_string(p_text, Ref<Font>(this), p_font_size);
-		lines_buffer->set_width(p_width);
-		lines_buffer->set_break_flags(p_brk_flags);
-		lines_buffer->set_justification_flags(p_jst_flags);
-		lines_buffer->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_CHAR);
-		cache_wrap.insert(key, lines_buffer);
-	}
+	const Ref<TextParagraph> lines_buffer = _get_text_paragraph(p_text, p_width, p_font_size, p_brk_flags, p_jst_flags, p_direction, p_orientation);
 
 	Vector2 ofs = p_pos;
 	if (p_orientation == TextServer::ORIENTATION_HORIZONTAL) {
@@ -429,20 +411,7 @@ void Font::draw_multiline_string(RID p_canvas_item, const Point2 &p_pos, const S
 }
 
 void Font::draw_string_outline(RID p_canvas_item, const Point2 &p_pos, const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, int p_size, const Color &p_modulate, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation, float p_oversampling) const {
-	bool fill = (p_alignment == HORIZONTAL_ALIGNMENT_FILL);
-	ShapedTextKey key = ShapedTextKey(p_text, p_font_size, fill ? p_width : 0.0, fill ? p_jst_flags : BitField(TextServer::JUSTIFICATION_NONE), TextServer::BREAK_NONE, p_direction, p_orientation);
-
-	Ref<TextLine> buffer;
-	if (cache.has(key)) {
-		buffer = cache.get(key);
-	} else {
-		buffer.instantiate();
-		buffer->set_direction(p_direction);
-		buffer->set_orientation(p_orientation);
-		buffer->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_CHAR);
-		buffer->add_string(p_text, Ref<Font>(this), p_font_size);
-		cache.insert(key, buffer);
-	}
+	const Ref<TextLine> buffer = _get_text_line(p_text, p_alignment, p_width, p_font_size, p_jst_flags, p_direction, p_orientation);
 
 	Vector2 ofs = p_pos;
 	if (p_orientation == TextServer::ORIENTATION_HORIZONTAL) {
@@ -461,22 +430,7 @@ void Font::draw_string_outline(RID p_canvas_item, const Point2 &p_pos, const Str
 }
 
 void Font::draw_multiline_string_outline(RID p_canvas_item, const Point2 &p_pos, const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, int p_max_lines, int p_size, const Color &p_modulate, BitField<TextServer::LineBreakFlag> p_brk_flags, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation, float p_oversampling) const {
-	ShapedTextKey key = ShapedTextKey(p_text, p_font_size, p_width, p_jst_flags, p_brk_flags, p_direction, p_orientation);
-
-	Ref<TextParagraph> lines_buffer;
-	if (cache_wrap.has(key)) {
-		lines_buffer = cache_wrap.get(key);
-	} else {
-		lines_buffer.instantiate();
-		lines_buffer->set_direction(p_direction);
-		lines_buffer->set_orientation(p_orientation);
-		lines_buffer->add_string(p_text, Ref<Font>(this), p_font_size);
-		lines_buffer->set_width(p_width);
-		lines_buffer->set_break_flags(p_brk_flags);
-		lines_buffer->set_justification_flags(p_jst_flags);
-		lines_buffer->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_CHAR);
-		cache_wrap.insert(key, lines_buffer);
-	}
+	const Ref<TextParagraph> lines_buffer = _get_text_paragraph(p_text, p_width, p_font_size, p_brk_flags, p_jst_flags, p_direction, p_orientation);
 
 	Vector2 ofs = p_pos;
 	if (p_orientation == TextServer::ORIENTATION_HORIZONTAL) {
@@ -583,8 +537,6 @@ int64_t Font::get_face_count() const {
 }
 
 Font::Font() {
-	cache.set_capacity(64);
-	cache_wrap.set_capacity(16);
 }
 
 Font::~Font() {

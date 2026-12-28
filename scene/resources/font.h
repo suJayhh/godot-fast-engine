@@ -80,9 +80,69 @@ class Font : public Resource {
 		}
 	};
 
-	// Shaped string cache.
-	mutable LRUCache<ShapedTextKey, Ref<TextLine>, ShapedTextKeyHasher> cache;
-	mutable LRUCache<ShapedTextKey, Ref<TextParagraph>, ShapedTextKeyHasher> cache_wrap;
+	// Shaped string cache. The capacity grows if texts are used again after they were removed. Otherwise, all of the texts
+	// would be shaped again in every frame if there's one more than the capacity.
+	template <typename T>
+	class TextCache {
+		struct Entry {
+			Ref<T> buffer;
+			TextCache *cache = nullptr;
+		};
+		static void _before_evict(ShapedTextKey &p_key, Entry &p_entry) {
+			p_entry.cache->_add_evicted(ShapedTextKeyHasher::hash(p_key));
+		}
+
+		LRUCache<ShapedTextKey, Entry, ShapedTextKeyHasher, HashMapComparatorDefault<ShapedTextKey>, &_before_evict> entries;
+		uint32_t max_capacity = 0;
+		LocalVector<uint32_t> evicted; // Hashes of the texts that were removed last.
+		uint32_t evicted_next = 0;
+
+		void _add_evicted(uint32_t p_hash) {
+			if (entries.get_capacity() >= max_capacity) {
+				return;
+			}
+			if (evicted.size() < max_capacity) {
+				evicted.push_back(p_hash);
+			} else {
+				evicted[evicted_next] = p_hash;
+				evicted_next = (evicted_next + 1) % max_capacity;
+			}
+		}
+
+	public:
+		_FORCE_INLINE_ const Ref<T> *getptr(const ShapedTextKey &p_key) {
+			const Entry *entry = entries.getptr(p_key);
+			return entry ? &entry->buffer : nullptr;
+		}
+
+		void insert(const ShapedTextKey &p_key, const Ref<T> &p_buffer) {
+			if (!evicted.is_empty() && evicted.has(ShapedTextKeyHasher::hash(p_key))) {
+				entries.set_capacity(MIN(entries.get_capacity() * 2, max_capacity));
+				evicted.clear();
+				evicted_next = 0;
+			}
+			entries.insert(p_key, { p_buffer, this });
+		}
+
+		void clear() {
+			entries.clear();
+		}
+
+		void set_capacity(int p_capacity) {
+			max_capacity = 0;
+			evicted.clear();
+			entries.set_capacity(p_capacity);
+		}
+
+		TextCache(uint32_t p_capacity, uint32_t p_max_capacity) :
+				entries(p_capacity), max_capacity(p_max_capacity) {}
+	};
+
+	mutable TextCache<TextLine> cache = TextCache<TextLine>(64, 512);
+	mutable TextCache<TextParagraph> cache_wrap = TextCache<TextParagraph>(16, 128);
+
+	Ref<TextLine> _get_text_line(const String &p_text, HorizontalAlignment p_alignment, float p_width, int p_font_size, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation) const;
+	Ref<TextParagraph> _get_text_paragraph(const String &p_text, float p_width, int p_font_size, BitField<TextServer::LineBreakFlag> p_brk_flags, BitField<TextServer::JustificationFlag> p_jst_flags, TextServer::Direction p_direction, TextServer::Orientation p_orientation) const;
 
 protected:
 	// Output.

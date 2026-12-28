@@ -221,7 +221,7 @@ public:
 
 	void bind_class_item(Theme::DataType p_data_type, const StringName &p_class_name, const StringName &p_prop_name, const StringName &p_item_name, ThemeItemSetter p_setter);
 	void bind_class_external_item(Theme::DataType p_data_type, const StringName &p_class_name, const StringName &p_prop_name, const StringName &p_item_name, const StringName &p_type_name, ThemeItemSetter p_setter);
-	void update_class_instance_items(Node *p_instance);
+	void update_class_instance_items(Node *p_instance, bool p_only_colors = false);
 
 	void clear_shared_theme_items();
 	uint64_t get_owner_themes_id(const LocalVector<const Theme *> &p_themes);
