@@ -960,46 +960,53 @@ Variant Array::pop_at(int p_pos) {
 	return ret;
 }
 
-Variant Array::min() const {
-	int array_size = size();
-	if (array_size == 0) {
+// Compares two elements. It's an operator with a boolean result, which usually is about numbers of the same type.
+template <Variant::Operator OP>
+static _FORCE_INLINE_ bool _compare_elements(const Variant &p_a, const Variant &p_b, bool &r_valid) {
+	r_valid = true;
+	if (p_a.get_type() == Variant::INT && p_b.get_type() == Variant::INT) {
+		const int64_t a = *VariantInternal::get_int(&p_a);
+		const int64_t b = *VariantInternal::get_int(&p_b);
+		return OP == Variant::OP_LESS ? a < b : a > b;
+	}
+	if (p_a.get_type() == Variant::FLOAT && p_b.get_type() == Variant::FLOAT) {
+		const double a = *VariantInternal::get_float(&p_a);
+		const double b = *VariantInternal::get_float(&p_b);
+		return OP == Variant::OP_LESS ? a < b : a > b;
+	}
+	Variant result;
+	Variant::evaluate(OP, p_a, p_b, result, r_valid);
+	return bool(result);
+}
+
+template <Variant::Operator OP>
+static Variant _find_extreme(const Vector<Variant> &p_elements) {
+	const int size = p_elements.size();
+	if (size == 0) {
 		return Variant();
 	}
 
-	int min_index = 0;
-	Variant is_less;
-	for (int i = 1; i < array_size; i++) {
+	const Variant *elements = p_elements.ptr();
+	int found = 0;
+	for (int i = 1; i < size; i++) {
 		bool valid;
-		Variant::evaluate(Variant::OP_LESS, _p->array[i], _p->array[min_index], is_less, valid);
+		const bool is_better = _compare_elements<OP>(elements[i], elements[found], valid);
 		if (!valid) {
-			return Variant(); //not a valid comparison
+			return Variant(); // Not a valid comparison.
 		}
-		if (bool(is_less)) {
-			min_index = i;
+		if (is_better) {
+			found = i;
 		}
 	}
-	return _p->array[min_index];
+	return elements[found];
+}
+
+Variant Array::min() const {
+	return _find_extreme<Variant::OP_LESS>(_p->array);
 }
 
 Variant Array::max() const {
-	int array_size = size();
-	if (array_size == 0) {
-		return Variant();
-	}
-
-	int max_index = 0;
-	Variant is_greater;
-	for (int i = 1; i < array_size; i++) {
-		bool valid;
-		Variant::evaluate(Variant::OP_GREATER, _p->array[i], _p->array[max_index], is_greater, valid);
-		if (!valid) {
-			return Variant(); //not a valid comparison
-		}
-		if (bool(is_greater)) {
-			max_index = i;
-		}
-	}
-	return _p->array[max_index];
+	return _find_extreme<Variant::OP_GREATER>(_p->array);
 }
 
 const void *Array::id() const {

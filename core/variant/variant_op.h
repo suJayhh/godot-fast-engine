@@ -659,20 +659,13 @@ public:
 class OperatorEvaluatorAddArray : public CommonEvaluate<OperatorEvaluatorAddArray> {
 public:
 	_FORCE_INLINE_ static void _add_arrays(Array &sum, const Array &array_a, const Array &array_b) {
-		int asize = array_a.size();
-		int bsize = array_b.size();
-
 		if (array_a.is_typed() && array_a.is_same_typed(array_b)) {
 			sum.set_typed(array_a.get_typed_builtin(), array_a.get_typed_class_name(), array_a.get_typed_script());
 		}
 
-		sum.resize(asize + bsize);
-		for (int i = 0; i < asize; i++) {
-			sum[i] = array_a[i];
-		}
-		for (int i = 0; i < bsize; i++) {
-			sum[i + asize] = array_b[i];
-		}
+		// It either isn't typed, or both arrays have the same type.
+		sum.assign(array_a);
+		sum.append_array(array_b);
 	}
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		*r_ret = Array();
