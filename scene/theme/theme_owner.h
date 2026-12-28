@@ -46,6 +46,14 @@ class ThemeOwner : public Object {
 	Node *owner_node = nullptr;
 	ThemeContext *owner_context = nullptr;
 
+	// What the items cached by the holder depend on, if it's only the global themes.
+	bool cached_items_reusable = false;
+	bool cached_items_added = false;
+	bool cached_items_current = false;
+	uint64_t cached_items_modification_count = 0;
+	const ThemeContext *cached_items_context = nullptr;
+	StringName cached_items_type_variation;
+
 	void _owner_context_changed();
 	ThemeContext *_get_active_owner_context() const;
 
@@ -67,11 +75,19 @@ public:
 	void clear_theme_on_unparented(Node *p_for_node);
 	void propagate_theme_changed(Node *p_to_node, Node *p_owner_node, bool p_notify, bool p_assign);
 
+	// Returns `true` if the theme items cached by the holder would be the same after clearing and updating them,
+	// in which case they have to be kept. Always followed by `update_cached_items()`.
+	bool begin_cached_items_update(const StringName &p_type_variation, bool p_has_overrides);
+	void update_cached_items();
+	_FORCE_INLINE_ void cached_item_added() { cached_items_added = true; }
+
 	// Theme lookup.
 
 	void get_theme_type_dependencies(const Node *p_for_node, const StringName &p_theme_type, Vector<StringName> &r_result) const;
 
 	Variant get_theme_item_in_types(Theme::DataType p_data_type, const StringName &p_name, const Vector<StringName> &p_theme_types);
+	// Returns `nullptr` if the item doesn't only depend on global themes, so it has to be looked up with the methods above.
+	const Variant *get_shared_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
 	bool has_theme_item_in_types(Theme::DataType p_data_type, const StringName &p_name, const Vector<StringName> &p_theme_types);
 
 	float get_theme_default_base_scale();

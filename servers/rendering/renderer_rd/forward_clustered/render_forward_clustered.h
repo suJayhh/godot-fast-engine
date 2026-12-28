@@ -478,7 +478,7 @@ private:
 	void _render_list(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element);
 	void _render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags = RD::DRAW_DEFAULT_ALL, const Vector<Color> &p_clear_color_values = Vector<Color>(), float p_clear_depth_value = 0.0, uint32_t p_clear_stencil_value = 0, const Rect2 &p_region = Rect2());
 
-	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
+	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true, bool p_shadow_pass = false);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false);
 
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
@@ -535,6 +535,10 @@ private:
 			};
 		} sort;
 
+		static constexpr uint64_t SORT_KEY1_COLOR_PASS_MASK = uint64_t(0xF) << 8; // Soft shadow, projector, forward GI and lightmap.
+		static constexpr uint64_t SORT_KEY1_DEPTH_LAYER_MASK = uint64_t(0xF) << 12;
+		static constexpr uint64_t SORT_KEY1_MATERIAL_MASK = uint64_t(0xFF) << 56;
+
 		RSE::PrimitiveType primitive = RSE::PRIMITIVE_MAX;
 		uint32_t flags = 0;
 		uint32_t surface_index = 0;
@@ -556,6 +560,15 @@ private:
 
 		GeometryInstanceSurfaceDataCache() :
 				compilation_dirty_element(this), compilation_all_element(this) {}
+
+		// The shadow passes don't use anything that's specific to the color pass, and most of the materials share the same one.
+		// All the surfaces that cast shadows are drawn with depth testing and writing, so their order doesn't change the result.
+		_FORCE_INLINE_ RenderListSorter<GeometryInstanceSurfaceDataCache>::SortKey get_shadow_sort_key() const {
+			if (flags & FLAG_USES_SHARED_SHADOW_MATERIAL) {
+				return { sort.sort_key1 & ~(SORT_KEY1_COLOR_PASS_MASK | SORT_KEY1_MATERIAL_MASK), 0 };
+			}
+			return { sort.sort_key1 & ~SORT_KEY1_COLOR_PASS_MASK, sort.sort_key2 };
+		}
 	};
 
 	class GeometryInstanceForwardClustered : public RenderGeometryInstanceBase {
@@ -649,6 +662,27 @@ private:
 		bool uses_transparent = false;
 		bool uses_depth = false;
 		bool can_use_lightmap = false;
+
+		_FORCE_INLINE_ bool operator==(const SurfacePipelineData &p_other) const {
+			return mesh_surface == p_other.mesh_surface && mesh_surface_shadow == p_other.mesh_surface_shadow && shader == p_other.shader && shader_shadow == p_other.shader_shadow && instanced == p_other.instanced && uses_opaque == p_other.uses_opaque && uses_transparent == p_other.uses_transparent && uses_depth == p_other.uses_depth && can_use_lightmap == p_other.can_use_lightmap;
+		}
+	};
+
+	// Many instances tend to use the same surfaces, so this remembers the ones that were already processed during an update.
+	struct ProcessedSurfacePipelines {
+		static constexpr uint32_t SIZE = 64;
+		SurfacePipelineData surfaces[SIZE];
+
+		// Returns `false` if it's known that the surface was already added.
+		_FORCE_INLINE_ bool add(const SurfacePipelineData &p_surface) {
+			const uint32_t hash = hash_murmur3_one_64(uint64_t(uintptr_t(p_surface.shader)), hash_one_uint64(uint64_t(uintptr_t(p_surface.mesh_surface))));
+			SurfacePipelineData &surface = surfaces[hash % SIZE];
+			if (surface == p_surface) {
+				return false;
+			}
+			surface = p_surface;
+			return true;
+		}
 	};
 
 	struct GlobalPipelineData {
@@ -686,7 +720,7 @@ private:
 	void _geometry_instance_update(RenderGeometryInstance *p_geometry_instance);
 	void _mesh_compile_pipeline_for_surface(SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, bool p_ubershader, bool p_instanced_surface, RSE::PipelineSource p_source, SceneShaderForwardClustered::ShaderData::PipelineKey &r_pipeline_key, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _mesh_compile_pipelines_for_surface(const SurfacePipelineData &p_surface, const GlobalPipelineData &p_global, RSE::PipelineSource p_source, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
-	void _mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global);
+	void _mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global, ProcessedSurfacePipelines &r_processed);
 	void _update_dirty_geometry_instances();
 	void _update_dirty_geometry_pipelines();
 
@@ -717,6 +751,12 @@ private:
 
 		void sort_by_key_range(uint32_t p_from, uint32_t p_size) {
 			sorter.sort_by_key(elements.ptr() + p_from, p_size);
+		}
+
+		void sort_by_shadow_key_range(uint32_t p_from, uint32_t p_size) {
+			sorter.sort_by_custom_key(elements.ptr() + p_from, p_size, [](const GeometryInstanceSurfaceDataCache *p_surface) {
+				return p_surface->get_shadow_sort_key();
+			});
 		}
 
 		void sort_by_reverse_depth_and_priority() { //used for alpha

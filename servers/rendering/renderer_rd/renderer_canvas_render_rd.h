@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/shaders/canvas.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/canvas_occlusion.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/renderer_rd/suballocated_buffer_pool_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/shader_compiler.h"
@@ -244,8 +245,20 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		RID vertex_array;
 		RID index_buffer;
 		RID indices;
+		uint32_t vertex_count = 0;
 		uint32_t primitive_count = 0;
+
+		// Small polygons are stored in shared buffers instead of the ones above.
+		SuballocatedBufferPoolRD::Allocation vertex_allocation;
+		SuballocatedBufferPoolRD::Allocation index_allocation;
+		uint32_t default_buffers_mask = 0; // The attributes that aren't provided by the polygon.
 	};
+
+	SuballocatedBufferPoolRD polygon_vertex_pool = SuballocatedBufferPoolRD(SuballocatedBufferPoolRD::BUFFER_TYPE_VERTEX);
+	SuballocatedBufferPoolRD polygon_index_pool = SuballocatedBufferPoolRD(SuballocatedBufferPoolRD::BUFFER_TYPE_INDEX);
+
+	// The formats only depend on the attributes that are provided by the polygon.
+	RD::VertexFormatID polygon_vertex_formats[32];
 
 	// The IDs are the addresses of the buffers, as there can be many polygons to look up in each frame.
 	_FORCE_INLINE_ static PolygonBuffers *_get_polygon_buffers(PolygonID p_polygon) { return reinterpret_cast<PolygonBuffers *>(uintptr_t(p_polygon)); }
@@ -720,6 +733,7 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 public:
 	PolygonID request_polygon(const Vector<int> &p_indices, const Vector<Point2> &p_points, const Vector<Color> &p_colors, const Vector<Point2> &p_uvs = Vector<Point2>(), const Vector<int> &p_bones = Vector<int>(), const Vector<float> &p_weights = Vector<float>(), int p_count = -1) override;
 	void free_polygon(PolygonID p_polygon) override;
+	void _free_polygon_buffers(PolygonBuffers *p_polygon_buffers);
 
 	RID light_create() override;
 	void light_set_texture(RID p_rid, RID p_texture) override;

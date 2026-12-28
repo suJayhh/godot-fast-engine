@@ -43,6 +43,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 void RendererCanvasRenderRD::_update_transform_2d_to_mat4(const Transform2D &p_transform, float *p_mat4) {
 	p_mat4[0] = p_transform.columns[0][0];
@@ -132,17 +133,29 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 		stride += 4;
 	}
 
-	uint32_t buffer_size = stride * p_points.size();
+	const uint32_t buffer_size = stride * vertex_count * sizeof(float);
+
+	PolygonBuffers *polygon_buffers = memnew(PolygonBuffers);
+	PolygonBuffers &pb = *polygon_buffers;
+	pb.vertex_count = vertex_count;
 
 	Vector<uint8_t> polygon_buffer;
-	polygon_buffer.resize(buffer_size * sizeof(float));
-	Vector<RD::VertexAttribute> descriptions;
-	descriptions.resize(5);
-	Vector<RID> buffers;
-	buffers.resize(5);
+	uint8_t *vertex_data = nullptr;
+	if (buffer_size > 0 && buffer_size <= SuballocatedBufferPoolRD::MAX_ALLOCATION_SIZE) {
+		vertex_data = polygon_vertex_pool.allocate(buffer_size, pb.vertex_allocation);
+	}
+	if (!vertex_data) {
+		polygon_buffer.resize(buffer_size);
+		vertex_data = polygon_buffer.ptrw();
+	}
+
+	FixedVector<RD::VertexAttribute, 5> descriptions;
+	descriptions.resize_initialized(5);
+	FixedVector<RID, 5> buffers;
+	buffers.resize_initialized(5);
 
 	{
-		uint8_t *r = polygon_buffer.ptrw();
+		uint8_t *r = vertex_data;
 		float *fptr = reinterpret_cast<float *>(r);
 		uint32_t *uptr = reinterpret_cast<uint32_t *>(r);
 		uint32_t base_offset = 0;
@@ -153,7 +166,7 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_VERTEX;
 			vd.stride = stride * sizeof(float);
 
-			descriptions.write[0] = vd;
+			descriptions[0] = vd;
 
 			const Vector2 *points_ptr = p_points.ptr();
 
@@ -173,7 +186,7 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_COLOR;
 			vd.stride = stride * sizeof(float);
 
-			descriptions.write[1] = vd;
+			descriptions[1] = vd;
 
 			if (p_colors.size() == 1) {
 				Color color = p_colors[0];
@@ -201,8 +214,8 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_COLOR;
 			vd.stride = 0;
 
-			descriptions.write[1] = vd;
-			buffers.write[1] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_COLOR);
+			descriptions[1] = vd;
+			buffers[1] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_COLOR);
 		}
 
 		//uvs
@@ -213,7 +226,7 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_TEX_UV;
 			vd.stride = stride * sizeof(float);
 
-			descriptions.write[2] = vd;
+			descriptions[2] = vd;
 
 			const Vector2 *uv_ptr = p_uvs.ptr();
 
@@ -229,8 +242,8 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_TEX_UV;
 			vd.stride = 0;
 
-			descriptions.write[2] = vd;
-			buffers.write[2] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_TEX_UV);
+			descriptions[2] = vd;
+			buffers[2] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_TEX_UV);
 		}
 
 		//bones
@@ -241,7 +254,7 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_BONES;
 			vd.stride = stride * sizeof(float);
 
-			descriptions.write[3] = vd;
+			descriptions[3] = vd;
 
 			const int *bone_ptr = p_bones.ptr();
 
@@ -262,8 +275,8 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_BONES;
 			vd.stride = 0;
 
-			descriptions.write[3] = vd;
-			buffers.write[3] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_BONES);
+			descriptions[3] = vd;
+			buffers[3] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_BONES);
 		}
 
 		//weights
@@ -274,7 +287,7 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_WEIGHTS;
 			vd.stride = stride * sizeof(float);
 
-			descriptions.write[4] = vd;
+			descriptions[4] = vd;
 
 			const float *weight_ptr = p_weights.ptr();
 
@@ -295,30 +308,56 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 			vd.location = RSE::ARRAY_WEIGHTS;
 			vd.stride = 0;
 
-			descriptions.write[4] = vd;
-			buffers.write[4] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_WEIGHTS);
+			descriptions[4] = vd;
+			buffers[4] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_WEIGHTS);
 		}
 
 		//check that everything is as it should be
-		ERR_FAIL_COND_V(base_offset != stride, 0); //bug
-	}
-
-	RD::VertexFormatID vertex_id = RD::get_singleton()->vertex_format_create(descriptions);
-	ERR_FAIL_COND_V(vertex_id == RD::INVALID_ID, 0);
-
-	PolygonBuffers *polygon_buffers = memnew(PolygonBuffers);
-	PolygonBuffers &pb = *polygon_buffers;
-	pb.vertex_buffer = RD::get_singleton()->vertex_buffer_create(polygon_buffer.size(), polygon_buffer);
-	for (int i = 0; i < descriptions.size(); i++) {
-		if (buffers[i] == RID()) { //if put in vertex, use as vertex
-			buffers.write[i] = pb.vertex_buffer;
+		if (unlikely(base_offset != stride)) {
+			_free_polygon_buffers(polygon_buffers);
+			ERR_FAIL_V(0); //bug
 		}
 	}
 
-	pb.vertex_array = RD::get_singleton()->vertex_array_create(p_points.size(), vertex_id, buffers);
+	for (uint32_t i = 0; i < buffers.size(); i++) {
+		if (buffers[i].is_valid()) {
+			pb.default_buffers_mask |= 1 << i;
+		}
+	}
+
+	RD::VertexFormatID &vertex_id = polygon_vertex_formats[pb.default_buffers_mask];
+	if (vertex_id == RD::INVALID_ID) {
+		Vector<RD::VertexAttribute> attributes;
+		attributes.resize(descriptions.size());
+		for (uint32_t i = 0; i < descriptions.size(); i++) {
+			attributes.write[i] = descriptions[i];
+		}
+		vertex_id = RD::get_singleton()->vertex_format_create(attributes);
+		if (unlikely(vertex_id == RD::INVALID_ID)) {
+			_free_polygon_buffers(polygon_buffers);
+			ERR_FAIL_V(0);
+		}
+	}
+
+	if (!pb.vertex_allocation.is_valid()) {
+		pb.vertex_buffer = RD::get_singleton()->vertex_buffer_create(polygon_buffer.size(), polygon_buffer);
+		Vector<RID> vertex_buffers;
+		vertex_buffers.resize(buffers.size());
+		for (uint32_t i = 0; i < buffers.size(); i++) {
+			vertex_buffers.write[i] = buffers[i].is_valid() ? buffers[i] : pb.vertex_buffer; //if put in vertex, use as vertex
+		}
+		pb.vertex_array = RD::get_singleton()->vertex_array_create(vertex_count, vertex_id, vertex_buffers);
+	}
 	pb.primitive_count = vertex_count;
 
-	if (p_indices.size()) {
+	uint8_t *index_data = nullptr;
+	if (p_indices.size() && p_count == p_indices.size() && p_count * sizeof(int32_t) <= SuballocatedBufferPoolRD::MAX_ALLOCATION_SIZE) {
+		index_data = polygon_index_pool.allocate(p_count * sizeof(int32_t), pb.index_allocation);
+	}
+	if (index_data) {
+		memcpy(index_data, p_indices.ptr(), p_count * sizeof(int32_t));
+		pb.primitive_count = p_count;
+	} else if (p_indices.size()) {
 		//create indices, as indices were requested
 		Vector<uint8_t> index_buffer;
 		index_buffer.resize(p_count * sizeof(int32_t));
@@ -340,7 +379,18 @@ void RendererCanvasRenderRD::free_polygon(PolygonID p_polygon) {
 	PolygonBuffers *pb_ptr = _get_polygon_buffers(p_polygon);
 	ERR_FAIL_NULL(pb_ptr);
 
-	PolygonBuffers &pb = *pb_ptr;
+	_free_polygon_buffers(pb_ptr);
+}
+
+void RendererCanvasRenderRD::_free_polygon_buffers(PolygonBuffers *p_polygon_buffers) {
+	PolygonBuffers &pb = *p_polygon_buffers;
+
+	if (pb.index_allocation.is_valid()) {
+		polygon_index_pool.free(pb.index_allocation);
+	}
+	if (pb.vertex_allocation.is_valid()) {
+		polygon_vertex_pool.free(pb.vertex_allocation);
+	}
 
 	if (pb.indices.is_valid()) {
 		RD::get_singleton()->free_rid(pb.indices);
@@ -349,10 +399,14 @@ void RendererCanvasRenderRD::free_polygon(PolygonID p_polygon) {
 		RD::get_singleton()->free_rid(pb.index_buffer);
 	}
 
-	RD::get_singleton()->free_rid(pb.vertex_array);
-	RD::get_singleton()->free_rid(pb.vertex_buffer);
+	if (pb.vertex_array.is_valid()) {
+		RD::get_singleton()->free_rid(pb.vertex_array);
+	}
+	if (pb.vertex_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(pb.vertex_buffer);
+	}
 
-	memdelete(pb_ptr);
+	memdelete(p_polygon_buffers);
 }
 
 ////////////////////
@@ -522,6 +576,10 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+
+	const uint64_t frame_number = RSG::rasterizer->get_frame_number();
+	polygon_vertex_pool.flush(frame_number);
+	polygon_index_pool.flush(frame_number);
 
 	r_sdf_used = false;
 	int item_count = 0;
@@ -1740,6 +1798,10 @@ void RendererCanvasRenderRD::update() {
 }
 
 RendererCanvasRenderRD::RendererCanvasRenderRD() {
+	for (RD::VertexFormatID &format : polygon_vertex_formats) {
+		format = RD::INVALID_ID;
+	}
+
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
@@ -3155,12 +3217,38 @@ void RendererCanvasRenderRD::_render_batch(RD::DrawListID p_draw_list, CanvasSha
 			RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, pipeline);
 
 			RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &push_constant, sizeof(push_constant));
-			RD::get_singleton()->draw_list_bind_vertex_array(p_draw_list, pb->vertex_array);
-			if (pb->indices.is_valid()) {
+			if (pb->vertex_allocation.is_valid()) {
+				const RID &polygon_buffer = pb->vertex_allocation.buffer;
+				const uint64_t polygon_offset = pb->vertex_allocation.offset;
+				RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+				const uint32_t default_mask = pb->default_buffers_mask;
+				FixedVector<RID, 5> vb = {
+					polygon_buffer,
+					(default_mask & (1 << 1)) ? mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_COLOR) : polygon_buffer,
+					(default_mask & (1 << 2)) ? mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_TEX_UV) : polygon_buffer,
+					(default_mask & (1 << 3)) ? mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_BONES) : polygon_buffer,
+					(default_mask & (1 << 4)) ? mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_WEIGHTS) : polygon_buffer,
+				};
+				FixedVector<uint64_t, 5> vo = {
+					polygon_offset,
+					(default_mask & (1 << 1)) ? 0 : polygon_offset,
+					(default_mask & (1 << 2)) ? 0 : polygon_offset,
+					(default_mask & (1 << 3)) ? 0 : polygon_offset,
+					(default_mask & (1 << 4)) ? 0 : polygon_offset,
+				};
+				RD::get_singleton()->draw_list_bind_vertex_buffers_format(p_draw_list, pb->vertex_format_id, pb->vertex_count, vb, vo);
+			} else {
+				RD::get_singleton()->draw_list_bind_vertex_array(p_draw_list, pb->vertex_array);
+			}
+
+			const bool use_indices = pb->index_allocation.is_valid() || pb->indices.is_valid();
+			if (pb->index_allocation.is_valid()) {
+				RD::get_singleton()->draw_list_bind_index_buffer(p_draw_list, pb->index_allocation.buffer, pb->index_allocation.offset / sizeof(uint32_t), pb->primitive_count);
+			} else if (pb->indices.is_valid()) {
 				RD::get_singleton()->draw_list_bind_index_array(p_draw_list, pb->indices);
 			}
 
-			RD::get_singleton()->draw_list_draw(p_draw_list, pb->indices.is_valid());
+			RD::get_singleton()->draw_list_draw(p_draw_list, use_indices);
 			if (r_render_info) {
 				r_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME]++;
 				r_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += _indices_to_primitives(polygon->primitive, pb->primitive_count);
