@@ -35,6 +35,7 @@
 #include "core/core_bind.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/file_access_pack.h"
 #include "core/io/resource_importer.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -295,6 +296,9 @@ ResourceLoader::LoadToken::~LoadToken() {
 
 Ref<Resource> ResourceLoader::_load(const String &p_path, const String &p_original_path, const String &p_type_hint, CacheMode p_cache_mode, Error *r_error, bool p_use_sub_threads, float *r_progress) {
 	const String &original_path = p_original_path.is_empty() ? p_path : p_original_path;
+	if (load_nesting == 0) {
+		FileAccessPack::start_reusing_packs();
+	}
 	load_nesting++;
 
 	print_verbose(vformat("Loading resource: %s remapped: %s", p_path, _path_remap(p_path)));
@@ -315,6 +319,9 @@ Ref<Resource> ResourceLoader::_load(const String &p_path, const String &p_origin
 
 	res_ref_overrides.erase(load_nesting);
 	load_nesting--;
+	if (load_nesting == 0) {
+		FileAccessPack::stop_reusing_packs();
+	}
 
 	if (res.is_valid()) {
 		return res;
