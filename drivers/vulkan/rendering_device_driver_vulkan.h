@@ -236,16 +236,18 @@ public:
 	/**** BUFFERS ****/
 	/*****************/
 	struct BufferInfo {
+		// These are used each time the buffer is bound, so they're kept together to be in one cache line.
 		VkBuffer vk_buffer = VK_NULL_HANDLE;
+		// If dynamic buffer, then its range is [0; RenderingDeviceDriverVulkan::frame_count)
+		// else it's UINT32_MAX.
+		uint32_t frame_idx = UINT32_MAX;
+		uint64_t size = 0;
+
 		struct {
 			VmaAllocation handle = nullptr;
 			uint64_t size = UINT64_MAX;
 		} allocation;
-		uint64_t size = 0;
 		VkBufferView vk_view = VK_NULL_HANDLE; // For texel buffers.
-		// If dynamic buffer, then its range is [0; RenderingDeviceDriverVulkan::frame_count)
-		// else it's UINT32_MAX.
-		uint32_t frame_idx = UINT32_MAX;
 
 		bool is_dynamic() const { return frame_idx != UINT32_MAX; }
 	};
@@ -552,11 +554,13 @@ private:
 	bool immutable_samplers_enabled = true;
 
 	struct UniformSetInfo {
+		// These are used each time the uniform set is bound, so they're kept together to be in one cache line.
 		VkDescriptorSet vk_descriptor_set = VK_NULL_HANDLE;
+		TightLocalVector<BufferInfo const *, uint32_t> dynamic_buffers;
+
 		VkDescriptorPool vk_descriptor_pool = VK_NULL_HANDLE;
 		VkDescriptorPool vk_linear_descriptor_pool = VK_NULL_HANDLE;
 		DescriptorSetPools::Iterator pool_sets_it;
-		TightLocalVector<BufferInfo const *, uint32_t> dynamic_buffers;
 	};
 
 	bool adreno_5xx_empty_descriptor_set_layout_workaround = false;

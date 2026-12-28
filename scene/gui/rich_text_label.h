@@ -691,13 +691,31 @@ private:
 	String _find_language(Item *p_item);
 	Color _find_color(Item *p_item, const Color &p_default_color);
 	Color _find_outline_color(Item *p_item, const Color &p_default_color);
-	bool _find_underline(Item *p_item, Color *r_color = nullptr);
-	bool _find_strikethrough(Item *p_item, Color *r_color = nullptr);
 	bool _find_meta(Item *p_item, Variant *r_meta, ItemMeta **r_item = nullptr);
 	bool _find_hint(Item *p_item, String *r_description);
-	Color _find_bgcolor(Item *p_item);
-	Color _find_fgcolor(Item *p_item);
 	bool _find_layout_subitem(Item *from, Item *to);
+	// Attributes of successive glyphs in a line that belong to the same item.
+	struct DrawRun {
+		int end = 0;
+		Item *item = nullptr;
+		Color color;
+		int outline_size = 0;
+		Color outline_color;
+		Color bg_color = Color(0, 0, 0, 0);
+		Color fg_color = Color(0, 0, 0, 0);
+		bool has_underline = false;
+		Color underline_color = Color(0, 0, 0, 0);
+		bool has_strikethrough = false;
+		Color strikethrough_color = Color(0, 0, 0, 0);
+		bool has_hint = false;
+		bool has_fx = false;
+		ItemMeta *meta = nullptr;
+		ItemFade *fade = nullptr;
+	};
+	LocalVector<DrawRun> draw_runs;
+
+	void _fetch_draw_attributes(Item *p_item, DrawRun &r_run);
+	static bool _is_fx_item(const Item *p_item);
 	void _fetch_item_fx_stack(Item *p_item, Vector<ItemFX *> &r_stack);
 	void _normalize_subtags(Vector<String> &subtags);
 

@@ -31,11 +31,14 @@
 #include "box_container.h"
 
 #include "core/object/class_db.h"
+#include "core/templates/local_vector.h"
 #include "scene/gui/label.h"
 #include "scene/gui/margin_container.h"
 #include "scene/theme/theme_db.h"
 
 struct _MinSizeCache {
+	const Control *control = nullptr; // Only used for comparisons.
+	float stretch_ratio = 0.0;
 	int min_size = 0;
 	int max_size = -1;
 	bool will_stretch = false;
@@ -56,7 +59,9 @@ void BoxContainer::_resort() {
 	int stretch_min = 0;
 	int stretch_avail = 0;
 	float stretch_ratio_total = 0.0;
-	HashMap<Control *, _MinSizeCache> min_size_cache;
+	// In the order of the children.
+	LocalVector<_MinSizeCache> min_size_cache;
+	min_size_cache.reserve(get_child_count());
 
 	for (int i = 0; i < get_child_count(); i++) {
 		Control *c = as_sortable_control(get_child(i));
@@ -70,6 +75,8 @@ void BoxContainer::_resort() {
 		Size2i min_size = c->get_bound_minimum_size().ceil();
 		Size2i max_size = c->get_combined_maximum_size();
 		_MinSizeCache msc;
+		msc.control = c;
+		msc.stretch_ratio = c->get_stretch_ratio();
 
 		if (vertical) { /* VERTICAL */
 			stretch_min += min_size.height;
@@ -90,10 +97,10 @@ void BoxContainer::_resort() {
 
 		if (msc.will_stretch) {
 			stretch_avail += msc.min_size;
-			stretch_ratio_total += c->get_stretch_ratio();
+			stretch_ratio_total += msc.stretch_ratio;
 		}
 		msc.final_size = msc.min_size;
-		min_size_cache[c] = msc;
+		min_size_cache.push_back(msc);
 		children_count++;
 	}
 
@@ -124,18 +131,10 @@ void BoxContainer::_resort() {
 		bool refit_successful = true; //assume refit-test will go well
 		float error = 0.0; // Keep track of accumulated error in pixels
 
-		for (int i = 0; i < get_child_count(); i++) {
-			Control *c = as_sortable_control(get_child(i));
-			if (!c) {
-				continue;
-			}
-
-			ERR_FAIL_COND(!min_size_cache.has(c));
-			_MinSizeCache &msc = min_size_cache[c];
-
+		for (_MinSizeCache &msc : min_size_cache) {
 			if (msc.will_stretch) { //wants to stretch
 				//let's see if it can really stretch
-				float stretch_ratio = c->get_stretch_ratio();
+				float stretch_ratio = msc.stretch_ratio;
 				float final_pixel_size = stretch_avail * stretch_ratio / stretch_ratio_total;
 				// Add leftover fractional pixels to error accumulator
 				error += final_pixel_size - (int)final_pixel_size;
@@ -177,14 +176,7 @@ void BoxContainer::_resort() {
 
 	int ofs = 0;
 	int final_stretch_diff = stretch_max - stretch_min;
-	for (int i = 0; i < get_child_count(); i++) {
-		Control *c = as_sortable_control(get_child(i));
-		if (!c) {
-			continue;
-		}
-
-		ERR_FAIL_COND(!min_size_cache.has(c));
-		_MinSizeCache &msc = min_size_cache[c];
+	for (const _MinSizeCache &msc : min_size_cache) {
 		final_stretch_diff -= msc.final_size - msc.min_size;
 	}
 
@@ -238,13 +230,22 @@ void BoxContainer::_resort() {
 	}
 
 	int accumulated_size = 0;
+	int cache_idx = delta > 0 ? 0 : children_count - 1;
 	for (int i = start; i != end; i += delta) {
 		Control *c = as_sortable_control(get_child(i));
 		if (!c) {
 			continue;
 		}
 
-		_MinSizeCache &msc = min_size_cache[c];
+		// Resizing a child may call scripts, which can change the children.
+		if (unlikely(cache_idx < 0 || cache_idx >= children_count || min_size_cache[cache_idx].control != c)) {
+			cache_idx = 0;
+			while (cache_idx < children_count && min_size_cache[cache_idx].control != c) {
+				cache_idx++;
+			}
+		}
+		const _MinSizeCache msc = cache_idx < children_count ? min_size_cache[cache_idx] : _MinSizeCache();
+		cache_idx += delta;
 
 		if (first) {
 			first = false;

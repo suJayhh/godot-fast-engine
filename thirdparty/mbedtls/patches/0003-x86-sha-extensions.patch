@@ -356,7 +356,7 @@ new file mode 100644
 index 0000000..797a990
 --- /dev/null
 +++ b/thirdparty/mbedtls/library/sha_x86.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,78 @@
 +/**
 + * \file sha_x86.h
 + *
@@ -372,7 +372,8 @@ index 0000000..797a990
 +#ifndef MBEDTLS_SHA_X86_H
 +#define MBEDTLS_SHA_X86_H
 +
-+#if (defined(__x86_64__) && defined(__GNUC__)) || (defined(_M_X64) && defined(_MSC_VER) && !defined(_M_ARM64EC))
++/* The headers of Clang don't have the SHA extensions when it's used instead of MSVC, unless they're enabled for all of the code. */
++#if (defined(__x86_64__) && defined(__GNUC__)) || (defined(_M_X64) && defined(_MSC_VER) && !defined(__clang__) && !defined(_M_ARM64EC))
 +#define MBEDTLS_SHA_X86_HAVE_CODE
 +
 +#include <immintrin.h>

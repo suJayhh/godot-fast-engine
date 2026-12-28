@@ -42,9 +42,13 @@ class TextParagraph : public RefCounted {
 	_THREAD_SAFE_CLASS_
 
 private:
-	mutable RID dropcap_rid;
+	mutable RID dropcap_rid; // Most paragraphs don't have a drop cap, it's only created when it's needed.
 	mutable int dropcap_lines = 0;
 	Rect2 dropcap_margins;
+	TextServer::Direction dropcap_direction = TextServer::DIRECTION_AUTO;
+	TextServer::Orientation dropcap_orientation = TextServer::ORIENTATION_HORIZONTAL;
+	bool dropcap_preserve_invalid = true;
+	bool dropcap_preserve_control = false;
 
 	RID rid;
 	mutable LocalVector<RID> lines_rid;
@@ -78,6 +82,9 @@ protected:
 	static void _bind_methods();
 
 	void _shape_lines() const;
+	void _ensure_dropcap() const;
+	Size2 _get_dropcap_text_size() const;
+	TextServer::Orientation _get_dropcap_orientation() const;
 
 public:
 	RID get_rid() const;

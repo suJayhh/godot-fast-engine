@@ -46,10 +46,12 @@ class ThemeOwner : public Object {
 	Node *owner_node = nullptr;
 	ThemeContext *owner_context = nullptr;
 
-	// What the items cached by the holder depend on, if it's only the global themes.
+	// What the items cached by the holder depend on.
 	bool cached_items_reusable = false;
 	bool cached_items_added = false;
 	bool cached_items_current = false;
+	bool cached_items_updating = false;
+	uint64_t cached_items_owner_themes = 0;
 	uint64_t cached_items_modification_count = 0;
 	const ThemeContext *cached_items_context = nullptr;
 	StringName cached_items_type_variation;
@@ -59,6 +61,9 @@ class ThemeOwner : public Object {
 
 	Node *_get_next_owner_node(Node *p_from_node) const;
 	Ref<Theme> _get_owner_node_theme(Node *p_owner_node) const;
+	uint64_t _get_owner_themes_id() const;
+
+	const Variant *_get_shared_theme_lookup(const Node *p_for_node, Theme::DataType p_data_type, bool p_existence, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
 
 public:
 	// Theme owner node.
@@ -86,9 +91,10 @@ public:
 	void get_theme_type_dependencies(const Node *p_for_node, const StringName &p_theme_type, Vector<StringName> &r_result) const;
 
 	Variant get_theme_item_in_types(Theme::DataType p_data_type, const StringName &p_name, const Vector<StringName> &p_theme_types);
-	// Returns `nullptr` if the item doesn't only depend on global themes, so it has to be looked up with the methods above.
+	// Returns `nullptr` if the item has to be looked up with the methods above.
 	const Variant *get_shared_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
 	bool has_theme_item_in_types(Theme::DataType p_data_type, const StringName &p_name, const Vector<StringName> &p_theme_types);
+	bool has_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
 
 	float get_theme_default_base_scale();
 	Ref<Font> get_theme_default_font();

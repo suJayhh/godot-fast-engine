@@ -1525,7 +1525,7 @@ private:
 			uint32_t draw_count = 0;
 			// Push constants that are currently set, to be able to skip redundant ones. There are none if the size is 0.
 			uint32_t push_constant_size = 0;
-			uint8_t push_constant[MAX_PUSH_CONSTANT_SIZE];
+			uint32_t push_constant_offset = 0; // In the data of the draw list.
 		} state;
 
 #ifdef DEBUG_ENABLED
@@ -1616,9 +1616,24 @@ public:
 	void draw_list_set_blend_constants(DrawListID p_list, const Color &p_color);
 	void draw_list_bind_render_pipeline(DrawListID p_list, RID p_render_pipeline);
 	// Loads what's needed to bind these resources in advance.
-	_FORCE_INLINE_ void vertex_array_prefetch(RID p_vertex_array) const { vertex_array_owner.prefetch(p_vertex_array); }
+	_FORCE_INLINE_ void vertex_array_prefetch(RID p_vertex_array) const { vertex_array_owner.prefetch(p_vertex_array, 128); }
 	_FORCE_INLINE_ void index_array_prefetch(RID p_index_array) const { index_array_owner.prefetch(p_index_array); }
 	_FORCE_INLINE_ void uniform_set_prefetch(RID p_uniform_set) const { uniform_set_owner.prefetch(p_uniform_set); }
+
+	// Uniform sets have a list of trackers. The previous one must be loaded for these to be useful.
+	_FORCE_INLINE_ void uniform_set_prefetch_tracker_list(RID p_uniform_set) {
+		if (const UniformSet *uniform_set = uniform_set_owner.get_or_null(p_uniform_set)) {
+			prefetch_read(uniform_set->draw_trackers.ptr());
+			prefetch_read(uniform_set->draw_trackers_usage.ptr());
+		}
+	}
+	_FORCE_INLINE_ void uniform_set_prefetch_trackers(RID p_uniform_set) {
+		if (const UniformSet *uniform_set = uniform_set_owner.get_or_null(p_uniform_set)) {
+			for (const RDG::ResourceTracker *tracker : uniform_set->draw_trackers) {
+				prefetch_read(tracker);
+			}
+		}
+	}
 
 	void draw_list_bind_uniform_set(DrawListID p_list, RID p_uniform_set, uint32_t p_index);
 	void draw_list_bind_vertex_array(DrawListID p_list, RID p_vertex_array);

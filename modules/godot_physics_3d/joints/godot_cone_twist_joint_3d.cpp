@@ -71,6 +71,9 @@ bool GodotConeTwistJoint3D::setup(real_t p_timestep) {
 		return false;
 	}
 
+	const Basis world_to_A = A->get_principal_inertia_axes().transposed();
+	const Basis world_to_B = B->get_principal_inertia_axes().transposed();
+
 	m_appliedImpulse = real_t(0.);
 
 	//set bias, sign, clear accumulator
@@ -99,8 +102,8 @@ bool GodotConeTwistJoint3D::setup(real_t p_timestep) {
 			memnew_placement(
 					&m_jac[i],
 					GodotJacobianEntry3D(
-							A->get_principal_inertia_axes().transposed(),
-							B->get_principal_inertia_axes().transposed(),
+							world_to_A,
+							world_to_B,
 							pivotAInW - A->get_transform().origin - A->get_center_of_mass(),
 							pivotBInW - B->get_transform().origin - B->get_center_of_mass(),
 							normal[i],
@@ -204,12 +207,10 @@ void GodotConeTwistJoint3D::solve(real_t p_timestep) {
 
 	//linear part
 	if (!m_angularOnly) {
-		Vector3 rel_pos1 = pivotAInW - A->get_transform().origin;
-		Vector3 rel_pos2 = pivotBInW - B->get_transform().origin;
+		GodotJointBodyVelocity velocity_A(A, pivotAInW - A->get_transform().origin);
+		GodotJointBodyVelocity velocity_B(B, pivotBInW - B->get_transform().origin);
 
-		Vector3 vel1 = A->get_velocity_in_local_point(rel_pos1);
-		Vector3 vel2 = B->get_velocity_in_local_point(rel_pos2);
-		Vector3 vel = vel1 - vel2;
+		Vector3 vel = velocity_A.get() - velocity_B.get();
 
 		for (int i = 0; i < 3; i++) {
 			const Vector3 &normal = m_jac[i].m_linearJointAxis;
@@ -221,13 +222,20 @@ void GodotConeTwistJoint3D::solve(real_t p_timestep) {
 			real_t depth = -(pivotAInW - pivotBInW).dot(normal); //this is the error projected on the normal
 			real_t impulse = depth * tau / p_timestep * jacDiagABInv - rel_vel * jacDiagABInv;
 			m_appliedImpulse += impulse;
-			Vector3 impulse_vector = normal * impulse;
+			const SIMDVector3 impulse_vector = SIMDVector3(normal) * impulse;
 			if (dynamic_A) {
-				A->apply_impulse(impulse_vector, pivotAInW - A->get_transform().origin);
+				velocity_A.apply_impulse(impulse_vector);
 			}
 			if (dynamic_B) {
-				B->apply_impulse(-impulse_vector, pivotBInW - B->get_transform().origin);
+				velocity_B.apply_impulse(-impulse_vector);
 			}
+		}
+
+		if (dynamic_A) {
+			velocity_A.store(A);
+		}
+		if (dynamic_B) {
+			velocity_B.store(B);
 		}
 	}
 

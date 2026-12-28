@@ -102,6 +102,11 @@ private:
 		// an optimization for faster traversal.
 		LocalVector<CanvasItem *> canvas_item_children;
 		uint32_t index_in_parent = UINT32_MAX;
+
+		// The number of `CanvasItem` children that need these signal connections of this node,
+		// so they are made once instead of for each child.
+		uint32_t children_draw_order_connections = 0;
+		uint32_t children_root_order_connections = 0;
 	} data;
 
 	int light_mask = 1;
@@ -191,6 +196,10 @@ protected:
 #endif
 
 	virtual void _physics_interpolated_changed() override;
+
+	// Have to be called once for each when entering and exiting the tree.
+	void _connect_parent_root_order();
+	void _disconnect_parent_root_order();
 
 	virtual void _update_self_texture_repeat(RSE::CanvasItemTextureRepeat p_texture_repeat);
 	virtual void _update_self_texture_filter(RSE::CanvasItemTextureFilter p_texture_filter);

@@ -80,6 +80,10 @@ class Polygon2D : public Node2D {
 	bool last_has_color = false;
 	bool last_has_bones = false;
 
+	// Triangles of the last polygon that was drawn, if it's a single one.
+	Vector<Vector2> triangulated_points;
+	Vector<int> triangulated_indices;
+
 protected:
 	void _notification(int p_what);
 	static void _bind_methods();

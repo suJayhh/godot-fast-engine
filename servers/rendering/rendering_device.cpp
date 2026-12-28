@@ -6028,6 +6028,22 @@ void RenderingDevice::draw_list_set_line_width(DrawListID p_list, float p_width)
 	draw_graph.add_draw_list_set_line_width(p_width);
 }
 
+// Usually there's a difference at the beginning, and the new data was written just before.
+// Reading it with the same size as its members avoids waiting until they are in the cache.
+static _FORCE_INLINE_ bool _are_push_constants_equal(const uint8_t *p_a, const uint8_t *p_b, uint32_t p_size) {
+	uint32_t position = 0;
+	for (; position + sizeof(uint32_t) <= p_size; position += sizeof(uint32_t)) {
+		uint32_t a;
+		uint32_t b;
+		memcpy(&a, p_a + position, sizeof(uint32_t));
+		memcpy(&b, p_b + position, sizeof(uint32_t));
+		if (a != b) {
+			return false;
+		}
+	}
+	return memcmp(p_a + position, p_b + position, p_size - position) == 0;
+}
+
 void RenderingDevice::draw_list_set_push_constant(DrawListID p_list, const void *p_data, uint32_t p_data_size) {
 	ERR_RENDER_THREAD_GUARD();
 
@@ -6038,15 +6054,9 @@ void RenderingDevice::draw_list_set_push_constant(DrawListID p_list, const void 
 			"This render pipeline requires (" + itos(draw_list.validation.pipeline_push_constant_size) + ") bytes of push constant data, supplied: (" + itos(p_data_size) + ")");
 #endif
 
-	if (p_data_size == 0 || p_data_size != draw_list.state.push_constant_size || memcmp(draw_list.state.push_constant, p_data, p_data_size) != 0) {
-		draw_graph.add_draw_list_set_push_constant(draw_list.state.pipeline_shader_driver_id, p_data, p_data_size);
-
-		if (p_data_size <= MAX_PUSH_CONSTANT_SIZE) {
-			memcpy(draw_list.state.push_constant, p_data, p_data_size);
-			draw_list.state.push_constant_size = p_data_size;
-		} else {
-			draw_list.state.push_constant_size = 0;
-		}
+	if (p_data_size == 0 || p_data_size != draw_list.state.push_constant_size || !_are_push_constants_equal(draw_graph.get_draw_list_data(draw_list.state.push_constant_offset), static_cast<const uint8_t *>(p_data), p_data_size)) {
+		draw_list.state.push_constant_offset = draw_graph.add_draw_list_set_push_constant(draw_list.state.pipeline_shader_driver_id, p_data, p_data_size);
+		draw_list.state.push_constant_size = p_data_size;
 	}
 
 #ifdef DEBUG_ENABLED

@@ -84,9 +84,8 @@ bool SpringBoneCollisionCapsule3D::is_inside() const {
 	return inside;
 }
 
-Pair<Vector3, Vector3> SpringBoneCollisionCapsule3D::get_head_and_tail(const Transform3D &p_center) const {
-	Transform3D tr = get_transform_from_skeleton(p_center);
-	return Pair<Vector3, Vector3>(tr.origin + tr.basis.xform(Vector3::UP * (height * 0.5 - radius)), tr.origin + tr.basis.xform(Vector3::DOWN * (height * 0.5 - radius)));
+Pair<Vector3, Vector3> SpringBoneCollisionCapsule3D::get_head_and_tail(const Transform3D &p_transform) const {
+	return Pair<Vector3, Vector3>(p_transform.origin + p_transform.basis.xform(Vector3::UP * (height * 0.5 - radius)), p_transform.origin + p_transform.basis.xform(Vector3::DOWN * (height * 0.5 - radius)));
 }
 
 void SpringBoneCollisionCapsule3D::_bind_methods() {
@@ -105,8 +104,8 @@ void SpringBoneCollisionCapsule3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "inside"), "set_inside", "is_inside");
 }
 
-Vector3 SpringBoneCollisionCapsule3D::_collide(const Transform3D &p_center, float p_bone_radius, float p_bone_length, const Vector3 &p_current) const {
-	Pair<Vector3, Vector3> head_tail = get_head_and_tail(p_center);
+Vector3 SpringBoneCollisionCapsule3D::_collide(const Transform3D &p_transform, float p_bone_radius, float p_bone_length, const Vector3 &p_current) const {
+	Pair<Vector3, Vector3> head_tail = get_head_and_tail(p_transform);
 	Vector3 head = head_tail.first;
 	Vector3 tail = head_tail.second;
 	Vector3 p = tail - head;

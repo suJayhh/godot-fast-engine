@@ -175,14 +175,17 @@ void ThemeOwner::propagate_theme_changed(Node *p_to_node, Node *p_owner_node, bo
 }
 
 bool ThemeOwner::begin_cached_items_update(const StringName &p_type_variation, bool p_has_overrides) {
-	const bool only_global = !owner_node && !p_has_overrides;
+	const bool reusable = (!owner_node || Thread::is_main_thread()) && !p_has_overrides;
+	const uint64_t owner_themes = _get_owner_themes_id();
 	const uint64_t modification_count = Theme::get_modification_count();
 	const ThemeContext *context = _get_active_owner_context();
 
 	// If other items were cached since the last update, they have to be cleared.
-	cached_items_current = cached_items_reusable && !cached_items_added && only_global && cached_items_modification_count == modification_count && cached_items_context == context && cached_items_type_variation == p_type_variation;
+	cached_items_current = cached_items_reusable && !cached_items_added && reusable && cached_items_modification_count == modification_count && cached_items_owner_themes == owner_themes && cached_items_context == context && cached_items_type_variation == p_type_variation;
 
-	cached_items_reusable = only_global;
+	cached_items_updating = true;
+	cached_items_reusable = reusable;
+	cached_items_owner_themes = owner_themes;
 	cached_items_modification_count = modification_count;
 	cached_items_context = context;
 	cached_items_type_variation = p_type_variation;
@@ -195,6 +198,7 @@ void ThemeOwner::update_cached_items() {
 	}
 	cached_items_current = false;
 	cached_items_added = false;
+	cached_items_updating = false;
 }
 
 // Theme lookup.
@@ -285,26 +289,40 @@ Variant ThemeOwner::get_theme_item_in_types(Theme::DataType p_data_type, const S
 	return global_context->get_fallback_theme()->get_theme_item(p_data_type, p_name, StringName());
 }
 
-const Variant *ThemeOwner::get_shared_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
-	if (owner_node || !Thread::is_main_thread()) {
-		return nullptr;
-	}
-
+const Variant *ThemeOwner::_get_shared_theme_lookup(const Node *p_for_node, Theme::DataType p_data_type, bool p_existence, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
+	// The themes of the owner nodes can't change while all of the items are being updated.
+	const uint64_t owner_themes = cached_items_updating ? cached_items_owner_themes : _get_owner_themes_id();
 	const ThemeContext *context = _get_active_owner_context();
 	const StringName &class_name = p_for_node->get_class_name();
 	const bool own_type = p_theme_type == StringName() || p_theme_type == class_name || p_theme_type == p_type_variation;
 	const StringName &theme_type = own_type ? class_name : p_theme_type;
 	const StringName type_variation = own_type ? p_type_variation : StringName();
 
-	const Variant *item = ThemeDB::get_singleton()->get_shared_theme_item(context, p_data_type, p_name, theme_type, type_variation);
+	const Variant *item = ThemeDB::get_singleton()->get_shared_theme_item(context, owner_themes, p_data_type, p_existence, p_name, theme_type, type_variation);
 	if (item) {
 		return item;
 	}
 
 	Vector<StringName> theme_types;
 	get_theme_type_dependencies(p_for_node, p_theme_type, theme_types);
-	const Variant value = get_theme_item_in_types(p_data_type, p_name, theme_types);
-	return ThemeDB::get_singleton()->add_shared_theme_item(context, p_data_type, p_name, theme_type, type_variation, value);
+	const Variant value = p_existence ? Variant(has_theme_item_in_types(p_data_type, p_name, theme_types)) : get_theme_item_in_types(p_data_type, p_name, theme_types);
+	return ThemeDB::get_singleton()->add_shared_theme_item(context, owner_themes, p_data_type, p_existence, p_name, theme_type, type_variation, value);
+}
+
+const Variant *ThemeOwner::get_shared_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
+	if (!Thread::is_main_thread()) {
+		return nullptr;
+	}
+	return _get_shared_theme_lookup(p_for_node, p_data_type, false, p_name, p_theme_type, p_type_variation);
+}
+
+bool ThemeOwner::has_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
+	if (!Thread::is_main_thread()) {
+		Vector<StringName> theme_types;
+		get_theme_type_dependencies(p_for_node, p_theme_type, theme_types);
+		return has_theme_item_in_types(p_data_type, p_name, theme_types);
+	}
+	return *_get_shared_theme_lookup(p_for_node, p_data_type, true, p_name, p_theme_type, p_type_variation);
 }
 
 bool ThemeOwner::has_theme_item_in_types(Theme::DataType p_data_type, const StringName &p_name, const Vector<StringName> &p_theme_types) {
@@ -431,6 +449,21 @@ int ThemeOwner::get_theme_default_font_size() {
 
 	// Finally, if no match exists, return the universal default.
 	return ThemeDB::get_singleton()->get_fallback_font_size();
+}
+
+uint64_t ThemeOwner::_get_owner_themes_id() const {
+	if (!owner_node || !Thread::is_main_thread()) {
+		return 0;
+	}
+
+	LocalVector<const Theme *> themes;
+	for (Node *current_owner = owner_node; current_owner; current_owner = _get_next_owner_node(current_owner)) {
+		const Ref<Theme> owner_theme = _get_owner_node_theme(current_owner);
+		if (owner_theme.is_valid()) {
+			themes.push_back(owner_theme.ptr());
+		}
+	}
+	return ThemeDB::get_singleton()->get_owner_themes_id(themes);
 }
 
 Ref<Theme> ThemeOwner::_get_owner_node_theme(Node *p_owner_node) const {
