@@ -33,6 +33,41 @@
 #include "godot_body_3d.h"
 #include "godot_constraint_3d.h"
 
+#include "core/math/simd_vector3.h"
+
+// A copy of the velocities of a body, to apply several impulses at the same position without going through memory after each of them.
+// The operations are the same as the ones of the body.
+class GodotJointBodyVelocity {
+	SIMDVector3 linear_velocity;
+	SIMDVector3 angular_velocity;
+	const SIMDVector3 lever;
+	const SIMDBasis inv_inertia_tensor;
+	const real_t inv_mass;
+
+public:
+	// Velocity at the position.
+	_FORCE_INLINE_ SIMDVector3 get() const {
+		return linear_velocity + angular_velocity.cross(lever);
+	}
+
+	_FORCE_INLINE_ void apply_impulse(const SIMDVector3 &p_impulse) {
+		linear_velocity = linear_velocity + p_impulse * inv_mass;
+		angular_velocity = angular_velocity + inv_inertia_tensor.xform(lever.cross(p_impulse));
+	}
+
+	_FORCE_INLINE_ void store(GodotBody3D *r_body) const {
+		r_body->set_linear_velocity(linear_velocity);
+		r_body->set_angular_velocity(angular_velocity);
+	}
+
+	_FORCE_INLINE_ GodotJointBodyVelocity(const GodotBody3D *p_body, const Vector3 &p_position) :
+			linear_velocity(p_body -> get_linear_velocity()),
+			angular_velocity(p_body->get_angular_velocity()),
+			lever(p_position - p_body->get_center_of_mass()),
+			inv_inertia_tensor(p_body->get_inv_inertia_tensor()),
+			inv_mass(p_body->get_inv_mass()) {}
+};
+
 class GodotJoint3D : public GodotConstraint3D {
 protected:
 	bool dynamic_A = false;
