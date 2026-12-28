@@ -143,13 +143,7 @@ void NavRegionBuilder2D::_build_step_process_navmesh_data(NavRegionIterationBuil
 			ERR_FAIL_COND_MSG(!polygon_valid, "Corrupted navigation mesh set on region. The indices of a polygon are out of range.");
 		}
 
-		Vector2 polygon_min = polygon.vertices[0];
-		Vector2 polygon_max = polygon.vertices[0];
-		for (const Vector2 &vertex : polygon.vertices) {
-			polygon_min = polygon_min.min(vertex);
-			polygon_max = polygon_max.max(vertex);
-		}
-		polygon_bounds.set_bounds(i, polygon_min.coord, polygon_max.coord);
+		polygon_bounds.set_polygon(i, polygon.vertices);
 	}
 
 	region_iteration->surface_area = _new_region_surface_area;
