@@ -444,7 +444,7 @@ uint64_t ThemeDB::get_owner_themes_id(const LocalVector<const Theme *> &p_themes
 	}
 
 	last_owner_themes_id++;
-	owner_themes_ids.push_back({ p_themes, last_owner_themes_id });
+	owner_themes_ids.push_back({ LocalVector<const Theme *>(p_themes), last_owner_themes_id });
 	return last_owner_themes_id;
 }
 

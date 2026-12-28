@@ -365,7 +365,7 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 				if (is_y_sort_enabled() && x_draw_order_reversed) {
 					_sort_cells<CellDataYSortedXReversedComparator>(rendering_quadrant->cells);
 				} else {
-					_sort_cells<Comparator<CellData>>(rendering_quadrant->cells);
+					_sort_cells<::Comparator<CellData>>(rendering_quadrant->cells);
 				}
 
 				// Those allow to group cell per material or z-index.

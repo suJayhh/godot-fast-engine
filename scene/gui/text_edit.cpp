@@ -412,6 +412,9 @@ void TextEdit::Text::_invalidate_cache(int p_line, bool p_text_changed, const Ve
 void TextEdit::Text::invalidate_all_lines() {
 	const Vector<float> tab_stops = _get_tab_stops();
 	for (int i = 0; i < text.size(); i++) {
+		if (tab_size_dirty && !tab_stops.is_empty()) {
+			text[i].data_buf->tab_align(tab_stops);
+		}
 		_invalidate_cache(i, false, tab_stops);
 	}
 	tab_size_dirty = false;
