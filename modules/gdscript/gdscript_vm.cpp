@@ -5486,7 +5486,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	GODOT_MSVC_WARNING_POP \
 	OPERATORS_DEBUG_VARIABLES \
 	OPERATORS_WHILE { \
-		OPCODE_SWITCH(_code_ptr[ip]) {
+		OPCODE_SWITCH(LOAD_OPCODE) {
 // Lines and jumps are between most of the operators, so having to leave the function for them would take time.
 #ifdef DEBUG_ENABLED
 #define OPCODES_BETWEEN_OPERATORS \
