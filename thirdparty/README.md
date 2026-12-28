@@ -760,6 +760,7 @@ Patches:
 
 - `0001-refuse-impossible-sizes.patch`
 - `0002-purge-when-due.patch`
+- `0003-regular-pages-at-the-start-of-arenas.patch`
 
 
 ## mingw-std-threads
