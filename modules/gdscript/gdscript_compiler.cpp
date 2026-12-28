@@ -966,11 +966,12 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 
 			gen->write_start_ternary(result);
 
-			GDScriptCodeGenerator::Address condition = _parse_expression(codegen, r_error, ternary->condition);
+			Vector<int> condition_jumps;
+			GDScriptCodeGenerator::Address condition = _parse_condition(codegen, r_error, ternary->condition, false, condition_jumps);
 			if (r_error) {
 				return GDScriptCodeGenerator::Address();
 			}
-			gen->write_ternary_condition(condition);
+			gen->write_ternary_condition(condition_jumps);
 
 			if (condition.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
 				gen->pop_temporary();
@@ -1469,6 +1470,73 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 			return GDScriptCodeGenerator::Address();
 		} break;
 	}
+}
+
+// Evaluates an expression whose value is only used to decide where to go next. It jumps if the truth value of the expression
+// is the given one, and continues with whatever is written next otherwise. The jumps have to be patched by the caller.
+//
+// If the returned address is a temporary, it has to be popped as if it was the result of the expression. It doesn't always
+// contain the value, though, as logical operators don't need to store it.
+GDScriptCodeGenerator::Address GDScriptCompiler::_parse_condition(CodeGen &codegen, Error &r_error, const GDScriptParser::ExpressionNode *p_expression, bool p_jump_if, Vector<int> &r_jumps) {
+	GDScriptCodeGenerator *gen = codegen.generator;
+
+	const auto is_logical_operator = [](const GDScriptParser::ExpressionNode *p_node) {
+		if (p_node->is_constant || p_node->type != GDScriptParser::Node::BINARY_OPERATOR) {
+			return false;
+		}
+		const GDScriptParser::BinaryOpNode::OpType operation = static_cast<const GDScriptParser::BinaryOpNode *>(p_node)->operation;
+		return operation == GDScriptParser::BinaryOpNode::OP_LOGIC_AND || operation == GDScriptParser::BinaryOpNode::OP_LOGIC_OR;
+	};
+
+	// Objects in temporaries have to live for as long as if the expression was evaluated normally, which can write the result over
+	// one of them. So temporaries are reserved for results even if they aren't going to be used.
+	const GDScriptDataType result_type = _gdtype_from_datatype(p_expression->get_datatype(), codegen.script);
+	const bool is_bool = result_type.kind == GDScriptDataType::BUILTIN && result_type.builtin_type == Variant::BOOL; // They aren't shared with objects.
+	const bool can_skip_result = is_bool || !gen->can_next_temporary_hold_object(result_type);
+	const auto add_result = [&]() {
+		return is_bool ? GDScriptCodeGenerator::Address() : codegen.add_temporary(result_type);
+	};
+
+	if (can_skip_result && is_logical_operator(p_expression)) {
+		const GDScriptParser::BinaryOpNode *binary = static_cast<const GDScriptParser::BinaryOpNode *>(p_expression);
+		const bool is_and = binary->operation == GDScriptParser::BinaryOpNode::OP_LOGIC_AND;
+
+		const GDScriptCodeGenerator::Address result = add_result();
+
+		// The left operand is enough if it's false for `and`, or if it's true for `or`.
+		Vector<int> skip_jumps;
+		const GDScriptCodeGenerator::Address left_operand = _parse_condition(codegen, r_error, binary->left_operand, !is_and, p_jump_if == is_and ? skip_jumps : r_jumps);
+		const GDScriptCodeGenerator::Address right_operand = _parse_condition(codegen, r_error, binary->right_operand, p_jump_if, r_jumps);
+		gen->patch_condition_jumps(skip_jumps);
+
+		if (right_operand.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+			gen->pop_temporary();
+		}
+		if (left_operand.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+			gen->pop_temporary();
+		}
+		return result;
+	}
+
+	if (can_skip_result && !p_expression->is_constant && p_expression->type == GDScriptParser::Node::UNARY_OPERATOR) {
+		const GDScriptParser::UnaryOpNode *unary = static_cast<const GDScriptParser::UnaryOpNode *>(p_expression);
+		if (unary->operation == GDScriptParser::UnaryOpNode::OP_LOGIC_NOT && is_logical_operator(unary->operand)) {
+			const GDScriptCodeGenerator::Address result = add_result();
+
+			const GDScriptCodeGenerator::Address operand = _parse_condition(codegen, r_error, unary->operand, !p_jump_if, r_jumps);
+
+			if (operand.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
+				gen->pop_temporary();
+			}
+			return result;
+		}
+	}
+
+	const GDScriptCodeGenerator::Address condition = _parse_expression(codegen, r_error, p_expression);
+	if (!r_error) {
+		gen->write_condition_jump(condition, p_jump_if, r_jumps);
+	}
+	return condition;
 }
 
 GDScriptCodeGenerator::Address GDScriptCompiler::_parse_match_pattern(CodeGen &codegen, Error &r_error, const GDScriptParser::PatternNode *p_pattern, const GDScriptCodeGenerator::Address &p_value_addr, const GDScriptCodeGenerator::Address &p_type_addr, const GDScriptCodeGenerator::Address &p_previous_test, bool p_is_first, bool p_is_nested) {
@@ -2099,12 +2167,13 @@ Error GDScriptCompiler::_parse_block(CodeGen &codegen, const GDScriptParser::Sui
 			} break;
 			case GDScriptParser::Node::IF: {
 				const GDScriptParser::IfNode *if_n = static_cast<const GDScriptParser::IfNode *>(s);
-				GDScriptCodeGenerator::Address condition = _parse_expression(codegen, err, if_n->condition);
+				Vector<int> condition_jumps;
+				GDScriptCodeGenerator::Address condition = _parse_condition(codegen, err, if_n->condition, false, condition_jumps);
 				if (err) {
 					return err;
 				}
 
-				gen->write_if(condition);
+				gen->write_if(condition_jumps);
 
 				if (condition.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
 					codegen.generator->pop_temporary();
@@ -2217,12 +2286,13 @@ Error GDScriptCompiler::_parse_block(CodeGen &codegen, const GDScriptParser::Sui
 
 				gen->start_while_condition();
 
-				GDScriptCodeGenerator::Address condition = _parse_expression(codegen, err, while_n->condition);
+				Vector<int> condition_jumps;
+				GDScriptCodeGenerator::Address condition = _parse_condition(codegen, err, while_n->condition, false, condition_jumps);
 				if (err) {
 					return err;
 				}
 
-				gen->write_while(condition);
+				gen->write_while(condition_jumps);
 
 				if (condition.mode == GDScriptCodeGenerator::Address::TEMPORARY) {
 					codegen.generator->pop_temporary();

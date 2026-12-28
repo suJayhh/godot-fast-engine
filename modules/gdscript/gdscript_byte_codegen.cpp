@@ -915,12 +915,8 @@ void GDScriptByteCodeGenerator::write_start_ternary(const Address &p_target) {
 	ternary_result.push_back(p_target);
 }
 
-void GDScriptByteCodeGenerator::write_ternary_condition(const Address &p_condition) {
-	fuse_with_jump(p_condition, false);
-	append_opcode(GDScriptFunction::OPCODE_JUMP_IF_NOT);
-	append(p_condition);
-	ternary_jump_fail_pos.push_back(opcodes.size());
-	append(0); // Jump target, will be patched.
+void GDScriptByteCodeGenerator::write_ternary_condition(const Vector<int> &p_condition_jumps) {
+	ternary_jump_fail_pos.push_back(p_condition_jumps); // Will be patched.
 }
 
 void GDScriptByteCodeGenerator::write_ternary_true_expr(const Address &p_expr) {
@@ -932,7 +928,7 @@ void GDScriptByteCodeGenerator::write_ternary_true_expr(const Address &p_expr) {
 	ternary_jump_skip_pos.push_back(opcodes.size());
 	append(0);
 	// Fail must jump here.
-	patch_jump(ternary_jump_fail_pos.back()->get());
+	patch_condition_jumps(ternary_jump_fail_pos.back()->get());
 	ternary_jump_fail_pos.pop_back();
 }
 
@@ -1865,12 +1861,28 @@ void GDScriptByteCodeGenerator::write_await(const Address &p_target, const Addre
 	append(p_target);
 }
 
-void GDScriptByteCodeGenerator::write_if(const Address &p_condition) {
-	fuse_with_jump(p_condition, false);
-	append_opcode(GDScriptFunction::OPCODE_JUMP_IF_NOT);
+void GDScriptByteCodeGenerator::write_condition_jump(const Address &p_condition, bool p_jump_if, Vector<int> &r_jumps) {
+	fuse_with_jump(p_condition, p_jump_if);
+	append_opcode(p_jump_if ? GDScriptFunction::OPCODE_JUMP_IF : GDScriptFunction::OPCODE_JUMP_IF_NOT);
 	append(p_condition);
-	if_jmp_addrs.push_back(opcodes.size());
+	r_jumps.push_back(opcodes.size());
 	append(0); // Jump destination, will be patched.
+}
+
+void GDScriptByteCodeGenerator::patch_condition_jumps(const Vector<int> &p_jumps) {
+	for (int jump : p_jumps) {
+		patch_jump(jump);
+	}
+}
+
+void GDScriptByteCodeGenerator::write_if(const Address &p_condition) {
+	Vector<int> jumps;
+	write_condition_jump(p_condition, false, jumps);
+	write_if(jumps);
+}
+
+void GDScriptByteCodeGenerator::write_if(const Vector<int> &p_condition_jumps) {
+	if_jmp_addrs.push_back(p_condition_jumps); // Will be patched.
 }
 
 void GDScriptByteCodeGenerator::write_else() {
@@ -1878,25 +1890,25 @@ void GDScriptByteCodeGenerator::write_else() {
 	int else_jmp_addr = opcodes.size();
 	append(0); // Jump destination, will be patched.
 
-	patch_jump(if_jmp_addrs.back()->get());
+	patch_condition_jumps(if_jmp_addrs.back()->get());
 	if_jmp_addrs.pop_back();
-	if_jmp_addrs.push_back(else_jmp_addr);
+	if_jmp_addrs.push_back({ else_jmp_addr });
 }
 
 void GDScriptByteCodeGenerator::write_endif() {
-	patch_jump(if_jmp_addrs.back()->get());
+	patch_condition_jumps(if_jmp_addrs.back()->get());
 	if_jmp_addrs.pop_back();
 }
 
 void GDScriptByteCodeGenerator::write_jump_if_shared(const Address &p_value) {
 	append_opcode(GDScriptFunction::OPCODE_JUMP_IF_SHARED);
 	append(p_value);
-	if_jmp_addrs.push_back(opcodes.size());
+	if_jmp_addrs.push_back({ int(opcodes.size()) });
 	append(0); // Jump destination, will be patched.
 }
 
 void GDScriptByteCodeGenerator::write_end_jump_if_shared() {
-	patch_jump(if_jmp_addrs.back()->get());
+	patch_condition_jumps(if_jmp_addrs.back()->get());
 	if_jmp_addrs.pop_back();
 }
 
@@ -2145,13 +2157,8 @@ void GDScriptByteCodeGenerator::start_while_condition() {
 	continue_addrs.push_back(opcodes.size());
 }
 
-void GDScriptByteCodeGenerator::write_while(const Address &p_condition) {
-	// Condition check.
-	fuse_with_jump(p_condition, false);
-	append_opcode(GDScriptFunction::OPCODE_JUMP_IF_NOT);
-	append(p_condition);
-	while_jmp_addrs.push_back(opcodes.size());
-	append(0); // End of loop address, will be patched.
+void GDScriptByteCodeGenerator::write_while(const Vector<int> &p_condition_jumps) {
+	while_jmp_addrs.push_back(p_condition_jumps); // They go to the end of the loop, will be patched.
 }
 
 void GDScriptByteCodeGenerator::write_endwhile() {
@@ -2161,7 +2168,7 @@ void GDScriptByteCodeGenerator::write_endwhile() {
 	continue_addrs.pop_back();
 
 	// Patch end jump.
-	patch_jump(while_jmp_addrs.back()->get());
+	patch_condition_jumps(while_jmp_addrs.back()->get());
 	while_jmp_addrs.pop_back();
 
 	// Patch break statements.

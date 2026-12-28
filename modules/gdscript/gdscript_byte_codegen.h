@@ -156,14 +156,14 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 #endif
 
 	// Lists since these can be nested.
-	List<int> if_jmp_addrs;
+	List<Vector<int>> if_jmp_addrs;
 	List<int> for_jmp_addrs;
 	List<Address> for_counter_variables;
 	List<Address> for_container_variables;
 	List<Address> for_range_from_variables;
 	List<Address> for_range_to_variables;
 	List<Address> for_range_step_variables;
-	List<int> while_jmp_addrs;
+	List<Vector<int>> while_jmp_addrs;
 	List<int> continue_addrs;
 
 	// The address isn't known in advance for these.
@@ -182,7 +182,7 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	List<int> logic_op_jump_pos2;
 
 	List<Address> ternary_result;
-	List<int> ternary_jump_fail_pos;
+	List<Vector<int>> ternary_jump_fail_pos;
 	List<int> ternary_jump_skip_pos;
 
 	List<List<int>> current_breaks_to_patch;
@@ -497,6 +497,7 @@ public:
 	virtual uint32_t add_or_get_constant(const Variant &p_constant) override;
 	virtual uint32_t add_or_get_name(const StringName &p_name) override;
 	virtual uint32_t add_temporary(const GDScriptDataType &p_type) override;
+	virtual bool can_next_temporary_hold_object(const GDScriptDataType &p_type) const override;
 	virtual void pop_temporary() override;
 	virtual void clear_temporaries() override;
 	virtual void clear_address(const Address &p_address) override;
@@ -527,7 +528,7 @@ public:
 	virtual void write_or_right_operand(const Address &p_right_operand) override;
 	virtual void write_end_or(const Address &p_target) override;
 	virtual void write_start_ternary(const Address &p_target) override;
-	virtual void write_ternary_condition(const Address &p_condition) override;
+	virtual void write_ternary_condition(const Vector<int> &p_condition_jumps) override;
 	virtual void write_ternary_true_expr(const Address &p_expr) override;
 	virtual void write_ternary_false_expr(const Address &p_expr) override;
 	virtual void write_end_ternary() override;
@@ -570,7 +571,10 @@ public:
 	virtual void write_construct_dictionary(const Address &p_target, const Vector<Address> &p_arguments) override;
 	virtual void write_construct_typed_dictionary(const Address &p_target, const GDScriptDataType &p_key_type, const GDScriptDataType &p_value_type, const Vector<Address> &p_arguments) override;
 	virtual void write_await(const Address &p_target, const Address &p_operand) override;
+	virtual void write_condition_jump(const Address &p_condition, bool p_jump_if, Vector<int> &r_jumps) override;
+	virtual void patch_condition_jumps(const Vector<int> &p_jumps) override;
 	virtual void write_if(const Address &p_condition) override;
+	virtual void write_if(const Vector<int> &p_condition_jumps) override;
 	virtual void write_else() override;
 	virtual void write_endif() override;
 	virtual void write_jump_if_shared(const Address &p_value) override;
@@ -581,7 +585,7 @@ public:
 	virtual void write_for(const Address &p_variable, bool p_use_conversion, bool p_is_range) override;
 	virtual void write_endfor(bool p_is_range) override;
 	virtual void start_while_condition() override;
-	virtual void write_while(const Address &p_condition) override;
+	virtual void write_while(const Vector<int> &p_condition_jumps) override;
 	virtual void write_endwhile() override;
 	virtual void write_break() override;
 	virtual void write_continue() override;
