@@ -1749,6 +1749,7 @@ void GodotPhysicsServer3D::end_sync() {
 }
 
 void GodotPhysicsServer3D::finish() {
+	GodotConcavePolygonShape3D::finish_tree_tasks();
 	memdelete(stepper);
 }
 

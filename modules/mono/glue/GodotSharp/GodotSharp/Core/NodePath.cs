@@ -52,13 +52,8 @@ namespace Godot
         // which would otherwise create the same NodePath again for each call.
         private static readonly StringConversionCache<NodePath> _conversionCache = new(static path => new NodePath(path) { _isShared = true });
 
-        // Others may get this instance for the same string, so it can only be disposed by the finalizer.
+        // Others may get this instance for the same string, so it can only be disposed when it was collected.
         private bool _isShared;
-
-        ~NodePath()
-        {
-            Dispose(false);
-        }
 
         /// <summary>
         /// Disposes of this <see cref="NodePath"/>.
@@ -69,7 +64,6 @@ namespace Godot
                 return;
 
             Dispose(true);
-            GC.SuppressFinalize(this);
         }
 
         public void Dispose(bool disposing)
@@ -80,13 +74,13 @@ namespace Godot
             // Always dispose `NativeValue` even if disposing is true
             NativeValue.DangerousSelfRef.Dispose();
 
-            DisposablesTracker.UnregisterDisposable(ref _trackerSlot);
+            DisposablesTracker.NodePaths.Remove(this, ref _trackerSlot);
         }
 
         private NodePath(godot_node_path nativeValueToOwn)
         {
             NativeValue = (godot_node_path.movable)nativeValueToOwn;
-            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.NodePaths.Add(this, NativeValue);
         }
 
         // Explicit name to make it very clear
@@ -134,7 +128,7 @@ namespace Godot
             if (!string.IsNullOrEmpty(path))
             {
                 NativeValue = (godot_node_path.movable)NativeFuncs.godotsharp_node_path_new_from_string(path);
-                _trackerSlot = DisposablesTracker.RegisterDisposable(this);
+                _trackerSlot = DisposablesTracker.NodePaths.Add(this, NativeValue);
             }
         }
 

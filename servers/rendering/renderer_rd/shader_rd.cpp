@@ -41,14 +41,27 @@
 
 #define ENABLE_SHADER_CACHE 1
 
-void ShaderRD::_add_stage(const char *p_code, StageType p_stage_type) {
-	Vector<String> lines = String(p_code).split("\n");
+void ShaderRD::_add_stage_code(const String &p_code, StageType p_stage_type, String &r_text) {
+	const char32_t *code = p_code.get_data();
+	const int length = p_code.length();
 
-	String text;
+	// Lines without anything to replace are added together, starting from this one.
+	int text_begin = 0;
+	int line_end = -1;
 
-	int line_count = lines.size();
-	for (int i = 0; i < line_count; i++) {
-		const String &l = lines[i];
+	while (line_end < length) {
+		const int line_begin = line_end + 1;
+		line_end = line_begin;
+		while (line_end < length && code[line_end] != '\n') {
+			line_end++;
+		}
+
+		if (code[line_begin] != '#') {
+			continue;
+		}
+
+		const String l = p_code.substr(line_begin, line_end - line_begin);
+		String include_code;
 		bool push_chunk = false;
 
 		StageTemplate::Chunk chunk;
@@ -100,44 +113,44 @@ void ShaderRD::_add_stage(const char *p_code, StageType p_stage_type) {
 				int end_pos = include_file.find_char('"', 1);
 				if (end_pos >= 0) {
 					include_file = include_file.substr(1, end_pos - 1);
-
-					String include_code = ShaderIncludeDB::get_built_in_include_file(include_file);
-					if (!include_code.is_empty()) {
-						// Add these lines into our parse list so we parse them as well.
-						Vector<String> include_lines = include_code.split("\n");
-
-						for (int j = include_lines.size() - 1; j >= 0; j--) {
-							lines.insert(i + 1, include_lines[j]);
-						}
-
-						line_count = lines.size();
-					} else {
-						// Add it in as is.
-						text += l + "\n";
-					}
-				} else {
-					// Add it in as is.
-					text += l + "\n";
+					include_code = ShaderIncludeDB::get_built_in_include_file(include_file);
 				}
-			} else {
-				// Add it in as is.
-				text += l + "\n";
 			}
-		} else {
-			text += l + "\n";
 		}
 
-		if (push_chunk) {
-			if (!text.is_empty()) {
-				StageTemplate::Chunk text_chunk;
-				text_chunk.type = StageTemplate::Chunk::TYPE_TEXT;
-				text_chunk.text = text.utf8();
-				stage_templates[p_stage_type].chunks.push_back(text_chunk);
-				text = String();
-			}
-			stage_templates[p_stage_type].chunks.push_back(chunk);
+		if (!push_chunk && include_code.is_empty()) {
+			// Add it in as is.
+			continue;
 		}
+
+		r_text.append_utf32_unchecked(Span(code + text_begin, line_begin - text_begin));
+		text_begin = line_end + 1;
+
+		if (!include_code.is_empty()) {
+			// Parse the lines of the included file as well.
+			_add_stage_code(include_code, p_stage_type, r_text);
+			continue;
+		}
+
+		if (!r_text.is_empty()) {
+			StageTemplate::Chunk text_chunk;
+			text_chunk.type = StageTemplate::Chunk::TYPE_TEXT;
+			text_chunk.text = r_text.utf8();
+			stage_templates[p_stage_type].chunks.push_back(text_chunk);
+			r_text = String();
+		}
+		stage_templates[p_stage_type].chunks.push_back(chunk);
 	}
+
+	if (text_begin <= length) {
+		r_text.append_utf32_unchecked(Span(code + text_begin, length - text_begin));
+		r_text += '\n';
+	}
+}
+
+void ShaderRD::_add_stage(const char *p_code, StageType p_stage_type) {
+	String text;
+	_add_stage_code(p_code, p_stage_type, text);
 
 	if (!text.is_empty()) {
 		StageTemplate::Chunk text_chunk;

@@ -1941,12 +1941,17 @@ void RendererSceneCull::_unpair_instance(Instance *p_instance) {
 		return; //nothing to do
 	}
 
-	while (p_instance->pairs.first()) {
-		InstancePair *pair = p_instance->pairs.first()->self();
-		Instance *other_instance = p_instance == pair->a ? pair->b : pair->a;
+	for (uint32_t i = p_instance->pairs.size(); i-- > 0;) {
+		Instance *other_instance = p_instance->pairs[i].other;
+		if (other_instance == nullptr) {
+			continue;
+		}
+		InstancePair *pair = p_instance->pairs[i].pair;
 		_instance_unpair(p_instance, other_instance);
+		other_instance->pairs.remove(other_instance, pair);
 		pair_allocator.free(pair);
 	}
+	p_instance->pairs.clear();
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
 		p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].remove(p_instance->indexer_id);

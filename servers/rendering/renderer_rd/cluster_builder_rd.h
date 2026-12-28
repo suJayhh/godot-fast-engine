@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
 #include "servers/rendering/renderer_rd/shaders/cluster_debug.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/cluster_render.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/cluster_store.glsl.gen.h"
@@ -84,7 +85,7 @@ class ClusterBuilderSharedDataRD {
 			PIPELINE_MAX
 		};
 
-		RID shader_pipelines[PIPELINE_MAX];
+		PipelineDeferredRD shader_pipelines[PIPELINE_MAX];
 	} cluster_render;
 
 	struct ClusterStore {
@@ -102,7 +103,7 @@ class ClusterBuilderSharedDataRD {
 		ClusterStoreShaderRD cluster_store_shader;
 		RID shader_version;
 		RID shader;
-		RID shader_pipeline;
+		PipelineDeferredRD shader_pipeline;
 	} cluster_store;
 
 	struct ClusterDebug {
@@ -125,7 +126,7 @@ class ClusterBuilderSharedDataRD {
 		ClusterDebugShaderRD cluster_debug_shader;
 		RID shader_version;
 		RID shader;
-		RID shader_pipeline;
+		PipelineDeferredRD shader_pipeline;
 	} cluster_debug;
 
 public:

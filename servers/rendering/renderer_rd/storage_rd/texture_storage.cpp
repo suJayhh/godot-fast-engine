@@ -632,7 +632,7 @@ TextureStorage::TextureStorage() {
 		rt_sdf.shader_version = rt_sdf.shader.version_create();
 
 		for (int i = 0; i < RenderTargetSDF::SHADER_MAX; i++) {
-			rt_sdf.pipelines[i] = RD::get_singleton()->compute_pipeline_create(rt_sdf.shader.version_get_shader(rt_sdf.shader_version, i));
+			rt_sdf.pipelines[i].create_compute_pipeline(rt_sdf.shader.version_get_shader(rt_sdf.shader_version, i));
 		}
 	}
 
@@ -664,6 +664,9 @@ TextureStorage::TextureStorage() {
 }
 
 TextureStorage::~TextureStorage() {
+	for (int i = 0; i < RenderTargetSDF::SHADER_MAX; i++) {
+		rt_sdf.pipelines[i].free();
+	}
 	rt_sdf.shader.version_free(rt_sdf.shader_version);
 
 	free_decal_data();
@@ -5052,7 +5055,7 @@ void TextureStorage::render_target_sdf_process(RID p_render_target) {
 
 	/* Load */
 
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, rt_sdf.pipelines[shrink ? RenderTargetSDF::SHADER_LOAD_SHRINK : RenderTargetSDF::SHADER_LOAD]);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, rt_sdf.pipelines[shrink ? RenderTargetSDF::SHADER_LOAD_SHRINK : RenderTargetSDF::SHADER_LOAD].get_rid());
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, rt->sdf_buffer_process_uniform_sets[1], 0); //fill [0]
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(RenderTargetSDF::PushConstant));
 
@@ -5062,7 +5065,7 @@ void TextureStorage::render_target_sdf_process(RID p_render_target) {
 
 	int stride = Math::nearest_power_of_2_templated(MAX(push_constant.size[0], push_constant.size[1]) / 2);
 
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, rt_sdf.pipelines[RenderTargetSDF::SHADER_PROCESS]);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, rt_sdf.pipelines[RenderTargetSDF::SHADER_PROCESS].get_rid());
 
 	RD::get_singleton()->compute_list_add_barrier(compute_list);
 	bool swap = false;
@@ -5080,7 +5083,7 @@ void TextureStorage::render_target_sdf_process(RID p_render_target) {
 
 	/* Store */
 
-	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, rt_sdf.pipelines[shrink ? RenderTargetSDF::SHADER_STORE_SHRINK : RenderTargetSDF::SHADER_STORE]);
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, rt_sdf.pipelines[shrink ? RenderTargetSDF::SHADER_STORE_SHRINK : RenderTargetSDF::SHADER_STORE].get_rid());
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, rt->sdf_buffer_process_uniform_sets[swap ? 1 : 0], 0);
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(RenderTargetSDF::PushConstant));
 	RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.size[0], push_constant.size[1], 1);

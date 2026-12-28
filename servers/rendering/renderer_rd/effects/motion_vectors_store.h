@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/motion_vectors_store.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 
@@ -43,7 +44,7 @@ class MotionVectorsStore {
 
 	MotionVectorsStoreShaderRD motion_shader;
 	RID shader_version;
-	RID pipeline;
+	PipelineDeferredRD pipeline;
 
 public:
 	MotionVectorsStore();

@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/sort.glsl.gen.h"
 
 namespace RendererRD {
@@ -51,7 +52,7 @@ private:
 
 	SortShaderRD shader;
 	RID shader_version;
-	RID pipelines[SORT_MODE_MAX];
+	PipelineDeferredRD pipelines[SORT_MODE_MAX];
 
 protected:
 public:

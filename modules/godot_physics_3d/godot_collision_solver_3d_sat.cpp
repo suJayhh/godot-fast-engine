@@ -2231,25 +2231,32 @@ static _FORCE_INLINE_ bool _test_capsule_face_edges_axes(Separator &r_separator,
 
 	typename Separator::TestedAxes tested[6];
 
-	// edge-cylinder
+	// The order only matters when adding the results. These are tested starting with the ones that are more likely to separate them.
 	const Vector3x4 edge_axis = vertex - next_vertex;
+
+	// point-spheres
+	const Vector3x4 point_axis_1 = (Vector3x4(p_capsule_origin + p_capsule_axis) - vertex).facing(normal);
+	const Vector3x4 point_axis_2 = (Vector3x4(p_capsule_origin + -p_capsule_axis) - vertex).facing(normal);
+	if (!r_separator.test_axes(point_axis_2.cross(edge_axis).cross(edge_axis).facing(normal).normalized(), tested[5])) {
+		return false;
+	}
+
+	// edge-cylinder
 	if (!r_separator.test_axes(edge_axis.cross(capsule_axis).normalized().facing(normal), tested[0])) {
+		return false;
+	}
+	if (!r_separator.test_axes(point_axis_1.cross(edge_axis).cross(edge_axis).facing(normal).normalized(), tested[3])) {
 		return false;
 	}
 	if (!r_separator.test_axes((origin - vertex).cross(capsule_axis).cross(capsule_axis).normalized().facing(normal), tested[1])) {
 		return false;
 	}
 
-	// point-spheres
-	for (int i = 0; i < 2; i++) {
-		const Vector3x4 sphere_pos(p_capsule_origin + ((i == 0) ? p_capsule_axis : -p_capsule_axis));
-		const Vector3x4 point_axis = (sphere_pos - vertex).facing(normal);
-		if (!r_separator.test_axes(point_axis.normalized(), tested[2 + i * 2])) {
-			return false;
-		}
-		if (!r_separator.test_axes(point_axis.cross(edge_axis).cross(edge_axis).facing(normal).normalized(), tested[3 + i * 2])) {
-			return false;
-		}
+	if (!r_separator.test_axes(point_axis_2.normalized(), tested[4])) {
+		return false;
+	}
+	if (!r_separator.test_axes(point_axis_1.normalized(), tested[2])) {
+		return false;
 	}
 
 	r_separator.add_tested_axes(tested, 6);

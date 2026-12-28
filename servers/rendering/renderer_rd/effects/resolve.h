@@ -31,6 +31,7 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
+#include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/resolve_raster.glsl.gen.h"
 
@@ -57,7 +58,7 @@ private:
 		ResolvePushConstant push_constant;
 		ResolveShaderRD shader;
 		RID shader_version;
-		RID pipelines[RESOLVE_MODE_MAX]; //3 quality levels
+		PipelineDeferredRD pipelines[RESOLVE_MODE_MAX]; //3 quality levels
 	} resolve;
 
 	struct ResolveRasterShader {

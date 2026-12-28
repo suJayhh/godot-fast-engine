@@ -34,8 +34,13 @@
 #include "core/math/convex_hull.h"
 #include "core/math/geometry_3d.h"
 #include "core/math/simd_config.h"
+#include "core/object/worker_thread_pool.h"
+#include "core/os/condition_variable.h"
+#include "core/templates/list.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/sort_array.h"
+
+#include <atomic>
 
 // GodotHeightMapShape3D is based on Bullet btHeightfieldTerrainShape.
 
@@ -1271,19 +1276,123 @@ GodotFaceShape3D::GodotFaceShape3D() {
 	configure(AABB());
 }
 
-Vector<Vector3> GodotConcavePolygonShape3D::get_faces() const {
-	Vector<Vector3> rfaces;
-	rfaces.resize(faces.size() * 3);
+struct GodotConcavePolygonShape3D::_BVHBuildParams {
+	struct Item {
+		real_t center = 0;
+		int32_t face_index = 0;
 
-	for (int i = 0; i < faces.size(); i++) {
-		Face f = faces.get(i);
+		_FORCE_INLINE_ bool operator<(const Item &p_other) const { return center < p_other.center; }
+	};
 
-		for (int j = 0; j < 3; j++) {
-			rfaces.set(i * 3 + j, vertices.get(f.indices[j]));
+	struct Bounds {
+#ifdef MATH_SSE2
+		__m128 min;
+		__m128 max;
+#else
+		Vector3 min;
+		Vector3 max;
+#endif
+	};
+
+	const Bounds *bounds = nullptr;
+	const Vector3 *centers = nullptr;
+	Item *items = nullptr;
+	BVH *nodes = nullptr;
+	int32_t node_count = 0;
+
+	_FORCE_INLINE_ void get_bounds(const Item &p_item, BVH &r_node) const {
+		const Bounds &item_bounds = bounds[p_item.face_index];
+#ifdef MATH_SSE2
+		set_bounds(item_bounds.min, item_bounds.max, r_node);
+#else
+		r_node.min = item_bounds.min;
+		r_node.max = item_bounds.max;
+#endif
+	}
+
+	int merge_bounds(const Item *p_items, uint32_t p_size, BVH &r_node) const;
+
+#ifdef MATH_SSE2
+	static _FORCE_INLINE_ Vector3 to_vector3(__m128 p_vector) {
+		alignas(16) real_t values[4];
+		_mm_store_ps(values, p_vector);
+		return Vector3(values[0], values[1], values[2]);
+	}
+	static _FORCE_INLINE_ void set_bounds(__m128 p_min, __m128 p_max, BVH &r_node) {
+		r_node.min = to_vector3(p_min);
+		r_node.max = to_vector3(p_max);
+	}
+#endif
+};
+
+struct GodotConcavePolygonShape3D::Tree {
+	enum State {
+		STATE_PENDING, // Whoever changes it to something else has to build it.
+		STATE_BUILDING,
+		STATE_BUILT,
+	};
+
+	SafeRefCount refcount;
+	std::atomic<uint32_t> state = STATE_PENDING;
+
+	Vector<Vector3> vertices;
+	LocalVector<_BVHBuildParams::Bounds> bounds; // Only used to build it.
+
+	LocalVector<Face> faces;
+	LocalVector<BVH> nodes;
+
+	static inline BinaryMutex mutex;
+	static inline ConditionVariable built_condition;
+
+	// The tasks have to be waited for, even if these are already completed.
+	static inline BinaryMutex tasks_mutex;
+	static inline List<WorkerThreadPool::TaskID> tasks;
+
+	void build();
+
+	// Returns `false` if another thread is building it, or it's already built.
+	bool try_build() {
+		uint32_t expected = STATE_PENDING;
+		if (!state.compare_exchange_strong(expected, STATE_BUILDING, std::memory_order_acq_rel)) {
+			return false;
+		}
+		build();
+		{
+			MutexLock lock(mutex);
+			state.store(STATE_BUILT, std::memory_order_release);
+		}
+		built_condition.notify_all();
+		return true;
+	}
+
+	_NO_INLINE_ void ensure_built() {
+		// Another thread can only be waited for while it's building, which doesn't depend on anything else, so there can't be deadlocks.
+		if (!try_build()) {
+			MutexLock lock(mutex);
+			while (state.load(std::memory_order_acquire) != STATE_BUILT) {
+				built_condition.wait(lock);
+			}
 		}
 	}
 
-	return rfaces;
+	void unref() {
+		if (refcount.unref()) {
+			memdelete(this);
+		}
+	}
+
+	Tree() { refcount.init(); }
+};
+
+_FORCE_INLINE_ const GodotConcavePolygonShape3D::Tree *GodotConcavePolygonShape3D::_get_tree() const {
+	if (tree && unlikely(tree->state.load(std::memory_order_acquire) != Tree::STATE_BUILT)) {
+		tree->ensure_built();
+	}
+	return tree;
+}
+
+Vector<Vector3> GodotConcavePolygonShape3D::get_faces() const {
+	return vertices;
 }
 
 void GodotConcavePolygonShape3D::project_range(const Vector3 &p_normal, const Transform3D &p_transform, real_t &r_min, real_t &r_max) const {
@@ -1333,14 +1442,15 @@ Vector3 GodotConcavePolygonShape3D::get_support(const Vector3 &p_normal) const {
 }
 
 bool GodotConcavePolygonShape3D::intersect_segment(const Vector3 &p_begin, const Vector3 &p_end, Vector3 &r_result, Vector3 &r_normal, int &r_face_index, bool p_hit_back_faces) const {
-	if (faces.is_empty()) {
+	const Tree *built_tree = _get_tree();
+	if (!built_tree) {
 		return false;
 	}
 
-	const Face *faces_ptr = faces.ptr();
+	const Face *faces_ptr = built_tree->faces.ptr();
 	const Vector3 *vertices_ptr = vertices.ptr();
-	const BVH *bvh_ptr = bvh.ptr();
-	const int32_t bvh_size = bvh.size();
+	const BVH *bvh_ptr = built_tree->nodes.ptr();
+	const int32_t bvh_size = built_tree->nodes.size();
 
 	GodotFaceShape3D face;
 	face.backface_collision = backface_collision && p_hit_back_faces;
@@ -1464,14 +1574,15 @@ Vector3 GodotConcavePolygonShape3D::get_closest_point_to(const Vector3 &p_point)
 
 void GodotConcavePolygonShape3D::cull(const AABB &p_local_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const {
 	// make matrix local to concave
-	if (faces.is_empty()) {
+	const Tree *built_tree = _get_tree();
+	if (!built_tree) {
 		return;
 	}
 
-	const Face *faces_ptr = faces.ptr();
+	const Face *faces_ptr = built_tree->faces.ptr();
 	const Vector3 *vertices_ptr = vertices.ptr();
-	const BVH *bvh_ptr = bvh.ptr();
-	const int32_t bvh_size = bvh.size();
+	const BVH *bvh_ptr = built_tree->nodes.ptr();
+	const int32_t bvh_size = built_tree->nodes.size();
 
 	GodotFaceShape3D face; // use this to send in the callback
 	face.backface_collision = backface_collision;
@@ -1520,55 +1631,6 @@ Vector3 GodotConcavePolygonShape3D::get_moment_of_inertia(real_t p_mass) const {
 			(p_mass / 3.0) * (extents.x * extents.x + extents.z * extents.z),
 			(p_mass / 3.0) * (extents.x * extents.x + extents.y * extents.y));
 }
-
-struct GodotConcavePolygonShape3D::_BVHBuildParams {
-	struct Item {
-		real_t center = 0;
-		int32_t face_index = 0;
-
-		_FORCE_INLINE_ bool operator<(const Item &p_other) const { return center < p_other.center; }
-	};
-
-	struct Bounds {
-#ifdef MATH_SSE2
-		__m128 min;
-		__m128 max;
-#else
-		Vector3 min;
-		Vector3 max;
-#endif
-	};
-
-	const Bounds *bounds = nullptr;
-	const Vector3 *centers = nullptr;
-	Item *items = nullptr;
-	BVH *nodes = nullptr;
-	int32_t node_count = 0;
-
-	_FORCE_INLINE_ void get_bounds(const Item &p_item, BVH &r_node) const {
-		const Bounds &item_bounds = bounds[p_item.face_index];
-#ifdef MATH_SSE2
-		set_bounds(item_bounds.min, item_bounds.max, r_node);
-#else
-		r_node.min = item_bounds.min;
-		r_node.max = item_bounds.max;
-#endif
-	}
-
-	int merge_bounds(const Item *p_items, uint32_t p_size, BVH &r_node) const;
-
-#ifdef MATH_SSE2
-	static _FORCE_INLINE_ Vector3 to_vector3(__m128 p_vector) {
-		alignas(16) real_t values[4];
-		_mm_store_ps(values, p_vector);
-		return Vector3(values[0], values[1], values[2]);
-	}
-	static _FORCE_INLINE_ void set_bounds(__m128 p_min, __m128 p_max, BVH &r_node) {
-		r_node.min = to_vector3(p_min);
-		r_node.max = to_vector3(p_max);
-	}
-#endif
-};
 
 // Merges the bounds of at least 2 items, and returns the longest axis.
 // The same as using `AABB::merge_with()` with each of the items, including how the results are rounded.
@@ -1754,6 +1816,65 @@ void GodotConcavePolygonShape3D::_build_bvh(_BVHBuildParams &p_params, uint32_t 
 	node.skip_to = p_params.node_count;
 }
 
+void GodotConcavePolygonShape3D::Tree::build() {
+	const int face_count = bounds.size();
+	const Vector3 *vertices_ptr = vertices.ptr();
+
+	LocalVector<Vector3> face_centers;
+	face_centers.resize_uninitialized(face_count);
+	LocalVector<_BVHBuildParams::Item> items;
+	items.resize(face_count);
+	faces.resize(face_count);
+
+	for (int i = 0; i < face_count; i++) {
+		const Face3 face(vertices_ptr[i * 3 + 0], vertices_ptr[i * 3 + 1], vertices_ptr[i * 3 + 2]);
+		face_centers[i] = face.get_aabb().get_center();
+		items[i].face_index = i;
+		faces[i].indices[0] = i * 3 + 0;
+		faces[i].indices[1] = i * 3 + 1;
+		faces[i].indices[2] = i * 3 + 2;
+		faces[i].normal = face.get_plane().normal;
+	}
+
+	nodes.resize(face_count * 2 - 1);
+
+	_BVHBuildParams params;
+	params.bounds = bounds.ptr();
+	params.centers = face_centers.ptr();
+	params.items = items.ptr();
+	params.nodes = nodes.ptr();
+	_build_bvh(params, 0, face_count, -1);
+
+	bounds.reset();
+}
+
+void GodotConcavePolygonShape3D::_set_tree(Tree *p_tree) {
+	if (tree) {
+		// If it's still pending there's no need to build it anymore.
+		uint32_t expected = Tree::STATE_PENDING;
+		tree->state.compare_exchange_strong(expected, Tree::STATE_BUILT, std::memory_order_acq_rel);
+		tree->unref();
+	}
+	tree = p_tree;
+}
+
+void GodotConcavePolygonShape3D::_build_tree_task(void *p_tree) {
+	Tree *task_tree = static_cast<Tree *>(p_tree);
+	task_tree->try_build();
+	task_tree->unref();
+}
+
+void GodotConcavePolygonShape3D::finish_tree_tasks() {
+	List<WorkerThreadPool::TaskID> tasks;
+	{
+		MutexLock lock(Tree::tasks_mutex);
+		SWAP(tasks, Tree::tasks);
+	}
+	for (const WorkerThreadPool::TaskID &task : tasks) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+	}
+}
+
 void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_backface_collision) {
 	int src_face_count = p_faces.size();
 	if (src_face_count == 0) {
@@ -1774,24 +1895,15 @@ void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_b
 
 	const Vector3 *facesr = p_faces.ptr();
 
-	LocalVector<_BVHBuildParams::Bounds> face_bounds;
-	face_bounds.resize_uninitialized(src_face_count);
-	LocalVector<Vector3> face_centers;
-	face_centers.resize_uninitialized(src_face_count);
-	LocalVector<_BVHBuildParams::Item> bvh_items;
-	bvh_items.resize(src_face_count);
-
-	faces.resize(src_face_count);
-	Face *facesw = faces.ptrw();
-
-	vertices = p_faces;
+	Tree *new_tree = memnew(Tree);
+	new_tree->vertices = p_faces;
+	new_tree->bounds.resize_uninitialized(src_face_count);
+	_BVHBuildParams::Bounds *face_bounds = new_tree->bounds.ptr();
 
 	AABB _aabb;
 
 	for (int i = 0; i < src_face_count; i++) {
-		Face3 face(facesr[i * 3 + 0], facesr[i * 3 + 1], facesr[i * 3 + 2]);
-
-		const AABB face_aabb = face.get_aabb();
+		const AABB face_aabb = Face3(facesr[i * 3 + 0], facesr[i * 3 + 1], facesr[i * 3 + 2]).get_aabb();
 		const Vector3 face_end = face_aabb.position + face_aabb.size;
 #ifdef MATH_SSE2
 		face_bounds[i].min = _mm_setr_ps(face_aabb.position.x, face_aabb.position.y, face_aabb.position.z, 0);
@@ -1800,12 +1912,6 @@ void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_b
 		face_bounds[i].min = face_aabb.position;
 		face_bounds[i].max = face_end;
 #endif
-		face_centers[i] = face_aabb.get_center();
-		bvh_items[i].face_index = i;
-		facesw[i].indices[0] = i * 3 + 0;
-		facesw[i].indices[1] = i * 3 + 1;
-		facesw[i].indices[2] = i * 3 + 2;
-		facesw[i].normal = face.get_plane().normal;
 		if (i == 0) {
 			_aabb = face_aabb;
 		} else {
@@ -1813,14 +1919,26 @@ void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_b
 		}
 	}
 
-	bvh.resize(src_face_count * 2 - 1);
+	vertices = p_faces;
+	_set_tree(new_tree);
 
-	_BVHBuildParams params;
-	params.bounds = face_bounds.ptr();
-	params.centers = face_centers.ptr();
-	params.items = bvh_items.ptr();
-	params.nodes = bvh.ptrw();
-	_build_bvh(params, 0, src_face_count, -1);
+	// Building the tree is by far the slowest part, so other threads do it unless it's small.
+	// If it's needed before one of them has started, it's built by the thread that needs it.
+	constexpr int MIN_FACES_FOR_TASK = 512;
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (src_face_count >= MIN_FACES_FOR_TASK && pool && pool->get_thread_count() > 1) {
+		new_tree->refcount.ref();
+		const WorkerThreadPool::TaskID task = pool->add_native_task(&GodotConcavePolygonShape3D::_build_tree_task, new_tree, true);
+
+		MutexLock lock(Tree::tasks_mutex);
+		Tree::tasks.push_back(task);
+		while (!Tree::tasks.is_empty() && pool->is_task_completed(Tree::tasks.front()->get())) {
+			pool->wait_for_task_completion(Tree::tasks.front()->get());
+			Tree::tasks.pop_front();
+		}
+	} else {
+		new_tree->try_build();
+	}
 
 	backface_collision = p_backface_collision;
 
@@ -1844,6 +1962,10 @@ Variant GodotConcavePolygonShape3D::get_data() const {
 }
 
 GodotConcavePolygonShape3D::GodotConcavePolygonShape3D() {
+}
+
+GodotConcavePolygonShape3D::~GodotConcavePolygonShape3D() {
+	_set_tree(nullptr);
 }
 
 /* HEIGHT MAP SHAPE */

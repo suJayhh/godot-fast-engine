@@ -70,6 +70,8 @@ hostfxr_initialize_for_dotnet_command_line_fn hostfxr_initialize_for_dotnet_comm
 hostfxr_initialize_for_runtime_config_fn hostfxr_initialize_for_runtime_config = nullptr;
 hostfxr_get_runtime_delegate_fn hostfxr_get_runtime_delegate = nullptr;
 hostfxr_close_fn hostfxr_close = nullptr;
+hostfxr_get_runtime_property_value_fn hostfxr_get_runtime_property_value = nullptr;
+hostfxr_set_runtime_property_value_fn hostfxr_set_runtime_property_value = nullptr;
 
 #ifndef TOOLS_ENABLED
 typedef int(CORECLR_DELEGATE_CALLTYPE *coreclr_create_delegate_fn)(void *hostHandle, unsigned int domainId, const char *entryPointAssemblyName, const char *entryPointTypeName, const char *entryPointMethodName, void **delegate);
@@ -293,6 +295,14 @@ bool load_hostfxr(void *&r_hostfxr_dll_handle) {
 	ERR_FAIL_COND_V(err != OK, false);
 	hostfxr_close = (hostfxr_close_fn)symbol;
 
+	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "hostfxr_get_runtime_property_value", symbol);
+	ERR_FAIL_COND_V(err != OK, false);
+	hostfxr_get_runtime_property_value = (hostfxr_get_runtime_property_value_fn)symbol;
+
+	err = OS::get_singleton()->get_dynamic_library_symbol_handle(lib, "hostfxr_set_runtime_property_value", symbol);
+	ERR_FAIL_COND_V(err != OK, false);
+	hostfxr_set_runtime_property_value = (hostfxr_set_runtime_property_value_fn)symbol;
+
 	return (hostfxr_initialize_for_runtime_config &&
 			hostfxr_get_runtime_delegate &&
 			hostfxr_close);
@@ -361,6 +371,17 @@ bool load_coreclr(void *&r_coreclr_dll_handle) {
 }
 #endif
 
+// Has to be called before the runtime is loaded. Settings of the project and environment variables have priority.
+void set_default_runtime_properties(hostfxr_handle p_context) {
+	// Methods that are called often are compiled again with all the optimizations, but by default only after 100 ms
+	// without any new methods. Games may not have such a pause until they have finished loading.
+	const char_t *call_counting_delay = HOSTFXR_STR("System.Runtime.TieredCompilation.CallCountingDelayMs");
+	const char_t *value = nullptr;
+	if (hostfxr_get_runtime_property_value(p_context, call_counting_delay, &value) != 0 || value == nullptr) {
+		hostfxr_set_runtime_property_value(p_context, call_counting_delay, HOSTFXR_STR("0"));
+	}
+}
+
 #ifdef TOOLS_ENABLED
 load_assembly_and_get_function_pointer_fn initialize_hostfxr_for_config(const char_t *p_config_path) {
 	hostfxr_handle cxt = nullptr;
@@ -369,6 +390,8 @@ load_assembly_and_get_function_pointer_fn initialize_hostfxr_for_config(const ch
 		hostfxr_close(cxt);
 		ERR_FAIL_V_MSG(nullptr, "hostfxr_initialize_for_runtime_config failed with code: " + itos(rc));
 	}
+
+	set_default_runtime_properties(cxt);
 
 	void *load_assembly_and_get_function_pointer = nullptr;
 
@@ -407,6 +430,8 @@ load_assembly_and_get_function_pointer_fn initialize_hostfxr_self_contained(
 		hostfxr_close(cxt);
 		ERR_FAIL_V_MSG(nullptr, "hostfxr_initialize_for_dotnet_command_line failed with code: " + itos(rc));
 	}
+
+	set_default_runtime_properties(cxt);
 
 	void *load_assembly_and_get_function_pointer = nullptr;
 

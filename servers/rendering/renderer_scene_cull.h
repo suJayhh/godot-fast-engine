@@ -433,10 +433,82 @@ public:
 	struct InstancePair {
 		Instance *a = nullptr;
 		Instance *b = nullptr;
-		SelfList<InstancePair> list_a;
-		SelfList<InstancePair> list_b;
-		InstancePair() :
-				list_a(this), list_b(this) {}
+		// Where the pair is in the list of each instance. Can be higher than the actual index, see `InstancePairList`.
+		uint32_t index_a = 0;
+		uint32_t index_b = 0;
+
+		_FORCE_INLINE_ uint32_t &get_index(const Instance *p_instance) { return p_instance == a ? index_a : index_b; }
+	};
+
+	// The pairs of an instance from oldest to newest, stored together because all of them are checked each time the instance moves.
+	// Removing pairs leaves empty elements to keep the order, these are only removed when there are too many of them.
+	class InstancePairList {
+	public:
+		struct Element {
+			Instance *other = nullptr; // Null if the pair was removed.
+			InstancePair *pair = nullptr;
+			uint32_t pair_index = 0; // The index that was last stored in the pair.
+		};
+
+	private:
+		static constexpr uint32_t MAX_INDEX_DIFFERENCE = 16;
+
+		LocalVector<Element> elements;
+		uint32_t removed_count = 0;
+
+	public:
+		_FORCE_INLINE_ uint32_t size() const { return elements.size(); }
+		_FORCE_INLINE_ const Element &operator[](uint32_t p_index) const { return elements[p_index]; }
+
+		void remove_empty(const Instance *p_owner) {
+			if (removed_count <= 8 + elements.size() / 4) {
+				return;
+			}
+			uint32_t count = 0;
+			for (uint32_t i = 0; i < elements.size(); i++) {
+				if (elements[i].other == nullptr) {
+					continue;
+				}
+				Element &element = elements[count];
+				element = elements[i];
+				// Updating the pairs is slow, so only do it when they would be too far from their index to find them quickly.
+				if (element.pair_index - count > MAX_INDEX_DIFFERENCE) {
+					element.pair_index = count;
+					element.pair->get_index(p_owner) = count;
+				}
+				count++;
+			}
+			elements.resize(count);
+			removed_count = 0;
+		}
+
+		void add(const Instance *p_owner, Instance *p_other, InstancePair *p_pair) {
+			remove_empty(p_owner);
+			if (elements.size() == elements.get_capacity()) {
+				elements.reserve(MAX(8u, elements.size() * 2));
+			}
+			p_pair->get_index(p_owner) = elements.size();
+			elements.push_back({ p_other, p_pair, elements.size() });
+		}
+
+		_FORCE_INLINE_ void remove_at(uint32_t p_index) {
+			elements[p_index] = Element();
+			removed_count++;
+		}
+
+		void remove(const Instance *p_owner, InstancePair *p_pair) {
+			uint32_t index = p_pair->get_index(p_owner);
+			index = MIN(index, elements.size() - 1);
+			while (elements[index].pair != p_pair) {
+				index--;
+			}
+			remove_at(index);
+		}
+
+		void clear() {
+			elements.clear();
+			removed_count = 0;
+		}
 	};
 
 	mutable PagedAllocator<InstancePair> pair_allocator;
@@ -446,7 +518,20 @@ public:
 	};
 
 	struct Instance {
+		// These are used for each instance that is found when pairing or culling, so keep them together.
 		RSE::InstanceType base_type;
+		uint32_t layer_mask;
+		AABB transformed_aabb;
+		uint64_t pair_check;
+		InstanceBaseData *base_data = nullptr;
+		// Fit in 32 bits.
+		bool mirror : 1;
+		bool receive_shadows : 1;
+		bool visible : 1;
+		bool baked_light : 1; // This flag is only to know if it actually did use baked light.
+		bool dynamic_gi : 1; // Same as above for dynamic objects.
+		bool redraw_if_visible : 1;
+
 		RID base;
 
 		RID skeleton;
@@ -467,15 +552,6 @@ public:
 
 		RSE::ShadowCastingSetting cast_shadows;
 
-		uint32_t layer_mask;
-		// Fit in 32 bits.
-		bool mirror : 1;
-		bool receive_shadows : 1;
-		bool visible : 1;
-		bool baked_light : 1; // This flag is only to know if it actually did use baked light.
-		bool dynamic_gi : 1; // Same as above for dynamic objects.
-		bool redraw_if_visible : 1;
-
 		Instance *lightmap = nullptr;
 		Rect2 lightmap_uv_scale;
 		int lightmap_slice_index;
@@ -483,7 +559,6 @@ public:
 		Vector<Color> lightmap_sh; //spherical harmonic
 
 		AABB aabb;
-		AABB transformed_aabb;
 		AABB prev_transformed_aabb;
 
 		InstanceUniforms instance_uniforms;
@@ -527,10 +602,7 @@ public:
 
 		uint64_t version; // changes to this, and changes to base increase version
 
-		InstanceBaseData *base_data = nullptr;
-
-		SelfList<InstancePair>::List pairs;
-		uint64_t pair_check;
+		InstancePairList pairs;
 
 		DependencyTracker dependency_tracker;
 
@@ -893,20 +965,27 @@ public:
 			}
 
 			// Most of the pairs are usually the same as before, so these are left as they are.
-			SelfList<InstancePair> *E = instance->pairs.first();
-			while (E) {
-				InstancePair *pair = E->self();
-				E = E->next();
-				Instance *other_instance = instance == pair->a ? pair->b : pair->a;
+			for (uint32_t i = instance->pairs.size(); i-- > 0;) {
+				if (likely(i >= 8)) {
+					prefetch_read(instance->pairs[i - 8].other);
+				}
+				Instance *other_instance = instance->pairs[i].other;
+				if (other_instance == nullptr) {
+					continue;
+				}
 				if (other_instance->pair_check != pair_pass) {
 					//unpaired
 					_instance_unpair(instance, other_instance);
+					InstancePair *pair = instance->pairs[i].pair;
+					other_instance->pairs.remove(other_instance, pair);
+					instance->pairs.remove_at(i);
 					pair_allocator->free(pair);
 				} else {
 					//kept
 					other_instance->pair_check = 0; // if kept, then put pair check to zero, so we can distinguish with the newly added ones
 				}
 			}
+			instance->pairs.remove_empty(instance);
 
 			for (uint32_t i = instances_found->size(); i-- > 0;) {
 				Instance *other_instance = (*instances_found)[i];
@@ -917,8 +996,8 @@ public:
 					InstancePair *pair = pair_allocator->alloc();
 					pair->a = instance;
 					pair->b = other_instance;
-					pair->a->pairs.add(&pair->list_a);
-					pair->b->pairs.add(&pair->list_b);
+					instance->pairs.add(instance, other_instance, pair);
+					other_instance->pairs.add(other_instance, instance, pair);
 				}
 			}
 			instances_found->clear();

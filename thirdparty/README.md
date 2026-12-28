@@ -1104,6 +1104,7 @@ Patches:
 
 - `0001-zero-size-for-sc-sized-arrays.patch` ([GH-94985](https://github.com/godotengine/godot/pull/94985))
 - `0002-spirv-headers.patch` ([GH-111452](https://github.com/godotengine/godot/pull/111452))
+- `0003-index-nodes-by-id.patch` (finds nodes by their result ID with an index, instead of searching all nodes)
 
 
 ## swappy-frame-pacing
