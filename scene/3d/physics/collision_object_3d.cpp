@@ -679,10 +679,12 @@ void CollisionObject3D::shape_owner_remove_shape(uint32_t p_owner, int p_shape) 
 
 	shapes[p_owner].shapes.remove_at(p_shape);
 
-	for (KeyValue<uint32_t, ShapeData> &E : shapes) {
-		for (int i = 0; i < E.value.shapes.size(); i++) {
-			if (E.value.shapes[i].index > index_to_remove) {
-				E.value.shapes.write[i].index -= 1;
+	if (index_to_remove < total_subshapes - 1) { // Otherwise it was the last one.
+		for (KeyValue<uint32_t, ShapeData> &E : shapes) {
+			for (int i = 0; i < E.value.shapes.size(); i++) {
+				if (E.value.shapes[i].index > index_to_remove) {
+					E.value.shapes.write[i].index -= 1;
+				}
 			}
 		}
 	}

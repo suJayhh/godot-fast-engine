@@ -808,6 +808,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 	}
 
 	mesh->aabb = aabb;
+	skeleton_aabb_update_count++;
 	mesh->skeleton_aabb_version = skeleton->version;
 	return aabb;
 }

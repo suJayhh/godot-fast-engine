@@ -1,0 +1,163 @@
+diff --git a/thirdparty/misc/polypartition.cpp b/thirdparty/misc/polypartition.cpp
+index a725125..71eeaa1 100644
+--- a/thirdparty/misc/polypartition.cpp
++++ b/thirdparty/misc/polypartition.cpp
+@@ -26,6 +26,7 @@
+ #include <math.h>
+ #include <string.h>
+ #include <algorithm>
++#include <vector>
+ 
+ TPPLPoly::TPPLPoly() {
+   hole = false;
+@@ -536,6 +537,78 @@ int TPPLPartition::Triangulate_EC(TPPLPolyList *inpolys, TPPLPolyList *triangles
+   return 1;
+ }
+ 
++// Finds the triangles that have a given edge, in the order of the list.
++class TriangleEdges {
++  struct Edge {
++    TPPLPoint p1, p2;
++    TPPLPolyList::Element *triangle; // NULL after it was merged.
++    long next;
++  };
++
++  std::vector<Edge> edges; // Three per triangle.
++  std::vector<long> first;
++
++  size_t Hash(const TPPLPoint &p1, const TPPLPoint &p2) const {
++    // Adding zero makes a negative zero positive, as they're equal.
++    const double values[4] = { p1.x + 0.0, p1.y + 0.0, p2.x + 0.0, p2.y + 0.0 };
++    uint64_t bits[4];
++    memcpy(bits, values, sizeof(bits));
++    uint64_t hash = 0;
++    for (int i = 0; i < 4; i++) {
++      hash = (hash ^ bits[i]) * 0x9E3779B97F4A7C15ull;
++      hash ^= hash >> 32;
++    }
++    return (size_t)hash & (first.size() - 1);
++  }
++
++  public:
++  TriangleEdges(TPPLPolyList &triangles) {
++    edges.reserve(triangles.size() * 3);
++    size_t size = 16;
++    while (size < (size_t)triangles.size() * 3) {
++      size *= 2;
++    }
++    first.resize(size, -1);
++
++    for (TPPLPolyList::Element *iter = triangles.front(); iter; iter = iter->next()) {
++      for (long i = 0; i < 3; i++) {
++        Edge edge;
++        edge.p1 = iter->get().GetPoint(i);
++        edge.p2 = iter->get().GetPoint((i + 1) % 3);
++        edge.triangle = iter;
++        edge.next = -1;
++        edges.push_back(edge);
++      }
++    }
++    for (long i = (long)edges.size() - 1; i >= 0; i--) {
++      long &head = first[Hash(edges[i].p1, edges[i].p2)];
++      edges[i].next = head;
++      head = i;
++    }
++  }
++
++  // Returns the first edge from p1 to p2 of a triangle with at least the given index, or -1.
++  long Find(const TPPLPoint &p1, const TPPLPoint &p2, long min_triangle) const {
++    for (long i = first[Hash(p1, p2)]; i >= 0; i = edges[i].next) {
++      const Edge &edge = edges[i];
++      if (i >= min_triangle * 3 && edge.triangle && edge.p1.x == p1.x && edge.p1.y == p1.y && edge.p2.x == p2.x && edge.p2.y == p2.y) {
++        return i;
++      }
++    }
++    return -1;
++  }
++
++  TPPLPolyList::Element *GetTriangle(long index) const {
++    return edges[index * 3].triangle;
++  }
++
++  void Remove(long index) {
++    for (long i = 0; i < 3; i++) {
++      edges[index * 3 + i].triangle = NULL;
++    }
++  }
++};
++
+ int TPPLPartition::ConvexPartition_HM(TPPLPoly *poly, TPPLPolyList *parts) {
+   if (!poly->Valid()) {
+     return 0;
+@@ -547,7 +620,7 @@ int TPPLPartition::ConvexPartition_HM(TPPLPoly *poly, TPPLPolyList *parts) {
+   TPPLPoly newpoly;
+   TPPLPoint d1, d2, p1, p2, p3;
+   long i11, i12, i21, i22, i13, i23, j, k;
+-  bool isdiagonal;
++  long index1, numtriangles, edge;
+   long numreflex;
+ 
+   // Check if the poly is already convex.
+@@ -577,39 +650,29 @@ int TPPLPartition::ConvexPartition_HM(TPPLPoly *poly, TPPLPolyList *parts) {
+     return 0;
+   }
+ 
+-  for (iter1 = triangles.front(); iter1; iter1 = iter1->next()) {
++  numtriangles = triangles.size();
++  TriangleEdges edges(triangles);
++
++  for (index1 = 0; index1 < numtriangles; index1++) {
++    iter1 = edges.GetTriangle(index1);
++    if (!iter1) {
++      continue; // Merged with a previous one.
++    }
+     poly1 = &(iter1->get());
+     for (i11 = 0; i11 < poly1->GetNumPoints(); i11++) {
+       d1 = poly1->GetPoint(i11);
+       i12 = (i11 + 1) % (poly1->GetNumPoints());
+       d2 = poly1->GetPoint(i12);
+ 
+-      isdiagonal = false;
+-      for (iter2 = iter1; iter2; iter2 = iter2->next()) {
+-        if (iter1 == iter2) {
+-          continue;
+-        }
+-        poly2 = &(iter2->get());
+-
+-        for (i21 = 0; i21 < poly2->GetNumPoints(); i21++) {
+-          if ((d2.x != poly2->GetPoint(i21).x) || (d2.y != poly2->GetPoint(i21).y)) {
+-            continue;
+-          }
+-          i22 = (i21 + 1) % (poly2->GetNumPoints());
+-          if ((d1.x != poly2->GetPoint(i22).x) || (d1.y != poly2->GetPoint(i22).y)) {
+-            continue;
+-          }
+-          isdiagonal = true;
+-          break;
+-        }
+-        if (isdiagonal) {
+-          break;
+-        }
+-      }
+-
+-      if (!isdiagonal) {
++      // Only the current polygon is ever changed, so the ones after it are still triangles.
++      edge = edges.Find(d2, d1, index1 + 1);
++      if (edge < 0) {
+         continue;
+       }
++      iter2 = edges.GetTriangle(edge / 3);
++      poly2 = &(iter2->get());
++      i21 = edge % 3;
++      i22 = (i21 + 1) % (poly2->GetNumPoints());
+ 
+       p2 = poly1->GetPoint(i11);
+       if (i11 == 0) {
+@@ -658,6 +721,7 @@ int TPPLPartition::ConvexPartition_HM(TPPLPoly *poly, TPPLPolyList *parts) {
+         k++;
+       }
+ 
++      edges.Remove(edge / 3);
+       triangles.erase(iter2);
+       iter1->get() = newpoly;
+       poly1 = &(iter1->get());
