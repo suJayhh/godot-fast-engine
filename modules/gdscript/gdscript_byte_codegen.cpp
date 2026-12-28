@@ -1760,7 +1760,14 @@ void GDScriptByteCodeGenerator::write_call_method_bind_validated(const Address &
 	}
 
 	// The target of a method which doesn't return anything is only set to null, if there's one.
-	CallTarget ct = has_return ? get_call_target(p_target, return_type) : CallTarget(p_target, false, this);
+	// This isn't a conditional expression because MSVC would copy the result, which isn't allowed.
+	const auto get_target = [&]() -> CallTarget {
+		if (has_return) {
+			return get_call_target(p_target, return_type);
+		}
+		return CallTarget(p_target, false, this);
+	};
+	CallTarget ct = get_target();
 
 	if (has_return) {
 		Variant::Type temp_type = temporaries[ct.target.address].type;
