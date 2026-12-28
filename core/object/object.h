@@ -413,8 +413,10 @@ private:
 	struct SignalData {
 		struct Slot {
 			int reference_count = 0;
+			bool in_target = false; // Whether it's in the list of incoming connections of the target.
 			Connection conn;
-			List<Connection>::Element *cE = nullptr;
+			Slot *previous_incoming = nullptr;
+			Slot *next_incoming = nullptr;
 		};
 
 		MethodInfo user;
@@ -434,7 +436,15 @@ private:
 	_FORCE_INLINE_ bool _is_signal_unused(const StringName &p_name) const {
 		return !(signal_filter.load(std::memory_order_relaxed) & _get_signal_filter_bit(p_name));
 	}
-	List<Connection> connections;
+	// The connections to this object. The slots belong to the objects that have the signals, and their addresses don't change.
+	struct IncomingConnections {
+		SignalData::Slot *first = nullptr;
+		SignalData::Slot *last = nullptr;
+
+		void push_back(SignalData::Slot *p_slot);
+		void erase(SignalData::Slot *p_slot);
+	};
+	IncomingConnections connections;
 #ifdef DEBUG_ENABLED
 	SafeRefCount _lock_index;
 #endif // DEBUG_ENABLED

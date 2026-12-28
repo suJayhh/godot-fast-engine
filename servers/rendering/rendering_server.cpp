@@ -386,20 +386,20 @@ static void _copy_elements(const void *p_src, uint32_t p_src_stride, uint8_t *p_
 // The functions below encode four vertices at once. They do the same operations as `Vector3::octahedron_encode()`
 // and `Vector3::octahedron_tangent_encode()` in the same order, the results are exactly the same.
 
-struct Vector3x4 {
+struct SurfaceVector3x4 {
 	__m128 x;
 	__m128 y;
 	__m128 z;
 };
 
-static _FORCE_INLINE_ Vector3x4 _load_vector3x4(const Vector3 *p_vectors) {
+static _FORCE_INLINE_ SurfaceVector3x4 _load_surface_vector3x4(const Vector3 *p_vectors) {
 	const float *src = &p_vectors->x;
 	const __m128 a = _mm_loadu_ps(src); // x0, y0, z0, x1
 	const __m128 b = _mm_loadu_ps(src + 4); // y1, z1, x2, y2
 	const __m128 c = _mm_loadu_ps(src + 8); // z2, x3, y3, z3
 	const __m128 yz01 = _mm_shuffle_ps(a, b, _MM_SHUFFLE(1, 0, 2, 1));
 	const __m128 xy23 = _mm_shuffle_ps(b, c, _MM_SHUFFLE(2, 1, 3, 2));
-	Vector3x4 ret;
+	SurfaceVector3x4 ret;
 	ret.x = _mm_shuffle_ps(a, xy23, _MM_SHUFFLE(2, 0, 3, 0));
 	ret.y = _mm_shuffle_ps(yz01, xy23, _MM_SHUFFLE(3, 1, 2, 0));
 	ret.z = _mm_shuffle_ps(yz01, c, _MM_SHUFFLE(3, 0, 3, 1));
@@ -410,7 +410,7 @@ static _FORCE_INLINE_ __m128 _select_x4(__m128 p_mask, __m128 p_true, __m128 p_f
 	return _mm_or_ps(_mm_and_ps(p_mask, p_true), _mm_andnot_ps(p_mask, p_false));
 }
 
-static _FORCE_INLINE_ bool _is_finite_x4(const Vector3x4 &p_v) {
+static _FORCE_INLINE_ bool _is_finite_x4(const SurfaceVector3x4 &p_v) {
 	// Subtracting a value from itself results in NaN if it's not finite.
 	const __m128 xy = _mm_cmpord_ps(_mm_sub_ps(p_v.x, p_v.x), _mm_sub_ps(p_v.y, p_v.y));
 	const __m128 z = _mm_sub_ps(p_v.z, p_v.z);
@@ -418,18 +418,18 @@ static _FORCE_INLINE_ bool _is_finite_x4(const Vector3x4 &p_v) {
 }
 
 // Must only be used with finite values.
-static _FORCE_INLINE_ Vector3x4 _normalize_x4(const Vector3x4 &p_v) {
+static _FORCE_INLINE_ SurfaceVector3x4 _normalize_x4(const SurfaceVector3x4 &p_v) {
 	const __m128 length_squared = _mm_add_ps(_mm_add_ps(_mm_mul_ps(p_v.x, p_v.x), _mm_mul_ps(p_v.y, p_v.y)), _mm_mul_ps(p_v.z, p_v.z));
 	const __m128 is_zero = _mm_cmpeq_ps(length_squared, _mm_setzero_ps());
 	const __m128 length = _mm_sqrt_ps(length_squared);
-	Vector3x4 ret;
+	SurfaceVector3x4 ret;
 	ret.x = _mm_andnot_ps(is_zero, _mm_div_ps(p_v.x, length));
 	ret.y = _mm_andnot_ps(is_zero, _mm_div_ps(p_v.y, length));
 	ret.z = _mm_andnot_ps(is_zero, _mm_div_ps(p_v.z, length));
 	return ret;
 }
 
-static _FORCE_INLINE_ void _octahedron_encode_x4(const Vector3x4 &p_v, __m128 &r_x, __m128 &r_y) {
+static _FORCE_INLINE_ void _octahedron_encode_x4(const SurfaceVector3x4 &p_v, __m128 &r_x, __m128 &r_y) {
 	const __m128 zero = _mm_setzero_ps();
 	const __m128 one = _mm_set1_ps(1.0f);
 	const __m128 minus_one = _mm_set1_ps(-1.0f);
@@ -458,7 +458,7 @@ static _FORCE_INLINE_ __m128i _pack_unorm16_x4(__m128 p_x, __m128 p_y) {
 	return _mm_or_si128(_mm_and_si128(x, _mm_set1_epi32(0xFFFF)), _mm_slli_epi32(y, 16));
 }
 
-static _FORCE_INLINE_ __m128i _encode_tangents_x4(const Vector3x4 &p_tangents, __m128 p_signs) {
+static _FORCE_INLINE_ __m128i _encode_tangents_x4(const SurfaceVector3x4 &p_tangents, __m128 p_signs) {
 	__m128 x;
 	__m128 y;
 	_octahedron_encode_x4(p_tangents, x, y);
@@ -504,7 +504,7 @@ static void _encode_normals(const Vector3 *p_normals, uint8_t *p_dst, uint32_t p
 	for (; i + 4 <= p_count; i += 4) {
 		__m128 x;
 		__m128 y;
-		_octahedron_encode_x4(_load_vector3x4(p_normals + i), x, y);
+		_octahedron_encode_x4(_load_surface_vector3x4(p_normals + i), x, y);
 		p_dst = _store_x4(_pack_unorm16_x4(x, y), p_dst, p_stride);
 	}
 #endif
@@ -524,7 +524,7 @@ static void _encode_tangents(const float *p_tangents, uint8_t *p_dst, uint32_t p
 	int i = 0;
 #ifdef MATH_SSE2
 	for (; i + 4 <= p_count; i += 4) {
-		Vector3x4 tangents;
+		SurfaceVector3x4 tangents;
 		tangents.x = _mm_loadu_ps(p_tangents + i * 4);
 		tangents.y = _mm_loadu_ps(p_tangents + i * 4 + 4);
 		tangents.z = _mm_loadu_ps(p_tangents + i * 4 + 8);
@@ -550,11 +550,11 @@ static void _encode_generated_tangents(const Vector3 *p_normals, uint8_t *p_dst,
 #ifdef MATH_SSE2
 	const __m128 sign_bit = _mm_set1_ps(-0.0f);
 	for (; i + 4 <= p_count; i += 4) {
-		const Vector3x4 n = _load_vector3x4(p_normals + i);
+		const SurfaceVector3x4 n = _load_surface_vector3x4(p_normals + i);
 		if (_is_finite_x4(n)) {
-			const Vector3x4 normalized = _normalize_x4(n);
+			const SurfaceVector3x4 normalized = _normalize_x4(n);
 			const __m128 minus_x = _mm_xor_ps(n.x, sign_bit);
-			Vector3x4 tangents;
+			SurfaceVector3x4 tangents;
 			tangents.x = _mm_sub_ps(_mm_mul_ps(minus_x, normalized.z), _mm_mul_ps(n.y, normalized.y));
 			tangents.y = _mm_sub_ps(_mm_mul_ps(n.y, normalized.x), _mm_mul_ps(n.z, normalized.z));
 			tangents.z = _mm_sub_ps(_mm_mul_ps(n.z, normalized.y), _mm_mul_ps(minus_x, normalized.x));

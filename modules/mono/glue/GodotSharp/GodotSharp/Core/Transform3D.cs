@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.ComponentModel;
 
@@ -452,6 +453,25 @@ namespace Godot
         }
 
         /// <summary>
+        /// Returns the lowest and the highest result of <c>origin + row.Dot(point)</c>
+        /// for all points between <paramref name="min"/> and <paramref name="max"/>.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static (real_t, real_t) AddTransformedRange(Vector3 row, Vector3 min, Vector3 max, real_t origin)
+        {
+            real_t ex = row.X * min.X;
+            real_t fx = row.X * max.X;
+            real_t ey = row.Y * min.Y;
+            real_t fy = row.Y * max.Y;
+            real_t ez = row.Z * min.Z;
+            real_t fz = row.Z * max.Z;
+            return (
+                origin + (ex < fx ? ex : fx) + (ey < fy ? ey : fy) + (ez < fz ? ez : fz),
+                origin + (ex < fx ? fx : ex) + (ey < fy ? fy : ey) + (ez < fz ? fz : ez)
+            );
+        }
+
+        /// <summary>
         /// Returns an AABB transformed (multiplied) by the transformation matrix.
         /// </summary>
         /// <param name="transform">The transformation to apply.</param>
@@ -464,24 +484,9 @@ namespace Godot
 
             Vector3 tmin = transform.Origin;
             Vector3 tmax = transform.Origin;
-            for (int i = 0; i < 3; i++)
-            {
-                for (int j = 0; j < 3; j++)
-                {
-                    real_t e = transform.Basis[j][i] * min[j];
-                    real_t f = transform.Basis[j][i] * max[j];
-                    if (e < f)
-                    {
-                        tmin[i] += e;
-                        tmax[i] += f;
-                    }
-                    else
-                    {
-                        tmin[i] += f;
-                        tmax[i] += e;
-                    }
-                }
-            }
+            (tmin.X, tmax.X) = AddTransformedRange(transform.Basis.Row0, min, max, tmin.X);
+            (tmin.Y, tmax.Y) = AddTransformedRange(transform.Basis.Row1, min, max, tmin.Y);
+            (tmin.Z, tmax.Z) = AddTransformedRange(transform.Basis.Row2, min, max, tmin.Z);
 
             return new Aabb(tmin, tmax - tmin);
         }
