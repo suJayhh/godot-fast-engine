@@ -186,6 +186,11 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 				threads[i].signaled = true;
 			}
 		}
+
+		if (p_task->detached) {
+			tasks.erase(p_task->self);
+			task_allocator.free(p_task);
+		}
 	}
 
 #ifdef THREADS_ENABLED
@@ -511,6 +516,21 @@ Error WorkerThreadPool::wait_for_task_completion(TaskID p_task_id) {
 
 	task_mutex.unlock();
 	return OK;
+}
+
+void WorkerThreadPool::detach_task(TaskID p_task_id) {
+	MutexLock lock(task_mutex);
+	Task **taskp = tasks.getptr(p_task_id);
+	ERR_FAIL_NULL_MSG(taskp, "Invalid Task ID");
+	Task *task = *taskp;
+	ERR_FAIL_COND_MSG(task->waiting_pool > 0 || task->waiting_user > 0, "A task can't be detached while it's being waited for.");
+
+	if (task->completed) {
+		tasks.erase(p_task_id);
+		task_allocator.free(task);
+	} else {
+		task->detached = true;
+	}
 }
 
 void WorkerThreadPool::_lock_unlockable_mutexes() {

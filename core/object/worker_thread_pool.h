@@ -84,6 +84,7 @@ private:
 		bool completed : 1;
 		bool pending_notify_yield_over : 1;
 		bool is_pump_task : 1;
+		bool detached : 1; // Frees itself.
 		Group *group = nullptr;
 		SelfList<Task> task_elem;
 		uint32_t waiting_pool = 0;
@@ -97,6 +98,7 @@ private:
 				completed(false),
 				pending_notify_yield_over(false),
 				is_pump_task(false),
+				detached(false),
 				task_elem(this) {}
 	};
 
@@ -254,6 +256,7 @@ public:
 
 	bool is_task_completed(TaskID p_task_id) const;
 	Error wait_for_task_completion(TaskID p_task_id);
+	void detach_task(TaskID p_task_id); // The task frees itself, so nobody has to wait for it. The ID isn't valid anymore.
 
 	void yield();
 	void notify_yield_over(TaskID p_task_id);

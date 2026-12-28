@@ -35,6 +35,7 @@ TEST_FORCE_LINK(test_worker_thread_pool)
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/os/semaphore.h"
 
 namespace TestWorkerThreadPool {
 
@@ -86,6 +87,42 @@ static void static_callable_group_test(uint32_t p_index) {
 	counter[p_index].increment();
 	counter[0].sub(2);
 }
+static void static_detached_test(void *p_arg) {
+	static_cast<Semaphore *>(p_arg)->post();
+}
+
+TEST_CASE("[WorkerThreadPool] Tasks nobody waits for free themselves") {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	Semaphore done;
+	const int count = 1000;
+	bool all_freed = true;
+	LocalVector<WorkerThreadPool::TaskID> tasks;
+	for (int i = 0; i < count; i++) {
+		tasks.push_back(pool->add_native_task(static_detached_test, &done, i % 2 == 0));
+		if (i % 3 == 0) {
+			// This one is likely to have finished already.
+			while (!pool->is_task_completed(tasks[i])) {
+				OS::get_singleton()->delay_usec(1);
+			}
+		}
+		pool->detach_task(tasks[i]);
+	}
+	for (int i = 0; i < count; i++) {
+		done.wait();
+	}
+
+	// The last ones could still be about to end.
+	WorkerThreadPool::GroupID group = pool->add_native_group_task([](void *, uint32_t) { OS::get_singleton()->delay_usec(1000); }, nullptr, pool->get_thread_count() * 2, -1, true);
+	pool->wait_for_group_task_completion(group);
+	ERR_PRINT_OFF;
+	for (WorkerThreadPool::TaskID task : tasks) {
+		all_freed &= pool->wait_for_task_completion(task) == ERR_INVALID_PARAMETER;
+	}
+	ERR_PRINT_ON;
+	CHECK(all_freed);
+	CHECK_FALSE(done.try_wait()); // None of them ran more than once.
+}
+
 TEST_CASE("[WorkerThreadPool] Process elements using group tasks") {
 	for (int iterations = 0; iterations < 500; iterations++) {
 		const int count = Math::pow(2.0f, Math::random(0.0f, 5.0f));
