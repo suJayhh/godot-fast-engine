@@ -82,6 +82,7 @@ private:
 	SceneReplicationInterface *multiplayer_replicator = nullptr;
 
 	Vector<uint8_t> packet_cache;
+	LocalVector<int> targets_cache; // Only to reuse its memory.
 
 	HashMap<ObjectID, RPCConfigCache> rpc_cache;
 
