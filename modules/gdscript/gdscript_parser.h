@@ -375,7 +375,7 @@ public:
 
 		DataType datatype;
 
-		virtual DataType get_datatype() const { return datatype; }
+		virtual const DataType &get_datatype() const { return datatype; }
 		virtual void set_datatype(const DataType &p_datatype) { datatype = p_datatype; }
 
 		virtual bool is_expression() const { return false; }

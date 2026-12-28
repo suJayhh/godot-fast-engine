@@ -79,8 +79,6 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	GDScriptFunction *function = nullptr;
 
 	Vector<int> opcodes;
-	List<RBMap<StringName, int>> stack_id_stack;
-	RBMap<StringName, int> stack_identifiers;
 	List<int> stack_identifiers_counts;
 	RBMap<StringName, int> local_constants;
 
@@ -193,7 +191,6 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 		if (locals.size() > max_locals) {
 			max_locals = locals.size();
 		}
-		stack_identifiers[p_id] = p_stackpos;
 		if (GDScriptLanguage::get_singleton()->should_track_locals()) {
 			block_identifiers[p_id] = p_stackpos;
 			GDScriptFunction::StackDebug sd;
@@ -207,7 +204,6 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 
 	void push_stack_identifiers() {
 		stack_identifiers_counts.push_back(locals.size());
-		stack_id_stack.push_back(stack_identifiers);
 		if (GDScriptLanguage::get_singleton()->should_track_locals()) {
 			RBMap<StringName, int> block_ids(block_identifiers);
 			block_identifier_stack.push_back(block_ids);
@@ -218,8 +214,6 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	void pop_stack_identifiers() {
 		int current_locals = stack_identifiers_counts.back()->get();
 		stack_identifiers_counts.pop_back();
-		stack_identifiers = stack_id_stack.back()->get();
-		stack_id_stack.pop_back();
 #ifdef DEBUG_ENABLED
 		if (!used_temporaries.is_empty()) {
 			ERR_PRINT("Leaving block with non-zero temporary variables: " + itos(used_temporaries.size()));

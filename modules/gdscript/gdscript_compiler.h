@@ -79,19 +79,42 @@ class GDScriptCompiler {
 		GDScriptCodeGenerator *generator = nullptr;
 		HashMap<StringName, GDScriptCodeGenerator::Address> parameters;
 		HashMap<StringName, GDScriptCodeGenerator::Address> locals;
-		List<HashMap<StringName, GDScriptCodeGenerator::Address>> locals_stack;
+		// What was changed in `locals` since each of the current blocks started, to undo it when they end.
+		struct PreviousLocal {
+			StringName name;
+			GDScriptCodeGenerator::Address address;
+			bool existed = false;
+		};
+		LocalVector<PreviousLocal> previous_locals;
+		LocalVector<uint32_t> block_starts;
 		bool is_static = false;
+
+		void set_local(const StringName &p_name, const GDScriptCodeGenerator::Address &p_address) {
+			PreviousLocal previous;
+			previous.name = p_name;
+			GDScriptCodeGenerator::Address *existing = locals.getptr(p_name);
+			if (existing) {
+				previous.existed = true;
+				previous.address = *existing;
+				*existing = p_address;
+			} else {
+				locals.insert(p_name, p_address);
+			}
+			previous_locals.push_back(previous);
+		}
 
 		GDScriptCodeGenerator::Address add_local(const StringName &p_name, const GDScriptDataType &p_type) {
 			uint32_t addr = generator->add_local(p_name, p_type);
-			locals[p_name] = GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::LOCAL_VARIABLE, addr, p_type);
-			return locals[p_name];
+			const GDScriptCodeGenerator::Address address(GDScriptCodeGenerator::Address::LOCAL_VARIABLE, addr, p_type);
+			set_local(p_name, address);
+			return address;
 		}
 
 		GDScriptCodeGenerator::Address add_local_constant(const StringName &p_name, const Variant &p_value) {
 			uint32_t addr = generator->add_local_constant(p_name, p_value);
-			locals[p_name] = GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::CONSTANT, addr);
-			return locals[p_name];
+			const GDScriptCodeGenerator::Address address(GDScriptCodeGenerator::Address::CONSTANT, addr);
+			set_local(p_name, address);
+			return address;
 		}
 
 		GDScriptCodeGenerator::Address add_temporary(const GDScriptDataType &p_type = GDScriptDataType()) {
@@ -129,14 +152,22 @@ class GDScriptCompiler {
 		}
 
 		void start_block() {
-			HashMap<StringName, GDScriptCodeGenerator::Address> old_locals(locals);
-			locals_stack.push_back(old_locals);
+			block_starts.push_back(previous_locals.size());
 			generator->start_block();
 		}
 
 		void end_block() {
-			locals = locals_stack.back()->get();
-			locals_stack.pop_back();
+			const uint32_t block_start = block_starts[block_starts.size() - 1];
+			for (uint32_t i = previous_locals.size(); i > block_start; i--) {
+				const PreviousLocal &previous = previous_locals[i - 1];
+				if (previous.existed) {
+					locals[previous.name] = previous.address;
+				} else {
+					locals.erase(previous.name);
+				}
+			}
+			previous_locals.resize(block_start);
+			block_starts.resize(block_starts.size() - 1);
 			generator->end_block();
 		}
 	};
