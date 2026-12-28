@@ -99,38 +99,6 @@ public:
 
 		return false;
 	}
-
-	// Same, but projecting the extents of the bounds to the normals like `AABB::project_range_in_plane()` does.
-	_ALWAYS_INLINE_ bool is_projection_outside(const float *p_bounds) const {
-		const float half_extent_x = (p_bounds[3] - p_bounds[0]) * 0.5f;
-		const float half_extent_y = (p_bounds[4] - p_bounds[1]) * 0.5f;
-		const float half_extent_z = (p_bounds[5] - p_bounds[2]) * 0.5f;
-		const __m128 center_x = _mm_set1_ps(p_bounds[0] + half_extent_x);
-		const __m128 center_y = _mm_set1_ps(p_bounds[1] + half_extent_y);
-		const __m128 center_z = _mm_set1_ps(p_bounds[2] + half_extent_z);
-		const __m128 half_extents_x = _mm_set1_ps(half_extent_x);
-		const __m128 half_extents_y = _mm_set1_ps(half_extent_y);
-		const __m128 half_extents_z = _mm_set1_ps(half_extent_z);
-		const __m128 sign = _mm_set1_ps(-0.0f);
-
-		for (uint32_t i = 0; i < group_count; i++) {
-			const Group &group = groups[i];
-			const __m128 normal_x = _mm_loadu_ps(group.normal_x);
-			const __m128 normal_y = _mm_loadu_ps(group.normal_y);
-			const __m128 normal_z = _mm_loadu_ps(group.normal_z);
-
-			const __m128 length = _mm_add_ps(
-					_mm_add_ps(_mm_mul_ps(_mm_andnot_ps(sign, normal_x), half_extents_x), _mm_mul_ps(_mm_andnot_ps(sign, normal_y), half_extents_y)),
-					_mm_mul_ps(_mm_andnot_ps(sign, normal_z), half_extents_z));
-			const __m128 dot = _mm_add_ps(_mm_add_ps(_mm_mul_ps(normal_x, center_x), _mm_mul_ps(normal_y, center_y)), _mm_mul_ps(normal_z, center_z));
-			const __m128 distance = _mm_sub_ps(dot, _mm_loadu_ps(group.d));
-			if (_mm_movemask_ps(_mm_cmpgt_ps(_mm_sub_ps(distance, length), _mm_setzero_ps()))) {
-				return true;
-			}
-		}
-
-		return false;
-	}
 };
 
 #endif // MATH_SSE2
