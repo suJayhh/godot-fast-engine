@@ -1,0 +1,109 @@
+diff --git a/thirdparty/spirv-reflect/spirv_reflect.c b/thirdparty/spirv-reflect/spirv_reflect.c
+index cca1f68..186c921 100644
+--- a/thirdparty/spirv-reflect/spirv_reflect.c
++++ b/thirdparty/spirv-reflect/spirv_reflect.c
+@@ -215,6 +215,9 @@ typedef struct SpvReflectPrvParser {
+   const char*                     source_embedded;
+   size_t                          node_count;
+   SpvReflectPrvNode*              nodes;
++  // For each result ID, the index of the first node that has it plus one, or zero
++  uint32_t                        node_index_count;
++  uint32_t*                       node_indices;
+   uint32_t                        entry_point_count;
+   uint32_t                        capability_count;
+   uint32_t                        function_count;
+@@ -511,6 +514,11 @@ static bool IsSpecConstant(const SpvReflectPrvNode* p_node) {
+ }
+ 
+ static SpvReflectPrvNode* FindNode(SpvReflectPrvParser* p_parser, uint32_t result_id) {
++  if (result_id != 0 && result_id < p_parser->node_index_count) {
++    const uint32_t node_index = p_parser->node_indices[result_id];
++    return node_index != 0 ? &(p_parser->nodes[node_index - 1]) : NULL;
++  }
++
+   SpvReflectPrvNode* p_node = NULL;
+   for (size_t i = 0; i < p_parser->node_count; ++i) {
+     SpvReflectPrvNode* p_elem = &(p_parser->nodes[i]);
+@@ -522,6 +530,30 @@ static SpvReflectPrvNode* FindNode(SpvReflectPrvParser* p_parser, uint32_t resul
+   return p_node;
+ }
+ 
++// Must be called after setting the result ID of a node
++static void IndexNode(SpvReflectPrvParser* p_parser, const SpvReflectPrvNode* p_node) {
++  if (p_node->result_id < p_parser->node_index_count) {
++    const uint32_t node_index = (uint32_t)(p_node - p_parser->nodes) + 1;
++    uint32_t* p_index = &(p_parser->node_indices[p_node->result_id]);
++    if (*p_index == 0 || *p_index > node_index) {
++      *p_index = node_index;
++    }
++  }
++}
++
++// Must be called after clearing the result ID of a node
++static void ReindexNodes(SpvReflectPrvParser* p_parser, uint32_t result_id) {
++  if (result_id < p_parser->node_index_count) {
++    p_parser->node_indices[result_id] = 0;
++    for (size_t i = 0; i < p_parser->node_count; ++i) {
++      if (p_parser->nodes[i].result_id == result_id) {
++        p_parser->node_indices[result_id] = (uint32_t)i + 1;
++        break;
++      }
++    }
++  }
++}
++
+ static SpvReflectTypeDescription* FindType(SpvReflectShaderModule* p_module, uint32_t type_id) {
+   SpvReflectTypeDescription* p_type = NULL;
+   for (size_t i = 0; i < p_module->_internal->type_description_count; ++i) {
+@@ -660,6 +692,8 @@ static void DestroyParser(SpvReflectPrvParser* p_parser) {
+     }
+ 
+     SafeFree(p_parser->nodes);
++    SafeFree(p_parser->node_indices);
++    p_parser->node_index_count = 0;
+     SafeFree(p_parser->strings);
+     SafeFree(p_parser->source_embedded);
+     SafeFree(p_parser->functions);
+@@ -733,6 +767,17 @@ static SpvReflectResult ParseNodes(SpvReflectPrvParser* p_parser) {
+     }
+   }
+ 
++  // Allocate the index of the nodes by result ID, IDs that don't fit are searched for instead
++  const uint32_t id_bound = p_spirv[3];
++  const uint32_t node_index_count = id_bound < p_parser->spirv_word_count ? id_bound : (uint32_t)p_parser->spirv_word_count;
++  if (node_index_count > 0) {
++    p_parser->node_indices = (uint32_t*)calloc(node_index_count, sizeof(*(p_parser->node_indices)));
++    if (IsNull(p_parser->node_indices)) {
++      return SPV_REFLECT_RESULT_ERROR_ALLOC_FAILED;
++    }
++    p_parser->node_index_count = node_index_count;
++  }
++
+   // Parse nodes
+   uint32_t node_index = 0;
+   uint32_t access_chain_index = 0;
+@@ -891,6 +936,7 @@ static SpvReflectResult ParseNodes(SpvReflectPrvParser* p_parser) {
+         SpvReflectPrvNode* p_fwd_node = FindNode(p_parser, result_id);
+         if (p_fwd_node) {
+           p_fwd_node->result_id = 0;
++          ReindexNodes(p_parser, result_id);
+         }
+         // Register pointer type
+         p_node->result_id = result_id;
+@@ -986,6 +1032,7 @@ static SpvReflectResult ParseNodes(SpvReflectPrvParser* p_parser) {
+         if (function_node != (uint32_t)INVALID_VALUE) {
+           SpvReflectPrvNode* p_func_node = &(p_parser->nodes[function_node]);
+           CHECKED_READU32(p_parser, p_func_node->word_offset + 2, p_func_node->result_id);
++          IndexNode(p_parser, p_func_node);
+           ++(p_parser->function_count);
+         }
+         FALLTHROUGH;
+@@ -1012,6 +1059,8 @@ static SpvReflectResult ParseNodes(SpvReflectPrvParser* p_parser) {
+       ++(p_parser->type_count);
+     }
+ 
++    IndexNode(p_parser, p_node);
++
+     spirv_word_index += node_word_count;
+     ++node_index;
+   }
