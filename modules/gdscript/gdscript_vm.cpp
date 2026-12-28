@@ -785,7 +785,7 @@ _NO_INLINE_ void GDScriptFunction::_call_bound(const CallableCustomBind *p_bind,
 			_ObjectDebugLock debug_lock(obj);
 #endif
 			if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
-				r_ret = entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), args, p_argcount + bind_count, r_err);
+				entry->function->call_to(r_ret, static_cast<GDScriptInstance *>(obj->get_script_instance()), args, p_argcount + bind_count, r_err);
 			} else {
 				r_ret = entry->method->call(obj, args, p_argcount + bind_count, r_err);
 			}
@@ -812,7 +812,7 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 				_ObjectDebugLock debug_lock(obj);
 #endif
 				if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
-					memnew_placement(&r_ret, Variant(entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err)));
+					entry->function->call_to(r_ret, static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
 				} else {
 					r_err.error = Callable::CallError::CALL_OK;
 					memnew_placement(&r_ret, Variant(entry->method->call(obj, p_args, p_argcount, r_err)));
@@ -824,7 +824,7 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 				entry = p_cache.find_class_call(base_script);
 				if (likely(entry)) {
 					if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
-						memnew_placement(&r_ret, Variant(entry->function->call(nullptr, p_args, p_argcount, r_err)));
+						entry->function->call_to(r_ret, nullptr, p_args, p_argcount, r_err);
 						return;
 					}
 					{
@@ -864,7 +864,7 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 					_ObjectDebugLock debug_lock(obj);
 #endif
 					if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
-						r_ret = entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
+						entry->function->call_to(r_ret, static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
 					} else {
 						r_ret = entry->method->call(obj, p_args, p_argcount, r_err);
 					}
@@ -877,7 +877,7 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 			if (custom->get_direct_call_type() == CallableCustom::DIRECT_CALL_GDSCRIPT_LAMBDA) {
 				GDScriptFunction *function = static_cast<const GDScriptLambdaCallable *>(custom)->get_direct_function();
 				if (likely(function)) {
-					memnew_placement(&r_ret, Variant(function->call(nullptr, p_args, p_argcount, r_err)));
+					function->call_to(r_ret, nullptr, p_args, p_argcount, r_err);
 					return;
 				}
 			} else if (custom->get_direct_call_type() == CallableCustom::DIRECT_CALL_BIND) {
@@ -925,9 +925,13 @@ struct Code {
 };
 
 Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state) {
-	GodotProfileZoneScript(this, source, name, name, _initial_line);
+	Variant ret;
+	call_to(ret, p_instance, p_args, p_argcount, r_err, p_state);
+	return ret;
+}
 
-	Variant retvalue; // Return only this one, so that it's the variable of the caller.
+void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state) {
+	GodotProfileZoneScript(this, source, name, name, _initial_line);
 
 	OPCODES_TABLE;
 
@@ -940,8 +944,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	GODOT_CLANG_WARNING_POP
 	GODOT_GCC_WARNING_POP
 	if (!_code_ptr.start) {
-		retvalue = _get_default_variant_for_data_type(return_type);
-		return retvalue;
+		r_ret = _get_default_variant_for_data_type(return_type);
+		return;
 	}
 
 	r_err.error = Callable::CallError::CALL_OK;
@@ -968,8 +972,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		_err_print_error(err_func.utf8().get_data(), err_file.utf8().get_data(), err_line, err_text, false, ERR_HANDLER_SCRIPT);
 		GDScriptLanguage::get_singleton()->debug_break(err_text, false);
 #endif
-		retvalue = _get_default_variant_for_data_type(return_type);
-		return retvalue;
+		r_ret = _get_default_variant_for_data_type(return_type);
+		return;
 	}
 
 	Variant *stack = nullptr;
@@ -1004,15 +1008,15 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					r_err.error = Callable::CallError::CALL_ERROR_TOO_MANY_ARGUMENTS;
 					r_err.expected = _argument_count;
 					call_depth--;
-					retvalue = _get_default_variant_for_data_type(return_type);
-					return retvalue;
+					r_ret = _get_default_variant_for_data_type(return_type);
+					return;
 				}
 			} else if (p_argcount < _argument_count - _default_arg_count) {
 				r_err.error = Callable::CallError::CALL_ERROR_TOO_FEW_ARGUMENTS;
 				r_err.expected = _argument_count - _default_arg_count;
 				call_depth--;
-				retvalue = _get_default_variant_for_data_type(return_type);
-				return retvalue;
+				r_ret = _get_default_variant_for_data_type(return_type);
+				return;
 			} else {
 				defarg = _argument_count - p_argcount;
 			}
@@ -1041,8 +1045,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				r_err.argument = i;
 				r_err.expected = argument_types[i].builtin_type;
 				call_depth--;
-				retvalue = _get_default_variant_for_data_type(return_type);
-				return retvalue;
+				r_ret = _get_default_variant_for_data_type(return_type);
+				return;
 			}
 			if (argument_types[i].kind == GDScriptDataType::BUILTIN) {
 				if (argument_types[i].builtin_type == Variant::DICTIONARY && argument_types[i].has_container_element_types()) {
@@ -1062,8 +1066,8 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						r_err.argument = i;
 						r_err.expected = argument_types[i].builtin_type;
 						call_depth--;
-						retvalue = _get_default_variant_for_data_type(return_type);
-						return retvalue;
+						r_ret = _get_default_variant_for_data_type(return_type);
+						return;
 					}
 					memnew_placement(&stack[i + FIXED_ADDRESSES_MAX], Variant(variant));
 				}
@@ -3664,7 +3668,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						gdfs->state.completed = Signal(gdfs.ptr(), SNAME("completed"));
 					}
 
-					retvalue = gdfs;
+					r_ret = gdfs;
 
 					Error err = sig.connect(Callable(memnew(GDScriptFunctionStateCallable(gdfs))), Object::CONNECT_ONE_SHOT);
 					if (err != OK) {
@@ -3838,9 +3842,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	{ \
 		const int address = _code_ptr[ip + 1]; \
 		if (get_address_type(address) == ADDR_TYPE_STACK && get_address_index(address) >= FIXED_ADDRESSES_MAX) { \
-			retvalue = std::move(*m_v); \
+			r_ret = std::move(*m_v); \
 		} else { \
-			retvalue = *m_v; \
+			r_ret = *m_v; \
 		} \
 	}
 
@@ -3864,7 +3868,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (r->get_type() != ret_type) {
 					if (Variant::can_convert_strict(r->get_type(), ret_type)) {
 						Callable::CallError ce;
-						Variant::construct(ret_type, retvalue, const_cast<const Variant **>(&r), 1, ce);
+						Variant::construct(ret_type, r_ret, const_cast<const Variant **>(&r), 1, ce);
 					} else {
 #ifdef DEBUG_ENABLED
 						err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
@@ -3873,7 +3877,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 
 						// Construct a base type anyway so type constraints are met.
 						Callable::CallError ce;
-						Variant::construct(ret_type, retvalue, nullptr, 0, ce);
+						Variant::construct(ret_type, r_ret, nullptr, 0, ce);
 						OPCODE_BREAK;
 					}
 				} else {
@@ -5042,7 +5046,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		GDScriptLanguage::get_singleton()->debug_break(err_text, false);
 
 		// Get a default return type in case of failure
-		retvalue = _get_default_variant_for_data_type(return_type);
+		r_ret = _get_default_variant_for_data_type(return_type);
 #endif
 
 		OPCODE_OUT;
@@ -5069,7 +5073,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 		// This ensures the call stack can be properly shown when using `await`, showing what resumed the function.
 
 		// Signal the next function-state to resume.
-		const Variant *args[1] = { &retvalue };
+		const Variant *args[1] = { &r_ret };
 		p_state->completed.emit(args, 1);
 	}
 
@@ -5087,6 +5091,4 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 	}
 
 	call_depth--;
-
-	return retvalue;
 }
