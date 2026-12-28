@@ -495,9 +495,11 @@ void DynamicBVH::aabb_query(const AABB &p_box, QueryResult &r_result) {
 			prefetch_read(child_1);
 			if (child_0->volume.intersects(volume)) {
 				stack[depth++] = child_0;
+				prefetch_read(child_0->children[0]);
 			}
 			if (child_1->volume.intersects(volume)) {
 				stack[depth++] = child_1;
+				prefetch_read(child_1->children[0]);
 			}
 		} else {
 			if (r_result(n->data)) {
@@ -560,9 +562,11 @@ void DynamicBVH::convex_query(const Plane *p_planes, int p_plane_count, const Ve
 			prefetch_read(child_1);
 			if (child_0->volume.intersects(volume) && shape.intersects(child_0->volume)) {
 				stack[depth++] = child_0;
+				prefetch_read(child_0->children[0]);
 			}
 			if (child_1->volume.intersects(volume) && shape.intersects(child_1->volume)) {
 				stack[depth++] = child_1;
+				prefetch_read(child_1->children[0]);
 			}
 		} else {
 			if (r_result(n->data)) {
