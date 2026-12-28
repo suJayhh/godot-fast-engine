@@ -437,7 +437,7 @@ bool GodotCollisionSolver3D::solve_static(const GodotShape3D *p_shape_A, const T
 static _FORCE_INLINE_ bool _is_face_separated(const _ConcaveCollisionInfo &p_info, const GodotFaceShape3D *p_face, int p_index) {
 	GodotCollisionSolver3D::SeparationCache *cache = p_info.cache;
 	if (!cache) {
-		return gjk_epa_are_separated(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B);
+		return gjk_epa_is_face_separated(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B);
 	}
 
 	Vector3 *direction = cache->get_direction(p_index);
@@ -454,7 +454,7 @@ static _FORCE_INLINE_ bool _is_face_separated(const _ConcaveCollisionInfo &p_inf
 		other_direction_count = 2;
 	}
 
-	if (!gjk_epa_are_separated(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B, direction, other_directions, other_direction_count)) {
+	if (!gjk_epa_is_face_separated(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B, direction, other_directions, other_direction_count)) {
 		return false;
 	}
 	cache->last_direction = *direction;

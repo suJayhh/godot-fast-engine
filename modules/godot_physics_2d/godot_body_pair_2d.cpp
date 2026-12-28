@@ -33,6 +33,8 @@
 #include "godot_collision_solver_2d.h"
 #include "godot_space_2d.h"
 
+#include "core/math/simd_config.h"
+
 #define ACCUMULATE_IMPULSES
 
 #define MIN_VELOCITY 0.001
@@ -528,6 +530,131 @@ void GodotBodyPair2D::solve(real_t p_step) {
 	const real_t inv_inertia_B = solve_inv_inertia_B;
 
 	// Work on copies of the state of the bodies, so there's no need to go through memory after each step.
+#ifdef MATH_SSE2
+	// The usual velocities are in the lower half, and the biased ones in the upper one.
+	const auto load_velocities = [](const Vector2 &p_velocity, const Vector2 &p_biased_velocity) {
+		return _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&p_velocity), (const __m64 *)&p_biased_velocity);
+	};
+	const auto load_twice = [](const Vector2 &p_vector) {
+		const __m128 vector = _mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&p_vector);
+		return _mm_movelh_ps(vector, vector);
+	};
+	const auto dot = [](__m128 p_a, __m128 p_b) {
+		const __m128 products = _mm_mul_ps(p_a, p_b);
+		return _mm_add_ps(products, _mm_shuffle_ps(products, products, _MM_SHUFFLE(2, 3, 0, 1)));
+	};
+	const auto cross = [](__m128 p_a, __m128 p_b) {
+		const __m128 products = _mm_mul_ps(p_a, _mm_shuffle_ps(p_b, p_b, _MM_SHUFFLE(3, 2, 0, 1)));
+		return _mm_cvtss_f32(_mm_sub_ss(products, _mm_shuffle_ps(products, products, _MM_SHUFFLE(1, 1, 1, 1))));
+	};
+	const __m128 sign = _mm_set1_ps(-0.0f);
+	const __m128 flip_x = _mm_castsi128_ps(_mm_setr_epi32(0x80000000, 0, 0x80000000, 0));
+
+	const Vector2 initial_linear_velocity_A = A->get_linear_velocity();
+	const Vector2 initial_linear_velocity_B = B->get_linear_velocity();
+	const Vector2 initial_biased_linear_velocity_A = A->get_biased_linear_velocity();
+	const Vector2 initial_biased_linear_velocity_B = B->get_biased_linear_velocity();
+	__m128 linear_A = load_velocities(initial_linear_velocity_A, initial_biased_linear_velocity_A);
+	__m128 linear_B = load_velocities(initial_linear_velocity_B, initial_biased_linear_velocity_B);
+	real_t angular_velocity_A = A->get_angular_velocity();
+	real_t angular_velocity_B = B->get_angular_velocity();
+	real_t biased_angular_velocity_A = A->get_biased_angular_velocity();
+	real_t biased_angular_velocity_B = B->get_biased_angular_velocity();
+	const __m128 inv_mass_4_A = _mm_set1_ps(inv_mass_A);
+	const __m128 inv_mass_4_B = _mm_set1_ps(inv_mass_B);
+
+	for (int i = 0; i < contact_count; ++i) {
+		Contact &c = contacts[i];
+
+		if (!c.active) {
+			continue;
+		}
+
+		const __m128 normal = load_twice(c.normal);
+		// Same as `orthogonal()`.
+		const __m128 tangent = _mm_xor_ps(_mm_shuffle_ps(normal, normal, _MM_SHUFFLE(2, 3, 0, 1)), _mm_shuffle_ps(flip_x, flip_x, _MM_SHUFFLE(2, 3, 0, 1)));
+		const __m128 rA = load_twice(c.rA);
+		const __m128 rB = load_twice(c.rB);
+		const __m128 arm_A = _mm_xor_ps(_mm_shuffle_ps(rA, rA, _MM_SHUFFLE(2, 3, 0, 1)), flip_x); // (-y, x)
+		const __m128 arm_B = _mm_xor_ps(_mm_shuffle_ps(rB, rB, _MM_SHUFFLE(2, 3, 0, 1)), flip_x);
+		const __m128 lever_A = _mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&c.lever_A);
+		const __m128 lever_B = _mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&c.lever_B);
+
+		// Relative velocity at contact
+
+		const __m128 angular_A = _mm_shuffle_ps(_mm_set_ss(angular_velocity_A), _mm_set_ss(biased_angular_velocity_A), _MM_SHUFFLE(0, 0, 0, 0));
+		const __m128 angular_B = _mm_shuffle_ps(_mm_set_ss(angular_velocity_B), _mm_set_ss(biased_angular_velocity_B), _MM_SHUFFLE(0, 0, 0, 0));
+		const __m128 dv = _mm_sub_ps(_mm_sub_ps(_mm_add_ps(linear_B, _mm_mul_ps(angular_B, arm_B)), linear_A), _mm_mul_ps(angular_A, arm_A));
+
+		const __m128 velocities_n = dot(dv, normal);
+		const real_t vn = _mm_cvtss_f32(velocities_n);
+		real_t vbn = _mm_cvtss_f32(_mm_movehl_ps(velocities_n, velocities_n));
+		const real_t vt = _mm_cvtss_f32(dot(dv, tangent));
+
+		real_t jbn = (c.bias - vbn) * c.mass_normal;
+		real_t jbnOld = c.acc_bias_impulse;
+		const real_t acc_bias_impulse = MAX(jbnOld + jbn, 0.0f);
+		c.acc_bias_impulse = acc_bias_impulse;
+
+		real_t jn = -(c.bounce + vn) * c.mass_normal;
+		real_t jnOld = c.acc_normal_impulse;
+		const real_t acc_normal_impulse = MAX(jnOld + jn, 0.0f);
+		c.acc_normal_impulse = acc_normal_impulse;
+
+		real_t jtMax = solve_friction * acc_normal_impulse;
+		real_t jt = -vt * c.mass_tangent;
+		real_t jtOld = c.acc_tangent_impulse;
+		const real_t acc_tangent_impulse = CLAMP(jtOld + jt, -jtMax, jtMax);
+		c.acc_tangent_impulse = acc_tangent_impulse;
+
+		const __m128 j = _mm_add_ps(_mm_mul_ps(normal, _mm_set1_ps(acc_normal_impulse - jnOld)), _mm_mul_ps(tangent, _mm_set1_ps(acc_tangent_impulse - jtOld)));
+		const __m128 jb = _mm_mul_ps(normal, _mm_set1_ps(acc_bias_impulse - jbnOld));
+		const __m128 impulses = _mm_movelh_ps(j, jb);
+
+		if (collide_A) {
+			linear_A = _mm_sub_ps(linear_A, _mm_mul_ps(impulses, inv_mass_4_A));
+			angular_velocity_A += inv_inertia_A * cross(lever_A, _mm_xor_ps(j, sign));
+			real_t delta_av = inv_inertia_A * cross(lever_A, _mm_xor_ps(jb, sign));
+			biased_angular_velocity_A += delta_av > max_bias_av ? max_bias_av : delta_av;
+		}
+		if (collide_B) {
+			linear_B = _mm_add_ps(linear_B, _mm_mul_ps(impulses, inv_mass_4_B));
+			angular_velocity_B += inv_inertia_B * cross(lever_B, j);
+			real_t delta_av = inv_inertia_B * cross(lever_B, jb);
+			biased_angular_velocity_B += delta_av > max_bias_av ? max_bias_av : delta_av;
+		}
+
+		const __m128 dbv = _mm_sub_ps(_mm_sub_ps(_mm_add_ps(linear_B, _mm_mul_ps(_mm_set1_ps(biased_angular_velocity_B), arm_B)), linear_A), _mm_mul_ps(_mm_set1_ps(biased_angular_velocity_A), arm_A));
+		const __m128 biased_n = dot(dbv, normal);
+		vbn = _mm_cvtss_f32(_mm_movehl_ps(biased_n, biased_n));
+
+		if (Math::abs(-vbn + c.bias) > MIN_VELOCITY) {
+			real_t jbn_com = (-vbn + c.bias) / (inv_mass_A + inv_mass_B);
+			real_t jbnOld_com = c.acc_bias_impulse_center_of_mass;
+			const real_t acc_bias_impulse_com = MAX(jbnOld_com + jbn_com, 0.0f);
+			c.acc_bias_impulse_center_of_mass = acc_bias_impulse_com;
+
+			// Only for the biased velocities.
+			const __m128 jb_com = _mm_mul_ps(normal, _mm_set1_ps(acc_bias_impulse_com - jbnOld_com));
+			if (collide_A) {
+				linear_A = _mm_shuffle_ps(linear_A, _mm_sub_ps(linear_A, _mm_mul_ps(jb_com, inv_mass_4_A)), _MM_SHUFFLE(3, 2, 1, 0));
+			}
+			if (collide_B) {
+				linear_B = _mm_shuffle_ps(linear_B, _mm_add_ps(linear_B, _mm_mul_ps(jb_com, inv_mass_4_B)), _MM_SHUFFLE(3, 2, 1, 0));
+			}
+		}
+
+		Vector2 impulse;
+		_mm_storel_pi((__m64 *)&impulse, j);
+		c.acc_impulse -= impulse;
+	}
+
+	Vector2 linear_velocity_A, linear_velocity_B, biased_linear_velocity_A, biased_linear_velocity_B;
+	_mm_storel_pi((__m64 *)&linear_velocity_A, linear_A);
+	_mm_storeh_pi((__m64 *)&biased_linear_velocity_A, linear_A);
+	_mm_storel_pi((__m64 *)&linear_velocity_B, linear_B);
+	_mm_storeh_pi((__m64 *)&biased_linear_velocity_B, linear_B);
+#else
 	Vector2 linear_velocity_A = A->get_linear_velocity();
 	Vector2 linear_velocity_B = B->get_linear_velocity();
 	real_t angular_velocity_A = A->get_angular_velocity();
@@ -627,6 +754,7 @@ void GodotBodyPair2D::solve(real_t p_step) {
 		}
 		c.acc_impulse -= j;
 	}
+#endif
 
 	// Bodies which aren't affected by the contacts can be shared by many islands, which are being solved at the same time.
 	if (collide_A) {
