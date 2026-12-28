@@ -31,8 +31,69 @@
 #include "noise.h"
 
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 
 #include <cfloat> // FLT_MAX
+
+// The rows of an image are the same regardless of the order in which they are calculated, so many threads can be used.
+struct Noise::RowsTask {
+	static constexpr int64_t MIN_PIXELS = 64 * 64; // With fewer than these it's faster to do it right away.
+
+	int width = 0;
+	int height = 0;
+	bool in_3d_space = false;
+	bool invert = false;
+	// When normalizing.
+	real_t *values = nullptr;
+	real_t *min_values = nullptr;
+	real_t *max_values = nullptr;
+	// Otherwise.
+	uint8_t **slices = nullptr;
+};
+
+void Noise::_calculate_row(uint32_t p_row, const RowsTask *p_task) const {
+	const int width = p_task->width;
+	const int y = p_row % p_task->height;
+	const int d = p_row / p_task->height;
+
+	if (p_task->values) {
+		real_t *values = p_task->values + (size_t)p_row * width;
+		real_t min_val = FLT_MAX;
+		real_t max_val = -FLT_MAX;
+		for (int x = 0; x < width; x++) {
+			const real_t value = p_task->in_3d_space ? get_noise_3d(x, y, d) : get_noise_2d(x, y);
+			values[x] = value;
+			if (value > max_val) {
+				max_val = value;
+			}
+			if (value < min_val) {
+				min_val = value;
+			}
+		}
+		p_task->min_values[p_row] = min_val;
+		p_task->max_values[p_row] = max_val;
+		return;
+	}
+
+	// Without normalization, the expected range of the noise function is [-1, 1].
+	uint8_t *wd8 = p_task->slices[d] + (size_t)y * width;
+	for (int x = 0; x < width; x++) {
+		float value = (p_task->in_3d_space ? get_noise_3d(x, y, d) : get_noise_2d(x, y));
+		uint8_t ivalue = static_cast<uint8_t>(CLAMP(value * 127.5f + 127.5f, 0.0f, 255.0f));
+		wd8[x] = p_task->invert ? (255 - ivalue) : ivalue;
+	}
+}
+
+void Noise::_calculate_rows(const RowsTask &p_task, int p_depth) const {
+	const int row_count = p_task.height * p_depth;
+	if (int64_t(p_task.width) * row_count >= RowsTask::MIN_PIXELS) {
+		WorkerThreadPool::get_singleton()->run_template_group_task(this, &Noise::_calculate_row, &p_task, row_count, SNAME("NoiseImage"));
+	} else {
+		for (int i = 0; i < row_count; i++) {
+			_calculate_row(i, &p_task);
+		}
+	}
+}
 
 Vector<Ref<Image>> Noise::_get_seamless_image(int p_width, int p_height, int p_depth, bool p_invert, bool p_in_3d_space, real_t p_blend_skirt, bool p_normalize) const {
 	ERR_FAIL_COND_V(p_width <= 0 || p_height <= 0 || p_depth <= 0, Vector<Ref<Image>>());
@@ -43,6 +104,9 @@ Vector<Ref<Image>> Noise::_get_seamless_image(int p_width, int p_height, int p_d
 	int src_width = p_width + skirt_width;
 	int src_height = p_height + skirt_height;
 	int src_depth = p_depth + skirt_depth;
+	if (p_depth == 1 && !p_in_3d_space) {
+		src_depth = 1; // All the slices would be the same, and only the first one is used.
+	}
 
 	Vector<Ref<Image>> src = _get_image(src_width, src_height, src_depth, p_invert, p_in_3d_space, p_normalize);
 	bool grayscale = (src[0]->get_format() == Image::FORMAT_L8);
@@ -90,75 +154,74 @@ Vector<Ref<Image>> Noise::_get_image(int p_width, int p_height, int p_depth, boo
 
 	if (p_normalize) {
 		// Get all values and identify min/max values.
+		const int row_count = p_height * p_depth;
 		LocalVector<real_t> values;
-		values.resize(p_width * p_height * p_depth);
+		values.resize_uninitialized(p_width * row_count);
+		LocalVector<real_t> row_limits;
+		row_limits.resize_uninitialized(row_count * 2);
+
+		RowsTask task;
+		task.width = p_width;
+		task.height = p_height;
+		task.in_3d_space = p_in_3d_space;
+		task.values = values.ptr();
+		task.min_values = row_limits.ptr();
+		task.max_values = row_limits.ptr() + row_count;
+		_calculate_rows(task, p_depth);
 
 		real_t min_val = FLT_MAX;
 		real_t max_val = -FLT_MAX;
-		int idx = 0;
-		for (int d = 0; d < p_depth; d++) {
-			for (int y = 0; y < p_height; y++) {
-				for (int x = 0; x < p_width; x++) {
-					values[idx] = p_in_3d_space ? get_noise_3d(x, y, d) : get_noise_2d(x, y);
-					if (values[idx] > max_val) {
-						max_val = values[idx];
-					}
-					if (values[idx] < min_val) {
-						min_val = values[idx];
-					}
-					idx++;
-				}
+		for (int i = 0; i < row_count; i++) {
+			if (task.max_values[i] > max_val) {
+				max_val = task.max_values[i];
+			}
+			if (task.min_values[i] < min_val) {
+				min_val = task.min_values[i];
 			}
 		}
-		idx = 0;
+
 		// Normalize values and write to texture.
+		const uint8_t invert_mask = p_invert ? 255 : 0;
+		const real_t *slice_values = values.ptr();
 		for (int d = 0; d < p_depth; d++) {
+			const int pixel_count = p_width * p_height;
 			Vector<uint8_t> data;
-			data.resize(p_width * p_height);
-
+			data.resize(pixel_count);
 			uint8_t *wd8 = data.ptrw();
-			uint8_t ivalue;
 
-			for (int y = 0; y < p_height; y++) {
-				for (int x = 0; x < p_width; x++) {
-					if (max_val == min_val) {
-						ivalue = 0;
-					} else {
-						ivalue = static_cast<uint8_t>(CLAMP((values[idx] - min_val) / (max_val - min_val) * 255.f, 0, 255));
-					}
-
-					if (p_invert) {
-						ivalue = 255 - ivalue;
-					}
-
-					wd8[x + y * p_width] = ivalue;
-					idx++;
+			if (max_val == min_val) {
+				memset(wd8, invert_mask, pixel_count);
+			} else {
+				for (int i = 0; i < pixel_count; i++) {
+					// Inverting the bits is the same as subtracting from 255.
+					wd8[i] = static_cast<uint8_t>(CLAMP((slice_values[i] - min_val) / (max_val - min_val) * 255.f, 0, 255)) ^ invert_mask;
 				}
 			}
+			slice_values += pixel_count;
+
 			Ref<Image> img = memnew(Image(p_width, p_height, false, Image::FORMAT_L8, data));
 			images.write[d] = img;
 		}
 	} else {
-		// Without normalization, the expected range of the noise function is [-1, 1].
+		LocalVector<Vector<uint8_t>> data;
+		data.resize(p_depth);
+		LocalVector<uint8_t *> slices;
+		slices.resize(p_depth);
+		for (int d = 0; d < p_depth; d++) {
+			data[d].resize(p_width * p_height);
+			slices[d] = data[d].ptrw();
+		}
+
+		RowsTask task;
+		task.width = p_width;
+		task.height = p_height;
+		task.in_3d_space = p_in_3d_space;
+		task.invert = p_invert;
+		task.slices = slices.ptr();
+		_calculate_rows(task, p_depth);
 
 		for (int d = 0; d < p_depth; d++) {
-			Vector<uint8_t> data;
-			data.resize(p_width * p_height);
-
-			uint8_t *wd8 = data.ptrw();
-
-			uint8_t ivalue;
-			int idx = 0;
-			for (int y = 0; y < p_height; y++) {
-				for (int x = 0; x < p_width; x++) {
-					float value = (p_in_3d_space ? get_noise_3d(x, y, d) : get_noise_2d(x, y));
-					ivalue = static_cast<uint8_t>(CLAMP(value * 127.5f + 127.5f, 0.0f, 255.0f));
-					wd8[idx] = p_invert ? (255 - ivalue) : ivalue;
-					idx++;
-				}
-			}
-
-			Ref<Image> img = memnew(Image(p_width, p_height, false, Image::FORMAT_L8, data));
+			Ref<Image> img = memnew(Image(p_width, p_height, false, Image::FORMAT_L8, data[d]));
 			images.write[d] = img;
 		}
 	}

@@ -34,6 +34,7 @@
 #include "core/object/gdvirtual.gen.h"
 #include "core/object/object.h"
 #include "core/object/ref_counted.h"
+#include "core/os/prefetch.h"
 #include "core/os/thread_safe.h"
 #include "core/templates/iterable.h"
 #include "scene/scene_string_names.h" // IWYU pragma: export. Make available to all Nodes.
@@ -426,6 +427,7 @@ protected:
 	void _set_use_identity_transform(bool p_enable) { data.use_identity_transform = p_enable; }
 	bool _is_using_identity_transform() const { return data.use_identity_transform; }
 	int32_t _get_scene_tree_depth() const { return data.depth; }
+	_FORCE_INLINE_ void _prefetch_scene_tree_depth() const { prefetch_read(&data.depth); }
 
 	//call from SceneTree
 	void _call_input(const Ref<InputEvent> &p_event);

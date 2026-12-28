@@ -31,21 +31,21 @@
 #pragma once
 
 #include "core/io/image.h"
+#include "core/templates/local_vector.h"
 #include "core/variant/typed_array.h"
 
 class Noise : public Resource {
 	GDCLASS(Noise, Resource);
 
 	// Helper struct for get_seamless_image(). See comments in .cpp for usage.
+	// The wrapped positions are calculated in advance, as that's a lot faster than doing divisions for every access.
 	template <typename T>
 	struct img_buff {
 		T *img = nullptr;
-		int width; // Array dimensions & default modulo for image.
-		int height;
-		int offset_x; // Offset index location on image (wrapped by specified modulo).
-		int offset_y;
-		int alt_width; // Alternate module for image.
-		int alt_height;
+		LocalVector<int> columns; // For the default modulo, which are the array dimensions.
+		LocalVector<int> rows; // Multiplied by the width.
+		LocalVector<int> alt_columns; // For the alternate modulo.
+		LocalVector<int> alt_rows;
 
 		enum ALT_MODULO {
 			DEFAULT = 0,
@@ -54,17 +54,35 @@ class Noise : public Resource {
 			ALT_XY
 		};
 
+		// The offset is the index location on the image (wrapped by the specified modulo).
+		// All the coordinates have to be lower than the given count.
+		img_buff(T *p_img, const Size2i &p_size, const Point2i &p_offset, const Size2i &p_alt_size, const Size2i &p_count) {
+			img = p_img;
+			columns.resize_uninitialized(p_count.x);
+			alt_columns.resize_uninitialized(p_count.x);
+			for (int x = 0; x < p_count.x; x++) {
+				columns[x] = (x + p_offset.x) % p_size.x;
+				alt_columns[x] = (x + p_offset.x) % p_alt_size.x;
+			}
+			rows.resize_uninitialized(p_count.y);
+			alt_rows.resize_uninitialized(p_count.y);
+			for (int y = 0; y < p_count.y; y++) {
+				rows[y] = ((y + p_offset.y) % p_size.y) * p_size.x;
+				alt_rows[y] = ((y + p_offset.y) % p_alt_size.y) * p_size.x;
+			}
+		}
+
 		// Multi-dimensional array indexer (e.g. img[x][y]) that supports multiple modulos.
-		T &operator()(int x, int y, ALT_MODULO mode = DEFAULT) {
+		_FORCE_INLINE_ T &operator()(int x, int y, ALT_MODULO mode = DEFAULT) {
 			switch (mode) {
 				case ALT_XY:
-					return img[(x + offset_x) % alt_width + ((y + offset_y) % alt_height) * width];
+					return img[alt_columns[x] + alt_rows[y]];
 				case ALT_X:
-					return img[(x + offset_x) % alt_width + ((y + offset_y) % height) * width];
+					return img[alt_columns[x] + rows[y]];
 				case ALT_Y:
-					return img[(x + offset_x) % width + ((y + offset_y) % alt_height) * width];
+					return img[columns[x] + alt_rows[y]];
 				default:
-					return img[(x + offset_x) % width + ((y + offset_y) % height) * width];
+					return img[columns[x] + rows[y]];
 			}
 		}
 	};
@@ -123,25 +141,15 @@ class Noise : public Resource {
 			Vector<uint8_t> dest;
 			dest.resize(p_width * p_height * pixel_size);
 
-			img_buff<T> rd_src = {
-				(T *)p_src[d]->get_data().ptr(),
-				src_width, src_height,
-				half_width, half_height,
-				p_width, p_height
-			};
+			const Size2i dest_size(p_width, p_height);
+			const Size2i count(MAX(p_width, skirt_edge_x), MAX(p_height, skirt_edge_y));
+
+			img_buff<T> rd_src((T *)p_src[d]->get_data().ptr(), Size2i(src_width, src_height), Point2i(half_width, half_height), dest_size, count);
 
 			// `wr` is setup for straight x/y coordinate array access.
-			img_buff<T> wr = {
-				(T *)dest.ptrw(),
-				p_width, p_height,
-				0, 0, 0, 0
-			};
-			// `rd_dest` is a readable pointer to `wr`, i.e. what has already been written to the output buffer.
-			img_buff<T> rd_dest = {
-				(T *)dest.ptr(),
-				p_width, p_height,
-				0, 0, 0, 0
-			};
+			img_buff<T> wr((T *)dest.ptrw(), dest_size, Point2i(), dest_size, count);
+			// `rd_dest` is a readable reference to `wr`, i.e. what has already been written to the output buffer.
+			img_buff<T> &rd_dest = wr;
 
 			// Swap the quadrants to make edges seamless.
 			for (int y = 0; y < p_height; y++) {
@@ -152,23 +160,34 @@ class Noise : public Resource {
 				}
 			}
 
+			// How much of the skirt has to be blended in each column and row.
+			LocalVector<int> column_alphas;
+			column_alphas.resize_uninitialized(skirt_width);
+			for (int x = 0; x < skirt_width; x++) {
+				column_alphas[x] = 255 * (1 - Math::smoothstep(0.1f, 0.9f, float(x) / float(skirt_width)));
+			}
+			LocalVector<int> row_alphas;
+			row_alphas.resize_uninitialized(skirt_height);
+			for (int y = 0; y < skirt_height; y++) {
+				row_alphas[y] = 255 * (1 - Math::smoothstep(0.1f, 0.9f, float(y) / float(skirt_height)));
+			}
+
 			// Blend the vertical skirt over the middle seam.
-			for (int x = half_width; x < skirt_edge_x; x++) {
-				int alpha = 255 * (1 - Math::smoothstep(0.1f, 0.9f, float(x - half_width) / float(skirt_width)));
-				for (int y = 0; y < p_height; y++) {
-					// Skip the center square
-					if (y == half_height) {
-						y = skirt_edge_y - 1;
-					} else {
-						// Starts reading at s2, ALT_Y skips s3, and continues with s1.
-						wr(x, y) = _alpha_blend<T>(rd_dest(x, y), rd_src(x, y, img_buff<T>::ALT_Y), alpha);
-					}
+			for (int y = 0; y < p_height; y++) {
+				// Skip the center square
+				if (y == half_height) {
+					y = skirt_edge_y - 1;
+					continue;
+				}
+				for (int x = half_width; x < skirt_edge_x; x++) {
+					// Starts reading at s2, ALT_Y skips s3, and continues with s1.
+					wr(x, y) = _alpha_blend<T>(rd_dest(x, y), rd_src(x, y, img_buff<T>::ALT_Y), column_alphas[x - half_width]);
 				}
 			}
 
 			// Blend the horizontal skirt over the middle seam.
 			for (int y = half_height; y < skirt_edge_y; y++) {
-				int alpha = 255 * (1 - Math::smoothstep(0.1f, 0.9f, float(y - half_height) / float(skirt_height)));
+				int alpha = row_alphas[y - half_height];
 				for (int x = 0; x < p_width; x++) {
 					// Skip the center square
 					if (x == half_width) {
@@ -183,8 +202,8 @@ class Noise : public Resource {
 			// Fill in the center square. Wr starts at the top left of Q4, which is the equivalent of the top left of s3, unless a modulo is used.
 			for (int y = half_height; y < skirt_edge_y; y++) {
 				for (int x = half_width; x < skirt_edge_x; x++) {
-					int xpos = 255 * (1 - Math::smoothstep(0.1f, 0.9f, float(x - half_width) / float(skirt_width)));
-					int ypos = 255 * (1 - Math::smoothstep(0.1f, 0.9f, float(y - half_height) / float(skirt_height)));
+					int xpos = column_alphas[x - half_width];
+					int ypos = row_alphas[y - half_height];
 
 					// Blend s3(Q1) onto s5(Q2) for the top half.
 					T top_blend = _alpha_blend<T>(rd_src(x, y, img_buff<T>::ALT_X), rd_src(x, y, img_buff<T>::DEFAULT), xpos);
@@ -225,6 +244,7 @@ class Noise : public Resource {
 				Vector<uint8_t> dest;
 				dest.resize(images[0]->get_width() * images[0]->get_height() * Image::get_format_pixel_size(images[0]->get_format()));
 
+				uint8_t *dest_ptr = dest.ptrw();
 				for (int i = 0; i < img.size(); i++) {
 					uint8_t fg, bg, out;
 
@@ -236,7 +256,7 @@ class Noise : public Resource {
 
 					out = (uint8_t)((a * fg + inv_a * bg) >> 8);
 
-					dest.write[i] = out;
+					dest_ptr[i] = out;
 				}
 
 				Ref<Image> new_image = memnew(Image(images[0]->get_width(), images[0]->get_height(), false, images[0]->get_format(), dest));
@@ -273,6 +293,10 @@ class Noise : public Resource {
 
 		return out.l;
 	}
+
+	struct RowsTask;
+	void _calculate_row(uint32_t p_row, const RowsTask *p_task) const;
+	void _calculate_rows(const RowsTask &p_task, int p_depth) const;
 
 protected:
 	static void _bind_methods();
