@@ -565,6 +565,7 @@ void Node::_move_child(Node *p_child, int p_index, bool p_ignore_end) {
 	children_ptr[p_index] = p_child;
 
 	if (data.tree) {
+		data.tree->node_order_version.increment();
 		data.tree->tree_changed();
 	}
 
@@ -594,7 +595,7 @@ void Node::_move_child(Node *p_child, int p_index, bool p_ignore_end) {
 void Node::_propagate_groups_dirty() {
 	for (const KeyValue<StringName, GroupData> &E : data.grouped) {
 		if (E.value.group) {
-			E.value.group->changed = true;
+			E.value.group->sorted_count = 0;
 		}
 	}
 
@@ -1463,6 +1464,7 @@ void Node::set_name(const StringName &p_name) {
 
 	if (data.parent) {
 		data.parent->_validate_child_name(this, true);
+		data.parent->_forget_last_serial_child_numbers();
 		bool success = data.parent->data.children.replace_key(old_name, data.name);
 		ERR_FAIL_COND_MSG(!success, "Renaming child in hashtable failed, this is a bug.");
 	}
@@ -1632,6 +1634,9 @@ void Node::_generate_serial_child_name(const Node *p_child, StringName &name) co
 		}
 	}
 
+	const bool is_new_child = p_child->data.parent != this;
+	String first_name;
+
 	String nnsep = _get_name_num_separator();
 	int name_last_index = name_string.length() - nnsep.length() - nums.length();
 
@@ -1650,6 +1655,12 @@ void Node::_generate_serial_child_name(const Node *p_child, StringName &name) co
 
 		if (!exists) {
 			name = attempt;
+			if (is_new_child && !first_name.is_empty()) {
+				if (!data.last_serial_child_numbers) {
+					data.last_serial_child_numbers = memnew((HashMap<String, String>));
+				}
+				data.last_serial_child_numbers->insert(first_name, nums);
+			}
 			return;
 		} else {
 			if (nums.length() == 0) {
@@ -1659,7 +1670,21 @@ void Node::_generate_serial_child_name(const Node *p_child, StringName &name) co
 			} else {
 				nums = increase_numeric_string(nums);
 			}
+			if (is_new_child && first_name.is_empty()) {
+				first_name = name_string + nums;
+				const String *last_number = data.last_serial_child_numbers ? data.last_serial_child_numbers->getptr(first_name) : nullptr;
+				if (last_number) {
+					nums = *last_number;
+				}
+			}
 		}
+	}
+}
+
+void Node::_forget_last_serial_child_numbers() {
+	if (data.last_serial_child_numbers) {
+		memdelete(data.last_serial_child_numbers);
+		data.last_serial_child_numbers = nullptr;
 	}
 }
 
@@ -1670,8 +1695,6 @@ Node::InternalMode Node::get_internal_mode() const {
 void Node::_add_child_nocheck(Node *p_child, const StringName &p_name, InternalMode p_internal_mode) {
 	//add a child node quickly, without name validation
 
-	_update_children_index();
-
 	p_child->data.name = p_name;
 	data.children.insert(p_name, p_child);
 
@@ -1680,19 +1703,33 @@ void Node::_add_child_nocheck(Node *p_child, const StringName &p_name, InternalM
 	bool can_push_back = false;
 	switch (p_internal_mode) {
 		case INTERNAL_MODE_FRONT: {
-			p_child->data.index = data.internal_children_front_count_cache++;
 			// Safe to push back when ordinary and back children are empty.
 			can_push_back = (data.external_children_count_cache + data.internal_children_back_count_cache) == 0;
 		} break;
 		case INTERNAL_MODE_BACK: {
-			p_child->data.index = data.internal_children_back_count_cache++;
 			// Safe to push back when cache is valid.
 			can_push_back = true;
 		} break;
 		case INTERNAL_MODE_DISABLED: {
-			p_child->data.index = data.external_children_count_cache++;
 			// Safe to push back when back children are empty.
 			can_push_back = data.internal_children_back_count_cache == 0;
+		} break;
+	}
+
+	if (!can_push_back) {
+		// The indices are needed to sort the children. Uses the counters, so do this before changing them.
+		_update_children_index();
+	}
+
+	switch (p_internal_mode) {
+		case INTERNAL_MODE_FRONT: {
+			p_child->data.index = data.internal_children_front_count_cache++;
+		} break;
+		case INTERNAL_MODE_BACK: {
+			p_child->data.index = data.internal_children_back_count_cache++;
+		} break;
+		case INTERNAL_MODE_DISABLED: {
+			p_child->data.index = data.external_children_count_cache++;
 		} break;
 	}
 
@@ -1758,16 +1795,6 @@ void Node::remove_child(RequiredParam<Node> rp_child) {
 	ERR_FAIL_COND_MSG(data.blocked > 0, "Parent node is busy adding/removing children, `remove_child()` can't be called at this time. Consider using `remove_child.call_deferred(child)` instead.");
 	ERR_FAIL_COND(p_child->data.parent != this);
 
-	/**
-	 *  Do not change the data.internal_children*cache counters here.
-	 *  Because if nodes are re-added, the indices can remain
-	 *  greater-than-everything indices and children added remain
-	 *  properly ordered.
-	 *
-	 *  All children indices and counters will be updated next time the
-	 *  cache is re-generated.
-	 */
-
 	data.blocked++;
 	p_child->_set_tree(nullptr);
 
@@ -1776,8 +1803,8 @@ void Node::remove_child(RequiredParam<Node> rp_child) {
 
 	data.blocked--;
 
-	_update_children_index();
-	data.children_cache_dirty = true;
+	_remove_child_from_cache(p_child);
+	_forget_last_serial_child_numbers();
 	bool success = data.children.erase(p_child->data.name);
 	ERR_FAIL_COND_MSG(!success, "Children name does not match parent name in hashtable, this is a bug.");
 
@@ -1789,6 +1816,60 @@ void Node::remove_child(RequiredParam<Node> rp_child) {
 
 	if (data.tree) {
 		p_child->_propagate_after_exit_tree();
+	}
+}
+
+void Node::_remove_child_from_cache(const Node *p_child) {
+	if (data.children_cache_dirty) {
+		return;
+	}
+
+	const int position = _find_child_in_cache(p_child);
+	const int last_position = (int)data.children_cache.size() - 1;
+
+	// Moving the next children in the cache is faster than sorting it again, but only worth it if something
+	// uses the cache. That isn't known here, so don't do it too many times in a row.
+	constexpr uint32_t MAX_REMOVALS = 32;
+	if (position < 0 || (position != last_position && data.children_cache_removals == MAX_REMOVALS)) {
+		/**
+		 *  Do not change the data.internal_children*cache counters here.
+		 *  Because if nodes are re-added, the indices can remain
+		 *  greater-than-everything indices and children added remain
+		 *  properly ordered.
+		 *
+		 *  All children indices and counters will be updated next time the
+		 *  cache is re-generated.
+		 */
+		_update_children_index();
+		data.children_cache_dirty = true;
+		return;
+	}
+
+	data.children_cache.remove_at(position);
+	switch (p_child->data.internal_mode) {
+		case INTERNAL_MODE_DISABLED: {
+			data.external_children_count_cache--;
+		} break;
+		case INTERNAL_MODE_FRONT: {
+			data.internal_children_front_count_cache--;
+		} break;
+		case INTERNAL_MODE_BACK: {
+			data.internal_children_back_count_cache--;
+		} break;
+	}
+
+	if (position != last_position) {
+		// All the children after it changed their position.
+		data.children_cache_removals++;
+		data.children_index_dirty_from = data.children_index_dirty ? MIN(data.children_index_dirty_from, (uint32_t)position) : position;
+		data.children_index_dirty_to = last_position - 1;
+		data.children_index_dirty = true;
+	} else if (data.children_index_dirty && data.children_index_dirty_to == (uint32_t)last_position) {
+		if (data.children_index_dirty_from == data.children_index_dirty_to) {
+			data.children_index_dirty = false;
+		} else {
+			data.children_index_dirty_to--;
+		}
 	}
 }
 
@@ -1821,6 +1902,7 @@ void Node::_update_children_cache_impl() const {
 		}
 	}
 	data.children_cache_dirty = false;
+	data.children_cache_removals = 0;
 }
 
 int Node::_get_index_from_cache_position(const Node *p_child, int p_position) const {
@@ -1859,7 +1941,10 @@ int Node::_find_child_in_cache(const Node *p_child) const {
 	}
 
 	const int size = data.children_cache.size();
-	ERR_FAIL_INDEX_V(expected, size, -1);
+	if (size == 0) {
+		return -1;
+	}
+	expected = CLAMP(expected, 0, size - 1);
 
 	Node *const *children_ptr = data.children_cache.ptr();
 	if (children_ptr[expected] == p_child) {
@@ -2078,7 +2163,7 @@ Node *Node::find_child(const String &p_pattern, bool p_recursive, bool p_owned) 
 		if (p_owned && !cptr[i]->data.owner) {
 			continue;
 		}
-		if (cptr[i]->data.name.operator String().match(p_pattern)) {
+		if (cptr[i]->data.name.get_string().match(p_pattern)) {
 			return cptr[i];
 		}
 
@@ -2098,9 +2183,14 @@ Node *Node::find_child(const String &p_pattern, bool p_recursive, bool p_owned) 
 // or both (either pattern or type can be left empty).
 // Can be recursive or not, and limited to owned nodes.
 TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_type, bool p_recursive, bool p_owned) const {
-	ERR_THREAD_GUARD_V(TypedArray<Node>());
 	TypedArray<Node> ret;
-	ERR_FAIL_COND_V(p_pattern.is_empty() && p_type.is_empty(), ret);
+	_find_children(p_pattern, p_type, p_type, p_recursive, p_owned, ret);
+	return ret;
+}
+
+void Node::_find_children(const String &p_pattern, const String &p_type, const StringName &p_type_name, bool p_recursive, bool p_owned, TypedArray<Node> &r_children) const {
+	ERR_THREAD_GUARD
+	ERR_FAIL_COND(p_pattern.is_empty() && p_type.is_empty());
 	_update_children_cache();
 	Node *const *cptr = data.children_cache.ptr();
 	int ccount = data.children_cache.size();
@@ -2109,14 +2199,14 @@ TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_ty
 			continue;
 		}
 
-		if (p_pattern.is_empty() || cptr[i]->data.name.operator String().match(p_pattern)) {
-			if (p_type.is_empty() || cptr[i]->is_class(p_type)) {
-				ret.append(cptr[i]);
+		if (p_pattern.is_empty() || cptr[i]->data.name.get_string().match(p_pattern)) {
+			if (p_type.is_empty() || cptr[i]->is_class(p_type_name)) {
+				r_children.append(cptr[i]);
 			} else if (cptr[i]->get_script_instance()) {
 				Ref<Script> scr = cptr[i]->get_script_instance()->get_script();
 				while (scr.is_valid()) {
 					if ((ScriptServer::is_global_class(p_type) && ScriptServer::get_global_class_path(p_type) == scr->get_path()) || p_type == scr->get_path()) {
-						ret.append(cptr[i]);
+						r_children.append(cptr[i]);
 						break;
 					}
 
@@ -2126,11 +2216,9 @@ TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_ty
 		}
 
 		if (p_recursive) {
-			ret.append_array(cptr[i]->find_children(p_pattern, p_type, true, p_owned));
+			cptr[i]->_find_children(p_pattern, p_type, p_type_name, true, p_owned, r_children);
 		}
 	}
-
-	return ret;
 }
 
 void Node::reparent(RequiredParam<Node> rp_parent, bool p_keep_global_transform) {
@@ -4218,6 +4306,7 @@ Node::~Node() {
 	data.owned.clear();
 	data.children.clear();
 	data.children_cache.clear();
+	_forget_last_serial_child_numbers();
 
 	ERR_FAIL_COND(data.parent);
 	ERR_FAIL_COND(data.children_cache.size());

@@ -189,6 +189,9 @@ public:
 	Variant get_var(bool p_allow_objects = false) const;
 
 	virtual uint64_t get_buffer(uint8_t *p_dst, uint64_t p_length) const = 0; ///< get an array of bytes, needs to be overwritten by children.
+	/// Gets at most the given amount of bytes, up to the next one that could end a line (which isn't read). It can return less of them
+	/// (even none) at any time, so the following byte always has to be read normally.
+	virtual uint64_t get_line_bytes(uint8_t *p_dst, uint64_t p_length) const { return 0; }
 	Vector<uint8_t> get_buffer(int64_t p_length) const;
 	virtual String get_line() const;
 	virtual String get_token() const;

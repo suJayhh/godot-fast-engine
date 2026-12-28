@@ -61,6 +61,22 @@ public:
 		v->clear();
 		v->type = p_type;
 	}
+	_FORCE_INLINE_ static bool needs_deinit(Variant::Type p_type) { return Variant::_needs_deinit(p_type); }
+
+	// Whether both are copies of the same value, for types whose value can't be changed by reference. It's always false for
+	// the rest of them, and it might be false for equal values which weren't copied from each other.
+	_FORCE_INLINE_ static bool is_same_immutable_value(const Variant &p_a, const Variant &p_b) {
+		if (p_a.type != p_b.type) {
+			return false;
+		}
+		if (Variant::_is_small_pod(p_a.type) || p_a.type == Variant::STRING || p_a.type == Variant::STRING_NAME) {
+			return p_a._data._int == p_b._data._int;
+		}
+		if (p_a.type == Variant::OBJECT || p_a.type == Variant::VECTOR2 || p_a.type == Variant::VECTOR3 || p_a.type == Variant::VECTOR3I) {
+			return memcmp(p_a._data._mem, p_b._data._mem, sizeof(p_a._data._mem)) == 0;
+		}
+		return false;
+	}
 	// Whether an empty `Variant` turns into one with the default value of the given type by just setting it.
 	_FORCE_INLINE_ static bool is_zero_initialized_type(Variant::Type p_type) {
 		return !Variant::_needs_deinit(p_type) && p_type != Variant::QUATERNION && p_type != Variant::COLOR;

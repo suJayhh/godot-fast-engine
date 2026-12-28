@@ -205,10 +205,14 @@ private:
 		Node *owner = nullptr;
 		HashMap<StringName, Node *> children;
 		mutable bool children_cache_dirty = false;
+		// The number of times that the cache was updated after removing a child, since it was generated.
+		mutable uint8_t children_cache_removals = 0;
 		// Whether `index` needs to be updated for the children in this range of the cache. Never the case while the cache itself is dirty.
 		mutable bool children_index_dirty = false;
 		uint32_t children_index_dirty_from = 0;
 		uint32_t children_index_dirty_to = 0; // Included.
+		// The last numbers given to children, by the first name that was tried. All the names in between are in use.
+		mutable HashMap<String, String> *last_serial_child_numbers = nullptr;
 		mutable LocalVector<Node *> children_cache;
 		HashMap<StringName, Node *> owned_unique_nodes;
 		bool unique_name_in_owner = false;
@@ -311,6 +315,7 @@ private:
 
 	void _validate_child_name(Node *p_child, bool p_force_human_readable = false);
 	void _generate_serial_child_name(const Node *p_child, StringName &name) const;
+	void _forget_last_serial_child_numbers();
 
 	void _propagate_enter_tree();
 	void _propagate_ready();
@@ -335,6 +340,7 @@ private:
 
 	friend class SceneTree;
 
+	void _find_children(const String &p_pattern, const String &p_type, const StringName &p_type_name, bool p_recursive, bool p_owned, TypedArray<Node> &r_children) const;
 	void _set_tree(SceneTree *p_tree);
 	void _propagate_pause_notification(bool p_enable);
 	void _propagate_suspend_notification(bool p_enable);
@@ -364,6 +370,7 @@ private:
 	void _update_children_index_impl() const;
 	_FORCE_INLINE_ int _get_index_from_cache_position(const Node *p_child, int p_position) const;
 	int _find_child_in_cache(const Node *p_child) const;
+	void _remove_child_from_cache(const Node *p_child);
 
 	// Process group management
 	void _add_process_group();

@@ -135,16 +135,7 @@ bool GDScriptDataType::is_type(const Variant &p_variant, bool p_allow_implicit_c
 				return !was_freed;
 			}
 
-			Ref<Script> base = obj && obj->get_script_instance() ? obj->get_script_instance()->get_script() : nullptr;
-			bool valid = false;
-			while (base.is_valid()) {
-				if (base == script_type) {
-					valid = true;
-					break;
-				}
-				base = base->get_base_script();
-			}
-			return valid;
+			return GDScriptInstance::has_script(obj, script_type);
 		} break;
 	}
 	return false;
@@ -516,7 +507,68 @@ void GDScriptFunction::InlineCache::add_set_native(const Object *p_object, const
 	}
 }
 
+void GDScriptFunction::InlineCache::add_builtin_method(Variant::Type p_type, const StringName &p_name, int p_argcount) {
+	if (!_can_add()) {
+		return;
+	}
+
+	if (!Variant::has_builtin_method(p_type, p_name) || Variant::is_builtin_method_vararg(p_type, p_name) || Variant::is_builtin_method_static(p_type, p_name)) {
+		return;
+	}
+
+	const int argument_count = Variant::get_builtin_method_argument_count(p_type, p_name);
+	const Vector<Variant> default_arguments = Variant::get_builtin_method_default_arguments(p_type, p_name);
+	const int missing_count = argument_count - p_argcount;
+	if (missing_count < 0 || missing_count > default_arguments.size() || argument_count > BuiltinMethod::MAX_ARGUMENTS) {
+		return;
+	}
+
+	BuiltinMethod method;
+	method.function = Variant::get_validated_builtin_method(p_type, p_name);
+	method.base_type = p_type;
+	method.return_type = Variant::get_builtin_method_return_type(p_type, p_name);
+	method.argument_count = argument_count;
+	for (int i = 0; i < argument_count; i++) {
+		method.argument_types[i] = Variant::get_builtin_method_argument_type(p_type, p_name, i);
+		if (method.argument_types[i] == Variant::OBJECT) {
+			return; // The class has to be checked.
+		}
+	}
+	for (int i = 0; i < missing_count; i++) {
+		const Variant &value = default_arguments[default_arguments.size() - missing_count + i];
+		if (method.argument_types[p_argcount + i] != Variant::NIL && method.argument_types[p_argcount + i] != value.get_type()) {
+			return; // Would have to be converted.
+		}
+		method.missing_arguments.push_back(value);
+	}
+
+	static BinaryMutex mutex;
+	MutexLock lock(mutex);
+
+	const BuiltinMethod *old_first = first_builtin_method.load(std::memory_order_relaxed);
+	int count = 0;
+	for (const BuiltinMethod *E = old_first; E; E = E->next) {
+		if (E->base_type == p_type) {
+			return; // Either it doesn't work with these arguments, or another thread has just added it.
+		}
+		count++;
+	}
+	if (count >= MAX_ENTRIES) {
+		return;
+	}
+
+	method.next = old_first;
+	first_builtin_method.store(memnew(BuiltinMethod(method)), std::memory_order_release);
+}
+
 GDScriptFunction::InlineCache::~InlineCache() {
+	const BuiltinMethod *method = first_builtin_method.load(std::memory_order_relaxed);
+	while (method) {
+		const BuiltinMethod *next = method->next;
+		memdelete(const_cast<BuiltinMethod *>(method));
+		method = next;
+	}
+
 	for (const Entry *entry : { first.load(std::memory_order_relaxed), first_callable.load(std::memory_order_relaxed) }) {
 		while (entry) {
 			const Entry *next = entry->next;

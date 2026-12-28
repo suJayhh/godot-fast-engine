@@ -161,9 +161,24 @@ public:
 		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_ARITHMETIC)
 		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_ARITHMETIC)
 		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_COMPARISON)
+#define LIST_GUARDED_ARITHMETIC(m_name, ...) GDSCRIPT_GUARDED_ARITHMETIC_OPCODES(LIST_OPCODE, m_name)
+#define LIST_GUARDED_COMPARISON(m_name, ...) GDSCRIPT_GUARDED_COMPARISON_OPCODES(LIST_OPCODE, m_name)
+		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_GUARDED_ARITHMETIC)
+		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_GUARDED_ARITHMETIC)
+		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_GUARDED_COMPARISON)
+#undef LIST_GUARDED_ARITHMETIC
+#undef LIST_GUARDED_COMPARISON
 #define LIST_PACKED_ARRAY(m_name, ...) GDSCRIPT_FAST_PACKED_ARRAY_OPCODES(LIST_OPCODE, m_name)
 		GDSCRIPT_FAST_PACKED_ARRAYS(LIST_PACKED_ARRAY)
 #undef LIST_PACKED_ARRAY
+#define LIST_COMPONENT(m_name, ...) GDSCRIPT_FAST_COMPONENT_OPCODES(LIST_OPCODE, m_name)
+		GDSCRIPT_FAST_COMPONENTS(LIST_COMPONENT)
+#undef LIST_COMPONENT
+#define LIST_STRING_CONCATENATION(m_name, ...) GDSCRIPT_STRING_CONCATENATION_OPCODES(LIST_OPCODE, m_name)
+		GDSCRIPT_STRING_CONCATENATIONS(LIST_STRING_CONCATENATION)
+#undef LIST_STRING_CONCATENATION
+		OPCODE_SET_INDEXED_FAST_ARRAY,
+		OPCODE_GET_INDEXED_FAST_ARRAY,
 #undef LIST_OPCODE
 #undef LIST_ARITHMETIC
 #undef LIST_COMPARISON
@@ -372,12 +387,26 @@ public:
 			StringName callable_method; // The one that the callable has. Only for calling callables.
 		};
 
+		// Method of a type which isn't an object, called with arguments that don't need to be converted.
+		struct BuiltinMethod {
+			static constexpr int MAX_ARGUMENTS = 8;
+
+			const BuiltinMethod *next = nullptr;
+			Variant::ValidatedBuiltInMethod function = nullptr;
+			Variant::Type base_type = Variant::NIL;
+			Variant::Type return_type = Variant::NIL;
+			int argument_count = 0; // Including the ones which are missing in the call.
+			Variant::Type argument_types[MAX_ARGUMENTS] = {}; // `NIL` means that anything goes.
+			Vector<Variant> missing_arguments;
+		};
+
 	private:
 		// Entries are never modified nor removed after being added, so it's safe to read them from any thread.
 		static constexpr int MAX_ENTRIES = 8;
 		static constexpr int MAX_MISSES = 32;
 		std::atomic<const Entry *> first = nullptr;
 		std::atomic<const Entry *> first_callable = nullptr;
+		std::atomic<const BuiltinMethod *> first_builtin_method = nullptr;
 		std::atomic<uint8_t> miss_count = 0;
 
 		bool _can_add();
@@ -406,6 +435,8 @@ public:
 		void add_callable(const Object *p_object, const StringName &p_method);
 		void add_get_native(const Object *p_object, const StringName &p_name);
 		void add_set_native(const Object *p_object, const StringName &p_name);
+		_FORCE_INLINE_ const BuiltinMethod *find_builtin_method(Variant::Type p_type, const Variant **p_args, int p_argcount) const;
+		void add_builtin_method(Variant::Type p_type, const StringName &p_name, int p_argcount);
 
 		~InlineCache();
 	};

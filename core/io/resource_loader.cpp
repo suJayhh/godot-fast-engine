@@ -35,6 +35,7 @@
 #include "core/core_bind.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/file_access_pack.h"
 #include "core/io/resource_importer.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -59,6 +60,28 @@ Ref<ResourceFormatLoader> ResourceLoader::loader[ResourceLoader::MAX_LOADERS];
 
 int ResourceLoader::loader_count = 0;
 
+// The point at the beginning of the extension is optional.
+bool ResourceFormatLoader::_path_has_extension(const String &p_path, const String &p_extension) {
+	const int extension_length = p_extension.length();
+	const int start = p_path.length() - extension_length;
+	if (p_extension.begins_with(".")) {
+		if (start < 0) {
+			return false;
+		}
+	} else if (start < 1 || p_path[start - 1] != '.') {
+		return false;
+	}
+
+	const char32_t *path_ptr = p_path.ptr() + start;
+	const char32_t *extension_ptr = p_extension.ptr();
+	for (int i = 0; i < extension_length; i++) {
+		if (path_ptr[i] != extension_ptr[i] && String::char_uppercase(path_ptr[i]) != String::char_uppercase(extension_ptr[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool ResourceFormatLoader::recognize_path(const String &p_path, const String &p_for_type) const {
 	bool ret = false;
 	if (GDVIRTUAL_CALL(_recognize_path, p_path, p_for_type, ret)) {
@@ -73,8 +96,7 @@ bool ResourceFormatLoader::recognize_path(const String &p_path, const String &p_
 	}
 
 	for (const String &E : extensions) {
-		const String ext = !E.begins_with(".") ? "." + E : E;
-		if (p_path.right(ext.length()).nocasecmp_to(ext) == 0) {
+		if (_path_has_extension(p_path, E)) {
 			return true;
 		}
 	}
@@ -274,6 +296,9 @@ ResourceLoader::LoadToken::~LoadToken() {
 
 Ref<Resource> ResourceLoader::_load(const String &p_path, const String &p_original_path, const String &p_type_hint, CacheMode p_cache_mode, Error *r_error, bool p_use_sub_threads, float *r_progress) {
 	const String &original_path = p_original_path.is_empty() ? p_path : p_original_path;
+	if (load_nesting == 0) {
+		FileAccessPack::start_reusing_packs();
+	}
 	load_nesting++;
 
 	print_verbose(vformat("Loading resource: %s remapped: %s", p_path, _path_remap(p_path)));
@@ -294,6 +319,9 @@ Ref<Resource> ResourceLoader::_load(const String &p_path, const String &p_origin
 
 	res_ref_overrides.erase(load_nesting);
 	load_nesting--;
+	if (load_nesting == 0) {
+		FileAccessPack::stop_reusing_packs();
+	}
 
 	if (res.is_valid()) {
 		return res;
@@ -725,6 +753,18 @@ void ResourceLoader::_load_threaded_request_setup_user_token(LoadToken *p_token,
 Ref<Resource> ResourceLoader::load(const String &p_path, const String &p_type_hint, CacheMode p_cache_mode, Error *r_error) {
 	if (r_error) {
 		*r_error = OK;
+	}
+
+	if (p_cache_mode == CACHE_MODE_REUSE) {
+		// There's no need to create a task if it's already loaded, unless someone else is taking care of it at the moment.
+		const String local_path = _validate_local_path(p_path);
+		MutexLock thread_load_lock(thread_load_mutex);
+		if (!local_path.is_empty() && !cleaning_tasks && !thread_load_tasks.has(local_path)) {
+			Ref<Resource> existing = ResourceCache::get_ref(local_path);
+			if (existing.is_valid()) {
+				return existing;
+			}
+		}
 	}
 
 	LoadThreadMode thread_mode = LOAD_THREAD_FROM_CURRENT;

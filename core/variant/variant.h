@@ -335,6 +335,17 @@ private:
 
 	void _assign_internal(const Variant &p_variant);
 
+	// Takes the value of another variant, assuming that this one doesn't have anything to destroy.
+	_ALWAYS_INLINE_ void _move_from(Variant &p_variant) {
+		type = p_variant.type;
+		if (likely(_is_small_pod(p_variant.type))) {
+			_data._int = p_variant._data._int; // Reading more than what was just written is slow.
+		} else {
+			_data = p_variant._data;
+		}
+		p_variant.type = NIL;
+	}
+
 	_FORCE_INLINE_ void clear() {
 		if (unlikely(_needs_deinit(type))) { // Make it fast for types that don't need deinit.
 			_clear_internal();
@@ -889,9 +900,7 @@ public:
 			return;
 		}
 		clear();
-		type = p_variant.type;
-		_data = p_variant._data;
-		p_variant.type = NIL;
+		_move_from(p_variant);
 	}
 
 	static void register_types();
@@ -906,9 +915,7 @@ public:
 		reference(p_variant);
 	}
 	Variant(Variant &&p_variant) {
-		type = p_variant.type;
-		_data = p_variant._data;
-		p_variant.type = NIL;
+		_move_from(p_variant);
 	}
 	_FORCE_INLINE_ Variant() {}
 	_FORCE_INLINE_ ~Variant() {

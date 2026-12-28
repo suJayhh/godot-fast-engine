@@ -100,7 +100,7 @@ public:
 	virtual void write_or_right_operand(const Address &p_right_operand) = 0;
 	virtual void write_end_or(const Address &p_target) = 0;
 	virtual void write_start_ternary(const Address &p_target) = 0;
-	virtual void write_ternary_condition(const Address &p_condition) = 0;
+	virtual void write_ternary_condition(const Vector<int> &p_condition_jumps) = 0;
 	virtual void write_ternary_true_expr(const Address &p_expr) = 0;
 	virtual void write_ternary_false_expr(const Address &p_expr) = 0;
 	virtual void write_end_ternary() = 0;
@@ -142,7 +142,12 @@ public:
 	virtual void write_construct_dictionary(const Address &p_target, const Vector<Address> &p_arguments) = 0;
 	virtual void write_construct_typed_dictionary(const Address &p_target, const GDScriptDataType &p_key_type, const GDScriptDataType &p_value_type, const Vector<Address> &p_arguments) = 0;
 	virtual void write_await(const Address &p_target, const Address &p_operand) = 0;
+	// Jumps if the truth value of the condition is the given one. Whatever is written after all of the jumps of a condition
+	// has to be told about them, so they lead to the right place.
+	virtual void write_condition_jump(const Address &p_condition, bool p_jump_if, Vector<int> &r_jumps) = 0;
+	virtual void patch_condition_jumps(const Vector<int> &p_jumps) = 0; // To the instruction which is going to be written next.
 	virtual void write_if(const Address &p_condition) = 0;
+	virtual void write_if(const Vector<int> &p_condition_jumps) = 0;
 	virtual void write_else() = 0;
 	virtual void write_endif() = 0;
 	virtual void write_jump_if_shared(const Address &p_value) = 0;
@@ -153,7 +158,7 @@ public:
 	virtual void write_for(const Address &p_variable, bool p_use_conversion, bool p_is_range) = 0;
 	virtual void write_endfor(bool p_is_range) = 0;
 	virtual void start_while_condition() = 0; // Used to allow a jump to the expression evaluation.
-	virtual void write_while(const Address &p_condition) = 0;
+	virtual void write_while(const Vector<int> &p_condition_jumps) = 0;
 	virtual void write_endwhile() = 0;
 	virtual void write_break() = 0;
 	virtual void write_continue() = 0;
