@@ -448,14 +448,14 @@ uint64_t ThemeDB::get_owner_themes_id(const LocalVector<const Theme *> &p_themes
 	return last_owner_themes_id;
 }
 
-const Variant *ThemeDB::get_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
+const Variant *ThemeDB::get_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, bool p_existence, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
 	_check_shared_items();
-	const SharedItem *item = shared_items.getptr({ p_context, p_owner_themes, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type });
+	const SharedItem *item = shared_items.getptr({ p_context, p_owner_themes, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type, p_existence });
 	return item ? &item->value : nullptr;
 }
 
-const Variant *ThemeDB::add_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value) {
-	const SharedItemKey key = { p_context, p_owner_themes, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type };
+const Variant *ThemeDB::add_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, bool p_existence, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value) {
+	const SharedItemKey key = { p_context, p_owner_themes, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type, p_existence };
 	return &shared_items.insert(key, { p_value, p_theme_type, p_type_variation, p_name })->value.value;
 }
 

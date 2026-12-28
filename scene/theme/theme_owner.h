@@ -63,6 +63,8 @@ class ThemeOwner : public Object {
 	Ref<Theme> _get_owner_node_theme(Node *p_owner_node) const;
 	uint64_t _get_owner_themes_id() const;
 
+	const Variant *_get_shared_theme_lookup(const Node *p_for_node, Theme::DataType p_data_type, bool p_existence, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
+
 public:
 	// Theme owner node.
 
@@ -92,6 +94,7 @@ public:
 	// Returns `nullptr` if the item has to be looked up with the methods above.
 	const Variant *get_shared_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
 	bool has_theme_item_in_types(Theme::DataType p_data_type, const StringName &p_name, const Vector<StringName> &p_theme_types);
+	bool has_theme_item(const Node *p_for_node, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
 
 	float get_theme_default_base_scale();
 	Ref<Font> get_theme_default_font();

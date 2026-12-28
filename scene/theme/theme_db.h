@@ -138,15 +138,16 @@ private:
 		const void *type_variation = nullptr;
 		const void *item_name = nullptr;
 		Theme::DataType data_type = Theme::DATA_TYPE_MAX;
+		bool existence = false; // Whether there is such an item, instead of its value.
 
 		_FORCE_INLINE_ bool operator==(const SharedItemKey &p_key) const {
-			return item_name == p_key.item_name && theme_type == p_key.theme_type && type_variation == p_key.type_variation && context == p_key.context && owner_themes == p_key.owner_themes && data_type == p_key.data_type;
+			return item_name == p_key.item_name && theme_type == p_key.theme_type && type_variation == p_key.type_variation && context == p_key.context && owner_themes == p_key.owner_themes && data_type == p_key.data_type && existence == p_key.existence;
 		}
 		static _FORCE_INLINE_ uint32_t hash(const SharedItemKey &p_key) {
 			uint64_t h = uint64_t(uintptr_t(p_key.item_name));
 			h = h * 0x9E3779B97F4A7C15 + uint64_t(uintptr_t(p_key.theme_type));
 			h = h * 0x9E3779B97F4A7C15 + uint64_t(uintptr_t(p_key.type_variation));
-			h = h * 0x9E3779B97F4A7C15 + uint64_t(uintptr_t(p_key.context)) + p_key.owner_themes * uint64_t(Theme::DATA_TYPE_MAX) + uint64_t(p_key.data_type);
+			h = h * 0x9E3779B97F4A7C15 + uint64_t(uintptr_t(p_key.context)) + p_key.owner_themes * (uint64_t(Theme::DATA_TYPE_MAX) * 2) + uint64_t(p_key.data_type) * 2 + uint64_t(p_key.existence);
 			return hash_one_uint64(h);
 		}
 	};
@@ -224,8 +225,8 @@ public:
 
 	void clear_shared_theme_items();
 	uint64_t get_owner_themes_id(const LocalVector<const Theme *> &p_themes);
-	const Variant *get_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
-	const Variant *add_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value);
+	const Variant *get_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, bool p_existence, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
+	const Variant *add_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, bool p_existence, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value);
 
 	void get_class_items(const StringName &p_class_name, List<ThemeItemBind> *r_list, bool p_include_inherited = false, Theme::DataType p_filter_type = Theme::DATA_TYPE_MAX);
 
