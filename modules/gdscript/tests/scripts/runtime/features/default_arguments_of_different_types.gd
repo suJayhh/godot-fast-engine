@@ -7,6 +7,7 @@ func test():
 	# The default arguments of these are empty arrays with different element types.
 	var query := PhysicsRayQueryParameters3D.create(Vector3.ZERO, Vector3.ONE)
 	var arrays := []
+	@warning_ignore("return_value_discarded")
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array([Vector3.ZERO, Vector3.ONE, Vector3.UP])
 	var mesh := ArrayMesh.new()

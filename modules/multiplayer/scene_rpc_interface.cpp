@@ -244,9 +244,8 @@ void SceneRPCInterface::_process_rpc(Node *p_node, const uint16_t p_rpc_method_i
 
 	// Check that remote can call the RPC on this node.
 	const RPCConfigCache &cache_config = _get_node_config(p_node);
-	const RPCConfig *config_ptr = cache_config.configs.getptr(p_rpc_method_id);
-	ERR_FAIL_COND(!config_ptr && !cache_config.configs.has(p_rpc_method_id));
-	const RPCConfig &config = *config_ptr;
+	ERR_FAIL_COND(!cache_config.configs.has(p_rpc_method_id));
+	const RPCConfig &config = cache_config.configs[p_rpc_method_id];
 
 	bool can_call = false;
 	switch (config.rpc_mode) {

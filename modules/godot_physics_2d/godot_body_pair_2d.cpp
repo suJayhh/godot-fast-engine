@@ -525,7 +525,8 @@ void GodotBodyPair2D::solve(real_t p_step) {
 		return;
 	}
 
-	const real_t max_bias_av = MAX_BIAS_ROTATION / p_step;
+	// There's no limit if the time goes backwards.
+	const real_t max_bias_av = p_step > 0.0 ? MAX_BIAS_ROTATION / p_step : Math::INF;
 
 	const real_t inv_mass_A = solve_inv_mass_A;
 	const real_t inv_mass_B = solve_inv_mass_B;

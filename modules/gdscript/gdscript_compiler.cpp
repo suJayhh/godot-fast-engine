@@ -284,7 +284,7 @@ static bool _can_use_validate_call(GDScriptCodeGenerator *p_generator, const Met
 		GDScriptDataType type;
 		type.kind = GDScriptDataType::BUILTIN;
 		type.builtin_type = value.get_type();
-		r_arguments.push_back(GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::CONSTANT, p_generator->add_or_get_constant(value), type));
+		r_arguments.push_back(GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::CONSTANT, p_generator->add_or_get_exact_constant(value), type));
 	}
 	return true;
 }

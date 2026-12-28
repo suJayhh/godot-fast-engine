@@ -639,8 +639,9 @@ static void MergeVertsFast(int piTriList_in_and_out[], STmpVert pTmpVert[], cons
 		for (l=(iL_in+1); l<=iR_in; l++)
 		{
 			const __m128 v = _mm_loadu_ps(pTmpVert[l].vert);
-			vMin = _mm_min_ps(vMin, v);
-			vMax = _mm_max_ps(vMax, v);
+			// these return the second one if any of them is NaN, which has to be ignored
+			vMin = _mm_min_ps(v, vMin);
+			vMax = _mm_max_ps(v, vMax);
 		}
 		_mm_storeu_ps(fvTmp, vMin);
 		for (c=0; c<3; c++) fvMin[c]=fvTmp[c];

@@ -756,6 +756,10 @@ Files extracted from upstream source:
 - `include/` and `src/`, except `readme.md`, `*.wprp` and `etw.man` files
 - `LICENSE`
 
+Patches:
+
+- `0001-refuse-impossible-sizes.patch`
+
 
 ## mingw-std-threads
 

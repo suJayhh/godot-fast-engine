@@ -815,6 +815,38 @@ TEST_SUITE("[Navigation3D]") {
 
 	// FIXME: The race condition mentioned below is actually a problem and fails on CI (GH-90613).
 	/*
+	TEST_CASE("[NavigationServer3D] Polygons with invalid vertices shouldn't hide the others") {
+		NavigationServer3D *navigation_server = NavigationServer3D::get_singleton();
+		Ref<NavigationMesh> navigation_mesh = memnew(NavigationMesh);
+		// Three separate squares, and the one in the middle has an invalid vertex.
+		Vector<Vector3> vertices;
+		Vector<Vector<int>> polygons;
+		for (int i = 0; i < 3; i++) {
+			const real_t x = i * 10;
+			vertices.append_array({ Vector3(x, 0, 0), Vector3(x + 1, 0, 0), Vector3(x + 1, 0, 1), Vector3(i == 1 ? real_t(Math::NaN) : x, 0, 1) });
+			polygons.push_back({ i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3 });
+		}
+		navigation_mesh->set_vertices(vertices);
+		navigation_mesh->set_polygons(polygons);
+
+		RID map = navigation_server->map_create();
+		RID region = navigation_server->region_create();
+		navigation_server->map_set_active(map, true);
+		navigation_server->map_set_use_async_iterations(map, false);
+		navigation_server->region_set_use_async_iterations(region, false);
+		navigation_server->region_set_map(region, map);
+		navigation_server->region_set_navigation_mesh(region, navigation_mesh);
+		navigation_server->physics_process(0.0);
+
+		const Vector<Vector3> path = navigation_server->map_get_path(map, Vector3(-5, 0, 0), Vector3(-4, 0, 0), true);
+		REQUIRE_FALSE(path.is_empty());
+		CHECK(path[0].is_equal_approx(Vector3(0, 0, 0)));
+
+		navigation_server->free_rid(region);
+		navigation_server->free_rid(map);
+		navigation_server->physics_process(0.0);
+	}
+
 	TEST_CASE("[NavigationServer3D] Server should be able to bake asynchronously") {
 		NavigationServer3D *navigation_server = NavigationServer3D::get_singleton();
 		Ref<NavigationMesh> navigation_mesh = memnew(NavigationMesh);
