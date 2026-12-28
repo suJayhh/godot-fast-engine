@@ -314,6 +314,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
 
 	RID prev_material_uniform_set;
+	SceneShaderForwardClustered::MaterialData *prev_material = nullptr;
 
 	RID prev_vertex_array_rd;
 	RID prev_index_array_rd;
@@ -347,9 +348,48 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 	bool should_request_redraw = false;
 
+	// Everything needed to draw a surface is in random places of the memory, so it's loaded in several steps while drawing the previous ones.
+	constexpr uint32_t PREFETCH_SURFACE_DISTANCE = 9;
+	constexpr uint32_t PREFETCH_MESH_DISTANCE = 6;
+	constexpr uint32_t PREFETCH_VERSIONS_DISTANCE = 4;
+	constexpr uint32_t PREFETCH_ARRAYS_DISTANCE = 2;
+	const auto get_mesh_surface = [&](const GeometryInstanceSurfaceDataCache *p_surf) {
+		return (shadow_pass || p_pass_mode == PASS_MODE_DEPTH) ? p_surf->surface_shadow : p_surf->surface;
+	};
+	const auto prefetch_next = [&](uint32_t p_element) {
+		if (p_element + PREFETCH_SURFACE_DISTANCE < p_to_element) {
+			const GeometryInstanceSurfaceDataCache *surf = p_params->elements[p_element + PREFETCH_SURFACE_DISTANCE];
+			prefetch_read(surf);
+			prefetch_read(&surf->owner);
+		}
+		if (p_element + PREFETCH_MESH_DISTANCE < p_to_element) {
+			const GeometryInstanceSurfaceDataCache *surf = p_params->elements[p_element + PREFETCH_MESH_DISTANCE];
+			prefetch_read(&surf->owner->base_flags);
+			prefetch_read(&surf->owner->instance_count);
+			prefetch_read(&surf->owner->transforms_uniform_set);
+			prefetch_read(surf->material);
+			if (const void *mesh_surface = get_mesh_surface(surf)) {
+				mesh_storage->mesh_surface_prefetch(mesh_surface);
+			}
+		}
+		if (p_element + PREFETCH_VERSIONS_DISTANCE < p_to_element) {
+			if (const void *mesh_surface = get_mesh_surface(p_params->elements[p_element + PREFETCH_VERSIONS_DISTANCE])) {
+				mesh_storage->mesh_surface_prefetch_versions(mesh_surface, p_params->element_info[p_element + PREFETCH_VERSIONS_DISTANCE].lod_index);
+			}
+		}
+		if (p_element + PREFETCH_ARRAYS_DISTANCE < p_to_element) {
+			const GeometryInstanceSurfaceDataCache *surf = p_params->elements[p_element + PREFETCH_ARRAYS_DISTANCE];
+			if (void *mesh_surface = get_mesh_surface(surf)) {
+				mesh_storage->mesh_surface_prefetch_arrays(mesh_surface, p_params->element_info[p_element + PREFETCH_ARRAYS_DISTANCE].lod_index, prev_surface.input_mask, (shadow_pass || p_pass_mode == PASS_MODE_DEPTH) ? surf->material_uniform_set_shadow : surf->material_uniform_set);
+			}
+		}
+	};
+
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
 		const RenderElementInfo &element_info = p_params->element_info[i];
+
+		prefetch_next(i);
 
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
 			// Some surfaces can be repeated in multiple render lists. We exclude them from being rendered on the color pass based on the
@@ -386,7 +426,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 #endif
 				material_uniform_set = surf->material_uniform_set;
 				shader = surf->shader;
-				surf->material->set_as_used();
+				if (surf->material != prev_material) {
+					surf->material->set_as_used();
+					prev_material = surf->material;
+				}
 #ifdef DEBUG_ENABLED
 			}
 #endif
