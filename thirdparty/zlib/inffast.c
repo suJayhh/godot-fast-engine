@@ -12,6 +12,79 @@
 #  pragma message("Assembler code may have bugs -- use at your own risk")
 #else
 
+/* -- GODOT start -- */
+#ifdef INFLATE_WIDE_HOLD
+typedef unsigned long long inflate_hold;
+/* Fill the hold with at least 56 bits, which is enough for a length/distance
+   pair. The bits above `bits` are either zero or already the right ones. */
+#  define REFILL() \
+    do { \
+        inflate_hold next; \
+        memcpy(&next, in, 8); \
+        hold |= next << bits; \
+        in += (63 - bits) >> 3; \
+        bits |= 56; \
+    } while (0)
+#else
+typedef unsigned long inflate_hold;
+#endif
+
+/* Copy len bytes from dist bytes before out, which may overlap. Nothing is
+   written after the len bytes. Return the end of the copy. */
+static unsigned char FAR *copy_match(unsigned char FAR *out, unsigned dist,
+                                     unsigned len) {
+    const unsigned char FAR *from = out - dist;
+    unsigned char FAR *end = out + len;
+
+    if (dist == 1) {
+        memset(out, *from, len);
+        return end;
+    }
+    if (dist < 8) {
+        /* Repeat the pattern until it's at least 8 bytes long. */
+        unsigned count = dist * (7 / dist);
+        if (count + 8 > len) {
+            do {
+                *out++ = *from++;
+            } while (out < end);
+            return end;
+        }
+        while (count--) {
+            *out = *(out - dist);
+            out++;
+        }
+        len = (unsigned)(end - out);
+        dist = (unsigned)(out - from);
+    }
+    if (len >= 16 && dist >= 16) {
+        do {
+            memcpy(out, from, 16);
+            out += 16;
+            from += 16;
+            len -= 16;
+        } while (len >= 16);
+        if (len)
+            memcpy(end - 16, end - 16 - dist, 16);
+        return end;
+    }
+    if (len >= 8) {
+        do {
+            memcpy(out, from, 8);
+            out += 8;
+            from += 8;
+            len -= 8;
+        } while (len >= 8);
+        if (len)
+            memcpy(end - 8, end - 8 - dist, 8);
+        return end;
+    }
+    while (len--) {
+        *out++ = *from++;
+    }
+    return end;
+}
+/* -- GODOT end -- */
+
 /*
    Decode literal, length, and distance codes and write out the resulting
    literal and match bytes until either not enough input or output is
@@ -23,7 +96,7 @@
    Entry assumptions:
 
         state->mode == LEN
-        strm->avail_in >= 6
+        strm->avail_in >= INFLATE_FAST_MIN_HAVE
         strm->avail_out >= 258
         start >= strm->avail_out
         state->bits < 8
@@ -61,7 +134,7 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     unsigned whave;             /* valid bytes in the window */
     unsigned wnext;             /* window write index */
     unsigned char FAR *window;  /* allocated sliding window, if wsize != 0 */
-    unsigned long hold;         /* local strm->hold */
+    inflate_hold hold;          /* local strm->hold */ /* -- GODOT -- */
     unsigned bits;              /* local strm->bits */
     code const FAR *lcode;      /* local strm->lencode */
     code const FAR *dcode;      /* local strm->distcode */
@@ -77,7 +150,7 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     /* copy state to local variables */
     state = (struct inflate_state FAR *)strm->state;
     in = strm->next_in;
-    last = in + (strm->avail_in - 5);
+    last = in + (strm->avail_in - (INFLATE_FAST_MIN_HAVE - 1)); /* -- GODOT -- */
     out = strm->next_out;
     beg = out - (start - strm->avail_out);
     end = out + (strm->avail_out - 257);
@@ -98,12 +171,18 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     /* decode literals and length/distances until end-of-block or not enough
        input data or output space */
     do {
+/* -- GODOT start -- */
+#ifdef INFLATE_WIDE_HOLD
+        REFILL();
+#else
         if (bits < 15) {
             hold += (unsigned long)(*in++) << bits;
             bits += 8;
             hold += (unsigned long)(*in++) << bits;
             bits += 8;
         }
+#endif
+/* -- GODOT end -- */
         here = lcode + (hold & lmask);
       dolen:
         op = (unsigned)(here->bits);
@@ -120,21 +199,25 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
             len = (unsigned)(here->val);
             op &= 15;                           /* number of extra bits */
             if (op) {
+#ifndef INFLATE_WIDE_HOLD /* -- GODOT -- */
                 if (bits < op) {
                     hold += (unsigned long)(*in++) << bits;
                     bits += 8;
                 }
+#endif
                 len += (unsigned)hold & ((1U << op) - 1);
                 hold >>= op;
                 bits -= op;
             }
             Tracevv((stderr, "inflate:         length %u\n", len));
+#ifndef INFLATE_WIDE_HOLD /* -- GODOT -- */
             if (bits < 15) {
                 hold += (unsigned long)(*in++) << bits;
                 bits += 8;
                 hold += (unsigned long)(*in++) << bits;
                 bits += 8;
             }
+#endif
             here = dcode + (hold & dmask);
           dodist:
             op = (unsigned)(here->bits);
@@ -144,6 +227,7 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
             if (op & 16) {                      /* distance base */
                 dist = (unsigned)(here->val);
                 op &= 15;                       /* number of extra bits */
+#ifndef INFLATE_WIDE_HOLD /* -- GODOT -- */
                 if (bits < op) {
                     hold += (unsigned long)(*in++) << bits;
                     bits += 8;
@@ -152,6 +236,7 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
                         bits += 8;
                     }
                 }
+#endif
                 dist += (unsigned)hold & ((1U << op) - 1);
 #ifdef INFLATE_STRICT
                 if (dist > dmax) {
@@ -194,72 +279,37 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
                         }
 #endif
                     }
-                    from = window;
-                    if (wnext == 0) {           /* very common case */
-                        from += wsize - op;
-                        if (op < len) {         /* some from window */
-                            len -= op;
-                            do {
-                                *out++ = *from++;
-                            } while (--op);
-                            from = out - dist;  /* rest from output */
-                        }
+                    /* -- GODOT start -- */
+                    /* Copy from the window first, in up to two parts, then
+                       the rest from the output. */
+                    if (wnext >= op || wnext == 0) {    /* contiguous */
+                        from = window + (wnext == 0 ? wsize : wnext) - op;
                     }
-                    else if (wnext < op) {      /* wrap around window */
-                        from += wsize + wnext - op;
-                        op -= wnext;
-                        if (op < len) {         /* some from end of window */
-                            len -= op;
-                            do {
-                                *out++ = *from++;
-                            } while (--op);
+                    else {                      /* wrap around window */
+                        unsigned part = op - wnext;
+                        from = window + wsize - part;
+                        if (part < len) {
+                            memcpy(out, from, part);
+                            out += part;
+                            len -= part;
+                            op = wnext;
                             from = window;
-                            if (wnext < len) {  /* some from start of window */
-                                op = wnext;
-                                len -= op;
-                                do {
-                                    *out++ = *from++;
-                                } while (--op);
-                                from = out - dist;      /* rest from output */
-                            }
                         }
                     }
-                    else {                      /* contiguous in window */
-                        from += wnext - op;
-                        if (op < len) {         /* some from window */
-                            len -= op;
-                            do {
-                                *out++ = *from++;
-                            } while (--op);
-                            from = out - dist;  /* rest from output */
-                        }
+                    if (op < len) {             /* some from window */
+                        memcpy(out, from, op);
+                        out += op;
+                        out = copy_match(out, dist, len - op);
                     }
-                    while (len > 2) {
-                        *out++ = *from++;
-                        *out++ = *from++;
-                        *out++ = *from++;
-                        len -= 3;
-                    }
-                    if (len) {
-                        *out++ = *from++;
-                        if (len > 1)
-                            *out++ = *from++;
+                    else {
+                        memcpy(out, from, len);
+                        out += len;
                     }
                 }
                 else {
-                    from = out - dist;          /* copy direct from output */
-                    do {                        /* minimum length is three */
-                        *out++ = *from++;
-                        *out++ = *from++;
-                        *out++ = *from++;
-                        len -= 3;
-                    } while (len > 2);
-                    if (len) {
-                        *out++ = *from++;
-                        if (len > 1)
-                            *out++ = *from++;
-                    }
+                    out = copy_match(out, dist, len);
                 }
+                /* -- GODOT end -- */
             }
             else if ((op & 64) == 0) {          /* 2nd level distance code */
                 here = dcode + here->val + (hold & ((1U << op) - 1));
@@ -296,10 +346,14 @@ void ZLIB_INTERNAL inflate_fast(z_streamp strm, unsigned start) {
     /* update state and return */
     strm->next_in = in;
     strm->next_out = out;
-    strm->avail_in = (unsigned)(in < last ? 5 + (last - in) : 5 - (in - last));
+    /* -- GODOT start -- */
+    strm->avail_in = (unsigned)(in < last ?
+                                (INFLATE_FAST_MIN_HAVE - 1) + (last - in) :
+                                (INFLATE_FAST_MIN_HAVE - 1) - (in - last));
+    /* -- GODOT end -- */
     strm->avail_out = (unsigned)(out < end ?
                                  257 + (end - out) : 257 - (out - end));
-    state->hold = hold;
+    state->hold = (unsigned long)hold; /* -- GODOT -- */
     state->bits = bits;
     return;
 }

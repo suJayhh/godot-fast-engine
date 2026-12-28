@@ -912,7 +912,9 @@ int ZEXPORT inflate(z_streamp strm, int flush) {
             state->mode = LEN;
                 /* fallthrough */
         case LEN:
-            if (have >= 6 && left >= 258) {
+            /* -- GODOT start -- */
+            if (have >= INFLATE_FAST_MIN_HAVE && left >= 258) {
+            /* -- GODOT end -- */
                 RESTORE();
                 inflate_fast(strm, out);
                 LOAD();
