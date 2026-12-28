@@ -1382,7 +1382,7 @@ struct GodotConcavePolygonShape3D::Tree {
 	Vector<Vector3> vertices;
 	LocalVector<_BVHBuildParams::Bounds> bounds; // Only used to build it.
 
-	LocalVector<Face> faces;
+	LocalVector<Vector3> normals;
 	LocalVector<BVH> nodes;
 
 	static inline BinaryMutex mutex;
@@ -1491,7 +1491,6 @@ bool GodotConcavePolygonShape3D::intersect_segment(const Vector3 &p_begin, const
 		return false;
 	}
 
-	const Face *faces_ptr = built_tree->faces.ptr();
 	const Vector3 *vertices_ptr = vertices.ptr();
 	const BVH *bvh_ptr = built_tree->nodes.ptr();
 	const int32_t bvh_size = built_tree->nodes.size();
@@ -1573,25 +1572,25 @@ bool GodotConcavePolygonShape3D::intersect_segment(const Vector3 &p_begin, const
 		intersects = intersects && !(end < start) && start <= max_position;
 #endif
 
-		if (!intersects) {
-			i = node.skip_to;
-			continue;
-		}
 		i++;
-
-		if (node.face_index < 0) {
+		if (!intersects) {
+			i = MAX(i, node.skip_to_or_face); // The leaves don't have children to skip.
 			continue;
 		}
 
-		const Face &f = faces_ptr[node.face_index];
-		face.normal = f.normal;
-		face.vertex[0] = vertices_ptr[f.indices[0]];
-		face.vertex[1] = vertices_ptr[f.indices[1]];
-		face.vertex[2] = vertices_ptr[f.indices[2]];
+		if (node.skip_to_or_face >= 0) {
+			continue;
+		}
+
+		int face_index = ~node.skip_to_or_face;
+		const Vector3 *face_vertices = vertices_ptr + int64_t(face_index) * 3;
+		// The normal isn't set, since the face calculates it when it's hit.
+		face.vertex[0] = face_vertices[0];
+		face.vertex[1] = face_vertices[1];
+		face.vertex[2] = face_vertices[2];
 
 		Vector3 res;
 		Vector3 normal;
-		int face_index = node.face_index;
 		if (face.intersect_segment(p_begin, p_end, res, normal, face_index, true)) {
 			const real_t d = dir.dot(res) - begin_distance;
 			if ((d > 0) && (d < min_d)) {
@@ -1623,7 +1622,7 @@ void GodotConcavePolygonShape3D::cull(const AABB &p_local_aabb, QueryCallback p_
 		return;
 	}
 
-	const Face *faces_ptr = built_tree->faces.ptr();
+	const Vector3 *normals_ptr = built_tree->normals.ptr();
 	const Vector3 *vertices_ptr = vertices.ptr();
 	const BVH *bvh_ptr = built_tree->nodes.ptr();
 	const int32_t bvh_size = built_tree->nodes.size();
@@ -1651,17 +1650,24 @@ void GodotConcavePolygonShape3D::cull(const AABB &p_local_aabb, QueryCallback p_
 		const bool intersects = !(aabb_min.x >= node.max.x || aabb_max.x <= node.min.x || aabb_min.y >= node.max.y || aabb_max.y <= node.min.y || aabb_min.z >= node.max.z || aabb_max.z <= node.min.z);
 #endif
 
-		i = intersects ? i + 1 : node.skip_to;
+		i++;
+		if (!intersects) {
+			i = MAX(i, node.skip_to_or_face); // The leaves don't have children to skip.
+			continue;
+		}
 
-		if (intersects && node.face_index >= 0) {
-			const Face &f = faces_ptr[node.face_index];
-			face.normal = f.normal;
-			face.vertex[0] = vertices_ptr[f.indices[0]];
-			face.vertex[1] = vertices_ptr[f.indices[1]];
-			face.vertex[2] = vertices_ptr[f.indices[2]];
-			if (p_callback(p_userdata, &face)) {
-				return;
-			}
+		if (node.skip_to_or_face >= 0) {
+			continue;
+		}
+
+		const int32_t face_index = ~node.skip_to_or_face;
+		const Vector3 *face_vertices = vertices_ptr + int64_t(face_index) * 3;
+		face.normal = normals_ptr[face_index];
+		face.vertex[0] = face_vertices[0];
+		face.vertex[1] = face_vertices[1];
+		face.vertex[2] = face_vertices[2];
+		if (p_callback(p_userdata, &face)) {
+			return;
 		}
 	}
 }
@@ -1824,7 +1830,7 @@ void GodotConcavePolygonShape3D::_build_bvh(_BVHBuildParams &p_params, uint32_t 
 	if (p_size == 1) {
 		// Leaf.
 		p_params.get_bounds(items[0], node);
-		node.face_index = items[0].face_index;
+		node.skip_to_or_face = ~items[0].face_index;
 	} else {
 		const int axis = p_params.merge_bounds(items, p_size, node);
 
@@ -1854,10 +1860,8 @@ void GodotConcavePolygonShape3D::_build_bvh(_BVHBuildParams &p_params, uint32_t 
 		const uint32_t split = p_size / 2;
 		_build_bvh(p_params, p_from, split, axis);
 		_build_bvh(p_params, p_from + split, p_size - split, axis);
-		node.face_index = -1;
+		node.skip_to_or_face = p_params.node_count;
 	}
-
-	node.skip_to = p_params.node_count;
 }
 
 void GodotConcavePolygonShape3D::Tree::build() {
@@ -1868,16 +1872,13 @@ void GodotConcavePolygonShape3D::Tree::build() {
 	face_centers.resize_uninitialized(face_count);
 	LocalVector<_BVHBuildParams::Item> items;
 	items.resize(face_count);
-	faces.resize(face_count);
+	normals.resize_uninitialized(face_count);
 
 	for (int i = 0; i < face_count; i++) {
 		const Face3 face(vertices_ptr[i * 3 + 0], vertices_ptr[i * 3 + 1], vertices_ptr[i * 3 + 2]);
 		face_centers[i] = face.get_aabb().get_center();
 		items[i].face_index = i;
-		faces[i].indices[0] = i * 3 + 0;
-		faces[i].indices[1] = i * 3 + 1;
-		faces[i].indices[2] = i * 3 + 2;
-		faces[i].normal = face.get_plane().normal;
+		normals[i] = face.get_plane().normal;
 	}
 
 	nodes.resize(face_count * 2 - 1);
