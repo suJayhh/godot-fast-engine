@@ -41,11 +41,13 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, Object);
 #include "core/math/simd_config.h"
 #include "core/object/object.h"
 #include "core/os/os.h"
+#include "core/string/number_text.h"
 #include "core/string/print_string.h"
 #include "core/string/string_name.h"
 #include "core/string/translation_server.h"
 #include "core/string/ucaps.h"
 #include "core/variant/variant.h"
+#include "core/variant/variant_internal.h"
 #include "core/version_generated.gen.h"
 
 #include <thirdparty/grisu2/grisu2.h>
@@ -523,6 +525,9 @@ bool String::operator==(const char32_t *p_str) const {
 }
 
 bool String::operator==(const String &p_str) const {
+	if (ptr() == p_str.ptr()) {
+		return true; // Copies share their memory.
+	}
 	return span() == p_str.span();
 }
 
@@ -1948,49 +1953,13 @@ String String::num_uint64(uint64_t p_num, int base, bool capitalize_hex) {
 }
 
 String String::num_real(double p_num, bool p_trailing) {
-	if (Math::is_nan(p_num) || Math::is_inf(p_num)) {
-		return num(p_num, 0);
-	}
-
-	if (p_num == (double)(int64_t)p_num) {
-		if (p_trailing) {
-			return num_int64((int64_t)p_num) + ".0";
-		} else {
-			return num_int64((int64_t)p_num);
-		}
-	}
-
-	int decimals = 14;
-	// We want to align the digits to the above sane default, so we only need
-	// to subtract log10 for numbers with a positive power of ten magnitude.
-	const double abs_num = Math::abs(p_num);
-	if (abs_num > 10) {
-		decimals -= (int)std::floor(std::log10(abs_num));
-	}
-
-	return num(p_num, decimals);
+	NumberText text;
+	return text.add_real(p_num, p_trailing);
 }
 
 String String::num_real(float p_num, bool p_trailing) {
-	if (Math::is_nan(p_num) || Math::is_inf(p_num)) {
-		return num(p_num, 0);
-	}
-
-	if (p_num == (float)(int64_t)p_num) {
-		if (p_trailing) {
-			return num_int64((int64_t)p_num) + ".0";
-		} else {
-			return num_int64((int64_t)p_num);
-		}
-	}
-	int decimals = 6;
-	// We want to align the digits to the above sane default, so we only need
-	// to subtract log10 for numbers with a positive power of ten magnitude.
-	const float abs_num = Math::abs(p_num);
-	if (abs_num > 10) {
-		decimals -= (int)std::floor(std::log10(abs_num));
-	}
-	return num(p_num, decimals);
+	NumberText text;
+	return text.add_real(p_num, p_trailing);
 }
 
 String String::num_scientific(double p_num) {
@@ -2838,6 +2807,45 @@ static double built_in_strtod(
 			p += 1;
 		}
 		sign = false;
+	}
+
+	/*
+	 * Most numbers don't have an exponent, nor more digits than what fits in an
+	 * integer, so reading them once is enough. The powers of 10 are exact, so
+	 * this gives the same result as the code below.
+	 */
+
+	{
+		static const double exactPowersOf10[] = {
+			1., 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9,
+			1.0e10, 1.0e11, 1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18
+		};
+		constexpr int maxDigits = 18;
+
+		uint64_t mantissa = 0;
+		int decimals = 0;
+		const C *q = p;
+		const C *begin = p;
+		while (is_digit(char32_t(*q))) {
+			mantissa = mantissa * 10 + (*q - '0');
+			q++;
+		}
+		int digits = q - begin;
+		if (*q == '.') {
+			q++;
+			begin = q;
+			while (is_digit(char32_t(*q))) {
+				mantissa = mantissa * 10 + (*q - '0');
+				q++;
+			}
+			decimals = q - begin;
+			digits += decimals;
+		}
+		if (likely(digits > 0 && digits <= maxDigits && *q != 'e' && *q != 'E')) {
+			fraction = double(int64_t(mantissa)) / exactPowersOf10[decimals];
+			p = q;
+			goto done;
+		}
 	}
 
 	/*
@@ -3944,16 +3952,41 @@ float String::similarity(const String &p_string) const {
 }
 
 static bool _wildcard_match(const char32_t *p_pattern, const char32_t *p_string, bool p_case_sensitive) {
-	switch (*p_pattern) {
-		case '\0':
-			return !*p_string;
-		case '*':
-			return _wildcard_match(p_pattern + 1, p_string, p_case_sensitive) || (*p_string && _wildcard_match(p_pattern, p_string + 1, p_case_sensitive));
-		case '?':
-			return *p_string && (*p_string != '.') && _wildcard_match(p_pattern + 1, p_string + 1, p_case_sensitive);
-		default:
+	// What follows the last asterisk is matched as early as possible. If it can't be, it's tried again one character later.
+	const char32_t *after_asterisk = nullptr;
+	const char32_t *retry_string = nullptr;
 
-			return (p_case_sensitive ? (*p_string == *p_pattern) : (_find_upper(*p_string) == _find_upper(*p_pattern))) && _wildcard_match(p_pattern + 1, p_string + 1, p_case_sensitive);
+	while (true) {
+		const char32_t c = *p_pattern;
+		if (c == '*') {
+			p_pattern++;
+			if (!*p_pattern) {
+				return true;
+			}
+			after_asterisk = p_pattern;
+			retry_string = p_string;
+			continue;
+		}
+		if (!*p_string) {
+			return !c;
+		}
+
+		bool matches;
+		if (c == '?') {
+			matches = *p_string != '.';
+		} else {
+			matches = p_case_sensitive ? (*p_string == c) : (c && _find_upper(*p_string) == _find_upper(c));
+		}
+
+		if (matches) {
+			p_pattern++;
+			p_string++;
+		} else if (after_asterisk) {
+			p_pattern = after_asterisk;
+			p_string = ++retry_string;
+		} else {
+			return false;
+		}
 	}
 }
 
@@ -5021,6 +5054,10 @@ static _FORCE_INLINE_ char32_t _get_c_escaped_multiline(char32_t p_char) {
 	return (p_char == '\\' || p_char == '"') ? p_char : 0;
 }
 
+static _FORCE_INLINE_ char32_t _get_json_escaped(char32_t p_char) {
+	return (p_char == '\a' || p_char == '\'') ? 0 : _get_c_escaped(p_char);
+}
+
 template <char32_t (*GetEscaped)(char32_t)>
 static String _escape(const String &p_string) {
 	const int len = p_string.length();
@@ -5059,17 +5096,7 @@ String String::c_escape_multiline() const {
 }
 
 String String::json_escape() const {
-	String escaped = *this;
-	escaped = escaped.replace("\\", "\\\\");
-	escaped = escaped.replace("\b", "\\b");
-	escaped = escaped.replace("\f", "\\f");
-	escaped = escaped.replace("\n", "\\n");
-	escaped = escaped.replace("\r", "\\r");
-	escaped = escaped.replace("\t", "\\t");
-	escaped = escaped.replace("\v", "\\v");
-	escaped = escaped.replace("\"", "\\\"");
-
-	return escaped;
+	return _escape<_get_json_escaped>(*this);
 }
 
 String String::xml_escape(bool p_escape_quotes) const {
@@ -5538,6 +5565,10 @@ bool String::is_relative_path() const {
 	return !is_absolute_path();
 }
 
+static _FORCE_INLINE_ bool _is_path_separator(char32_t p_char) {
+	return p_char == '/' || p_char == '\\';
+}
+
 String String::get_base_dir() const {
 	int end = 0;
 
@@ -5582,35 +5613,42 @@ String String::get_base_dir() const {
 		}
 	}
 
-	String rs;
-	String base;
-	if (end != 0) {
-		rs = substr(end, length());
-		base = substr(0, end);
-	} else {
-		rs = *this;
+	const char32_t *path = ptr();
+	int sep = length() - 1;
+	while (sep >= end && !_is_path_separator(path[sep])) {
+		sep--;
 	}
-
-	int sep = MAX(rs.rfind_char('/'), rs.rfind_char('\\'));
-	if (sep == -1) {
-		return base;
-	}
-
-	return base + rs.substr(0, sep);
+	return substr(0, MAX(sep, end));
 }
 
 String String::get_file() const {
-	int sep = MAX(rfind_char('/'), rfind_char('\\'));
-	if (sep == -1) {
-		return *this;
+	const char32_t *path = ptr();
+	const int len = length();
+	int start = len;
+	while (start > 0 && !_is_path_separator(path[start - 1])) {
+		start--;
 	}
+	return substr(start, len);
+}
 
-	return substr(sep + 1, length());
+// The position of the point, or -1.
+static int _find_extension(const String &p_path) {
+	const char32_t *path = p_path.ptr();
+	for (int i = p_path.length() - 1; i >= 0; i--) {
+		const char32_t c = path[i];
+		if (c == '.') {
+			return i;
+		}
+		if (_is_path_separator(c)) {
+			break;
+		}
+	}
+	return -1;
 }
 
 String String::get_extension() const {
-	int pos = rfind_char('.');
-	if (pos < 0 || pos < MAX(rfind_char('/'), rfind_char('\\'))) {
+	const int pos = _find_extension(*this);
+	if (pos == -1) {
 		return "";
 	}
 
@@ -5621,10 +5659,20 @@ String String::path_join(const String &p_file) const {
 	if (is_empty()) {
 		return p_file;
 	}
-	if (operator[](length() - 1) == '/' || (p_file.size() > 0 && p_file.operator[](0) == '/')) {
+	const int len = length();
+	const int file_len = p_file.length();
+	if (ptr()[len - 1] == '/' || (file_len > 0 && p_file[0] == '/')) {
 		return *this + p_file;
 	}
-	return *this + "/" + p_file;
+
+	String path;
+	path.resize_uninitialized(len + 1 + file_len + 1);
+	char32_t *dst = path.ptrw();
+	memcpy(dst, ptr(), len * sizeof(char32_t));
+	dst[len] = '/';
+	memcpy(dst + len + 1, p_file.ptr(), file_len * sizeof(char32_t));
+	dst[len + 1 + file_len] = 0;
+	return path;
 }
 
 String String::property_name_encode() const {
@@ -5717,8 +5765,8 @@ String String::validate_node_name() const {
 }
 
 String String::get_basename() const {
-	int pos = rfind_char('.');
-	if (pos < 0 || pos < MAX(rfind_char('/'), rfind_char('\\'))) {
+	const int pos = _find_extension(*this);
+	if (pos == -1) {
 		return *this;
 	}
 
@@ -5739,6 +5787,76 @@ String rtos(double p_val) {
 
 String rtoss(double p_val) {
 	return String::num_scientific(p_val);
+}
+
+void NumberText::_add(const String &p_number) {
+	DEV_ASSERT(length + p_number.length() <= (int)std_size(buffer));
+	for (const char32_t c : p_number.span()) {
+		buffer[length++] = char(c);
+	}
+}
+
+NumberText &NumberText::add_int(int64_t p_num) {
+	char digits[24];
+	char *end = digits + std_size(digits);
+	char *begin = _write_digits_backwards(p_num < 0 ? 0 - uint64_t(p_num) : uint64_t(p_num), end);
+	if (p_num < 0) {
+		*--begin = '-';
+	}
+	_add(begin, int(end - begin));
+	return *this;
+}
+
+NumberText &NumberText::add_num(double p_num, int p_decimals) {
+	if (likely(p_decimals >= 0 && Math::is_finite(p_num))) {
+		const int written = _write_fixed(p_num, MIN(p_decimals, MAX_DECIMALS), buffer + length);
+		if (likely(written > 0)) {
+			length += written;
+			return *this;
+		}
+	}
+	_add(String::num(p_num, p_decimals));
+	return *this;
+}
+
+NumberText &NumberText::add_real(double p_num, bool p_trailing) {
+	if (Math::is_nan(p_num) || Math::is_inf(p_num)) {
+		return add_num(p_num, 0);
+	}
+
+	if (p_num == (double)(int64_t)p_num) {
+		add_int((int64_t)p_num);
+		return p_trailing ? add(".0") : *this;
+	}
+
+	int decimals = 14;
+	// We want to align the digits to the above sane default, so we only need
+	// to subtract log10 for numbers with a positive power of ten magnitude.
+	const double abs_num = Math::abs(p_num);
+	if (abs_num > 10) {
+		decimals -= (int)std::floor(std::log10(abs_num));
+	}
+	return add_num(p_num, decimals);
+}
+
+NumberText &NumberText::add_real(float p_num, bool p_trailing) {
+	if (Math::is_nan(p_num) || Math::is_inf(p_num)) {
+		return add_num(p_num, 0);
+	}
+
+	if (p_num == (float)(int64_t)p_num) {
+		add_int((int64_t)p_num);
+		return p_trailing ? add(".0") : *this;
+	}
+
+	int decimals = 6;
+	// We want to align the digits to the above sane default, so we only need
+	// to subtract log10 for numbers with a positive power of ten magnitude.
+	const float abs_num = Math::abs(p_num);
+	if (abs_num > 10) {
+		decimals -= (int)std::floor(std::log10(abs_num));
+	}
+	return add_num(p_num, decimals);
 }
 
 // Right-pad with a character.
@@ -5771,9 +5889,16 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 	static const String MINUS("-");
 	static const String PLUS("+");
 
-	LocalVector<bool> used_args;
-	used_args.resize_initialized(values.size());
+	// Usually there are only a few values.
+	bool few_used_args[16] = {};
+	LocalVector<bool> many_used_args;
+	bool *used_args = few_used_args;
+	if (values.size() > std_size(few_used_args)) {
+		many_used_args.resize_initialized(values.size());
+		used_args = many_used_args.ptr();
+	}
 	String formatted;
+	formatted.reserve(length() + 8);
 	char32_t *self = (char32_t *)get_data();
 	bool in_format = false;
 	uint64_t value_index = 0;
@@ -5814,6 +5939,22 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					}
 
 					int64_t value = values[index];
+					if (c == 'd' && min_chars == 0 && !show_sign && !as_unsigned) {
+						// The most common case.
+						char digits[24];
+						char *end = digits + std_size(digits);
+						char *begin = _write_digits_backwards(value < 0 ? 0 - uint64_t(value) : uint64_t(value), end);
+						if (value < 0) {
+							*--begin = '-';
+						}
+						formatted.append_latin1(Span<char>(begin, end - begin));
+						if (selected_index == -1) {
+							++value_index;
+						}
+						used_args[index] = true;
+						in_format = false;
+						break;
+					}
 					int base = 16;
 					bool capitalize = false;
 					switch (c) {
@@ -5852,10 +5993,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					// Padding.
 					int pad_chars_count = (negative || show_sign) ? min_chars - 1 : min_chars;
 					const String &pad_char = pad_with_zeros ? ZERO : SPACE;
-					if (left_justified) {
-						str = str.rpad(pad_chars_count, pad_char);
-					} else {
-						str = str.lpad(pad_chars_count, pad_char);
+					if (pad_chars_count > str.length()) {
+						str = left_justified ? str.rpad(pad_chars_count, pad_char) : str.lpad(pad_chars_count, pad_char);
 					}
 
 					// Sign.
@@ -5902,10 +6041,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					// Padding. Leave room for sign later if required.
 					int pad_chars_count = (is_negative || show_sign) ? min_chars - 1 : min_chars;
 					const String &pad_char = (pad_with_zeros && is_finite) ? ZERO : SPACE; // Never pad NaN or inf with zeros
-					if (left_justified) {
-						str = str.rpad(pad_chars_count, pad_char);
-					} else {
-						str = str.lpad(pad_chars_count, pad_char);
+					if (pad_chars_count > str.length()) {
+						str = left_justified ? str.rpad(pad_chars_count, pad_char) : str.lpad(pad_chars_count, pad_char);
 					}
 
 					// Add sign if needed.
@@ -5968,10 +6105,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 						// Padding. Leave room for sign later if required.
 						int pad_chars_count = val < 0 ? min_chars - 1 : min_chars;
 						const String &pad_char = (pad_with_zeros && is_finite) ? ZERO : SPACE; // Never pad NaN or inf with zeros
-						if (left_justified) {
-							number_str = number_str.rpad(pad_chars_count, pad_char);
-						} else {
-							number_str = number_str.lpad(pad_chars_count, pad_char);
+						if (pad_chars_count > number_str.length()) {
+							number_str = left_justified ? number_str.rpad(pad_chars_count, pad_char) : number_str.lpad(pad_chars_count, pad_char);
 						}
 
 						// Add sign if needed.
@@ -6006,15 +6141,18 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 						return "not enough arguments for format string";
 					}
 
-					String str = values[index];
-					// Padding.
-					if (left_justified) {
-						str = str.rpad(min_chars);
+					String converted;
+					const String *str = &converted;
+					if (values[index].get_type() == Variant::STRING) {
+						str = VariantInternal::get_string(&values[index]);
 					} else {
-						str = str.lpad(min_chars);
+						converted = values[index];
 					}
-
-					formatted += str;
+					if (min_chars > str->length()) {
+						formatted += left_justified ? str->rpad(min_chars) : str->lpad(min_chars);
+					} else if (!str->is_empty()) {
+						formatted.append_utf32_unchecked(*str);
+					}
 					if (selected_index == -1) {
 						++value_index;
 					}
@@ -6050,10 +6188,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					}
 
 					// Padding.
-					if (left_justified) {
-						str = str.rpad(min_chars);
-					} else {
-						str = str.lpad(min_chars);
+					if (min_chars > str.length()) {
+						str = left_justified ? str.rpad(min_chars) : str.lpad(min_chars);
 					}
 
 					formatted += str;
@@ -6182,8 +6318,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 		return "incomplete format";
 	}
 
-	for (const bool &b : used_args) {
-		if (!b) {
+	for (uint64_t i = 0; i < values.size(); i++) {
+		if (!used_args[i]) {
 			return "not all arguments converted during string formatting";
 		}
 	}

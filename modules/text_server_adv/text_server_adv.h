@@ -132,9 +132,34 @@ class TextServerAdvanced : public TextServerExtension {
 	mutable USpoofChecker *sc_spoof = nullptr;
 	mutable USpoofChecker *sc_conf = nullptr;
 
-	mutable HashMap<String, UBreakIterator *> line_break_iterators_per_language;
+	struct LineBreakIterators {
+		UBreakIterator *base = nullptr; // Not set if there is no data.
+		UErrorCode error = U_ZERO_ERROR;
+		LocalVector<UBreakIterator *> unused;
+	};
+	static const uint32_t LINE_BREAK_ITERATORS_MAX_UNUSED = 8;
+	mutable HashMap<String, LineBreakIterators> line_break_iterators_per_language;
 
-	UBreakIterator *_create_line_break_iterator_for_locale(const String &p_language, UErrorCode *r_err) const;
+	UBreakIterator *_acquire_line_break_iterator(const String &p_language, UErrorCode *r_err) const;
+	void _release_line_break_iterator(const String &p_language, UBreakIterator *p_iterator) const;
+	void _free_line_break_iterators() const;
+
+	// Language used to shape a run of text, for each language of the text and script.
+	struct RunLanguage {
+		String span_language;
+		String project_locale;
+		hb_script_t script = HB_SCRIPT_INVALID;
+
+		String language;
+		String font_language;
+		String script_code;
+		hb_language_t hb_language = HB_LANGUAGE_INVALID;
+	};
+	static const uint32_t RUN_LANGUAGES_MAX = 64;
+	LocalVector<RunLanguage> run_languages;
+	const RunLanguage &_get_run_language(const String &p_span_language, const String &p_project_locale, hb_script_t p_script);
+
+	hb_buffer_t *shape_buffer = nullptr;
 
 	// Font cache data.
 
@@ -382,7 +407,52 @@ class TextServerAdvanced : public TextServerExtension {
 #endif
 #endif
 	bool _ensure_glyph(FontAdvanced *p_font_data, const Vector2i &p_size, int32_t p_glyph, FontGlyph &r_glyph, uint32_t p_oversampling = 0) const;
+	bool _ensure_glyph_in_cache(FontAdvanced *p_font_data, FontForSizeAdvanced *p_cache, const Vector2i &p_size, int32_t p_glyph, FontGlyph &r_glyph) const;
+
+	// Returns the glyph if it's cached already and its texture can be used.
+	_FORCE_INLINE_ static const FontGlyph *_find_cached_glyph(const FontForSizeAdvanced *p_cache, int32_t p_glyph) {
+		const FontGlyph *glyph = p_cache->glyph_map.getptr(p_glyph);
+		if (glyph && (glyph->texture_idx < 0 || (glyph->texture_idx < p_cache->textures.size() && p_cache->textures[glyph->texture_idx].image.is_valid()))) {
+			return glyph;
+		}
+		return nullptr;
+	}
+
+	// Converts a value of the cached size to the requested size.
+	_FORCE_INLINE_ static double _scale_cached_value(const FontAdvanced *p_font_data, double p_value, const Vector2i &p_size, int64_t p_font_size) {
+		if (p_font_data->msdf) {
+			return p_value * (double)p_font_size / (double)p_font_data->msdf_source_size;
+		} else if (p_font_data->fixed_size > 0 && p_font_data->fixed_size_scale_mode != FIXED_SIZE_SCALE_DISABLE && p_size.x != p_font_size * 64) {
+			if (p_font_data->fixed_size_scale_mode == FIXED_SIZE_SCALE_ENABLED) {
+				return p_value * (double)p_font_size / (double)p_font_data->fixed_size;
+			} else {
+				return p_value * Math::round((double)p_font_size / (double)p_font_data->fixed_size);
+			}
+		} else {
+			return p_value;
+		}
+	}
 	bool _ensure_cache_for_size(FontAdvanced *p_font_data, const Vector2i &p_size, FontForSizeAdvanced *&r_cache_for_size, bool p_silent = false, uint32_t p_oversampling = 0) const;
+
+	// What's the same for all of the glyphs that are drawn with a font and size, only valid while the font is locked.
+	struct GlyphRun {
+		FontAdvanced *font_data = nullptr;
+		FontForSizeAdvanced *cache = nullptr;
+		Vector2i size;
+		int64_t font_size = 0;
+		int64_t outline_size = 0;
+		double font_scale = 1.0;
+		float oversampling_factor = 1.0;
+		uint32_t viewport_oversampling = 0;
+		int32_t index_flags = 0;
+		int subpixel_steps = 0; // Number of horizontal positions within a pixel.
+		bool outline = false;
+		bool lcd_aa = false;
+		bool subpixel_shift = false;
+		bool has_font_scale = false;
+	};
+	bool _begin_glyph_run(FontAdvanced *p_font_data, int64_t p_size, int64_t p_outline_size, bool p_outline, float p_oversampling, bool p_silent, GlyphRun &r_run) const;
+	void _draw_run_glyph(GlyphRun &p_run, const RID &p_font_rid, const RID &p_canvas, const Vector2 &p_pos, int64_t p_index, const Color &p_color) const;
 	_FORCE_INLINE_ bool _font_validate(const RID &p_font_rid) const;
 	_FORCE_INLINE_ void _font_clear_cache(FontAdvanced *p_font_data);
 	static void _generateMTSDF_threaded(void *p_td, uint32_t p_y);
@@ -548,6 +618,15 @@ class TextServerAdvanced : public TextServerExtension {
 
 		LocalVector<Glyph> glyphs;
 		LocalVector<Glyph> glyphs_logical;
+		bool glyphs_are_logical = false; // The glyphs already are in logical order, "glyphs_logical" is not used.
+
+		// Must be called before changing glyphs without sorting them again.
+		void keep_logical_glyphs() {
+			if (sort_valid && glyphs_are_logical) {
+				glyphs_logical = glyphs;
+				glyphs_are_logical = false;
+			}
+		}
 
 		// Whether the start positions of the glyphs never decrease, which allows finding the ones that belong to a line without going through all of them.
 		// It's updated when it's needed, if this isn't the array that was checked.
@@ -578,7 +657,25 @@ class TextServerAdvanced : public TextServerExtension {
 		hb_buffer_t *hb_buffer = nullptr;
 
 		HashMap<int, bool> jstops;
-		HashMap<int, bool> breaks;
+		enum BreakType : uint8_t {
+			BREAK_NONE,
+			BREAK_SOFT,
+			BREAK_HARD,
+		};
+		LocalVector<BreakType> breaks; // Break opportunity at each position, relative to the start of the string.
+
+		_FORCE_INLINE_ void set_break(int p_pos, BreakType p_type) {
+			const int64_t index = int64_t(p_pos) - start;
+			if (index >= 0 && index < breaks.size()) {
+				breaks[index] = p_type;
+			}
+		}
+
+		_FORCE_INLINE_ BreakType get_break(int p_pos) const {
+			const int64_t index = int64_t(p_pos) - start;
+			return (index >= 0 && index < breaks.size()) ? breaks[index] : BREAK_NONE;
+		}
+
 		PackedInt32Array chars;
 		int break_inserts = 0;
 		bool break_ops_valid = false;
@@ -722,6 +819,8 @@ class TextServerAdvanced : public TextServerExtension {
 		String language;
 		String script_code;
 		bool color = false;
+		Array all_fonts;
+		RID first_font;
 		LocalVector<Pair<RID, int>> unprocessed_fonts;
 		LocalVector<RID> fonts;
 		const TextServerAdvanced *text_server;
@@ -733,16 +832,9 @@ class TextServerAdvanced : public TextServerExtension {
 			font_count = p_fonts.size();
 			color = p_color;
 
-			unprocessed_fonts.reserve(font_count);
-			for (uint32_t i = 0; i < font_count; i++) {
-				unprocessed_fonts.push_back(Pair<RID, int>(p_fonts[i], -1));
-			}
-
-			fonts.reserve(font_count);
 			if (font_count > 0) {
-				fonts.push_back(p_fonts[0]);
-				unprocessed_fonts[0].second = PRIORITY_SKIP;
-				current_index++;
+				all_fonts = p_fonts;
+				first_font = p_fonts[0];
 			}
 		}
 
@@ -758,6 +850,20 @@ class TextServerAdvanced : public TextServerExtension {
 		}
 
 		RID operator[](uint32_t p_index) {
+			if (likely(p_index == 0 && font_count > 0)) {
+				return first_font; // The first font is always used first, the others are often not needed at all.
+			}
+			if (fonts.is_empty() && font_count > 0) {
+				unprocessed_fonts.reserve(font_count);
+				for (uint32_t i = 0; i < font_count; i++) {
+					unprocessed_fonts.push_back(Pair<RID, int>(all_fonts[i], -1));
+				}
+
+				fonts.reserve(font_count);
+				fonts.push_back(first_font);
+				unprocessed_fonts[0].second = PRIORITY_SKIP;
+				current_index++;
+			}
 			if (p_index < fonts.size()) {
 				return fonts[p_index];
 			}
@@ -783,7 +889,7 @@ class TextServerAdvanced : public TextServerExtension {
 			return RID();
 		}
 	};
-	void _shape_run(ShapedTextDataAdvanced *p_sd, int64_t p_start, int64_t p_end, const String &p_language, hb_script_t p_script, hb_direction_t p_direction, FontPriorityList &p_fonts, int64_t p_span, int64_t p_fb_index, int64_t p_prev_start, int64_t p_prev_end, RID p_prev_font);
+	void _shape_run(ShapedTextDataAdvanced *p_sd, int64_t p_start, int64_t p_end, const RunLanguage &p_language, hb_script_t p_script, hb_direction_t p_direction, FontPriorityList &p_fonts, int64_t p_span, int64_t p_fb_index, int64_t p_prev_start, int64_t p_prev_end, RID p_prev_font);
 	Glyph _shape_single_glyph(ShapedTextDataAdvanced *p_sd, char32_t p_char, hb_script_t p_script, hb_direction_t p_direction, const RID &p_font, int64_t p_font_size);
 	_FORCE_INLINE_ RID _find_sys_font_for_text(const RID &p_fdef, const String &p_script_code, const String &p_language, const String &p_text);
 
@@ -1029,6 +1135,9 @@ public:
 
 	MODBIND7C(font_draw_glyph, const RID &, const RID &, int64_t, const Vector2 &, int64_t, const Color &, float);
 	MODBIND8C(font_draw_glyph_outline, const RID &, const RID &, int64_t, int64_t, const Vector2 &, int64_t, const Color &, float);
+#ifdef GODOT_MODULE
+	virtual void font_draw_glyphs(const RID &p_font_rid, const RID &p_canvas, int64_t p_size, int64_t p_outline_size, bool p_outline, const GlyphDraw *p_glyphs, int p_count, float p_oversampling = 0.0) const override;
+#endif
 
 	MODBIND2RC(bool, font_is_language_supported, const RID &, const String &);
 	MODBIND3(font_set_language_support_override, const RID &, const String &, bool);

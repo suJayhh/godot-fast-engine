@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/templates/local_vector.h"
 #include "scene/2d/line_2d.h"
 
 class LineBuilder {
@@ -53,10 +54,10 @@ public:
 
 	// TODO Move in a struct and reference it
 	// Output
-	Vector<Vector2> vertices;
-	Vector<Color> colors;
-	Vector<Vector2> uvs;
-	Vector<int> indices;
+	LocalVector<Vector2> vertices;
+	LocalVector<Color> colors;
+	LocalVector<Vector2> uvs;
+	LocalVector<int> indices;
 
 	LineBuilder();
 

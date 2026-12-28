@@ -34,8 +34,10 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, Array);
 STATIC_ASSERT_INCOMPLETE_TYPE(class, Object);
 STATIC_ASSERT_INCOMPLETE_TYPE(class, String);
 
+#include "core/os/thread.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/safe_refcount.h"
+#include "core/variant/array_internal.h"
 #include "core/variant/container_type_validate.h"
 #include "core/variant/variant.h"
 #include "core/variant/variant_internal.h"
@@ -47,6 +49,23 @@ struct DictionaryPrivate {
 	ContainerTypeValidate typed_key;
 	ContainerTypeValidate typed_value;
 	Variant *typed_fallback = nullptr; // Allows a typed dictionary to return dummy values when attempting an invalid access.
+
+	// The last element returned while iterating, which is very likely to be the next one to be looked for. It has to be reset
+	// if elements are erased. There can be many threads reading at the same time.
+	std::atomic<const HashMapElement<Variant, Variant> *> last_iterated = nullptr;
+
+	_FORCE_INLINE_ const HashMapElement<Variant, Variant> *find_last_iterated(const Variant &p_key) const {
+		const HashMapElement<Variant, Variant> *element = last_iterated.load(std::memory_order_relaxed);
+		// Validating objects can fail.
+		if (element && VariantInternal::is_same_immutable_value(element->data.key, p_key) && (p_key.get_type() != Variant::OBJECT || typed_key.type == Variant::NIL)) {
+			return element;
+		}
+		return nullptr;
+	}
+
+	_FORCE_INLINE_ void reset_last_iterated() {
+		last_iterated.store(nullptr, std::memory_order_relaxed);
+	}
 };
 
 Dictionary::ConstIterator Dictionary::begin() const {
@@ -135,6 +154,11 @@ const Variant &Dictionary::operator[](const Variant &p_key) const {
 }
 
 const Variant *Dictionary::getptr(const Variant &p_key) const {
+	const HashMapElement<Variant, Variant> *last_iterated = _p->find_last_iterated(p_key);
+	if (last_iterated) {
+		return &last_iterated->data.value;
+	}
+
 	ValidatedVariant key(p_key);
 	if (unlikely(!_p->typed_key.validate(key, "getptr"))) {
 		return nullptr;
@@ -249,6 +273,7 @@ bool Dictionary::erase(const Variant &p_key) {
 	ValidatedVariant key(p_key);
 	ERR_FAIL_COND_V(!_p->typed_key.validate(key, "erase"), false);
 	ERR_FAIL_COND_V_MSG(_p->read_only, false, "Dictionary is in read-only state.");
+	_p->reset_last_iterated();
 	return _p->variant_map.erase(*key);
 }
 
@@ -308,6 +333,7 @@ void Dictionary::reserve(int p_new_capacity) {
 
 void Dictionary::clear() {
 	ERR_FAIL_COND_MSG(_p->read_only, "Dictionary is in read-only state.");
+	_p->reset_last_iterated();
 	_p->variant_map.clear();
 }
 
@@ -325,6 +351,7 @@ struct _DictionaryVariantSort {
 
 void Dictionary::sort() {
 	ERR_FAIL_COND_MSG(_p->read_only, "Dictionary is in read-only state.");
+	_p->reset_last_iterated();
 	_p->variant_map.sort_custom<_DictionaryVariantSort>();
 }
 
@@ -382,6 +409,13 @@ uint32_t Dictionary::recursive_hash(int recursion_count) const {
 	return hash_fmix32(h);
 }
 
+// Elements that were added one after another are usually next to each other in memory. Without this, going through them would
+// often have to wait for each of them, because the address of an element is only known after loading the previous one.
+_FORCE_INLINE_ static void _prefetch_next_elements(const KeyValue<Variant, Variant> &p_element) {
+	constexpr int DISTANCE = 4;
+	prefetch_read(reinterpret_cast<const uint8_t *>(&p_element) + DISTANCE * sizeof(HashMapElement<Variant, Variant>));
+}
+
 Array Dictionary::keys() const {
 	Array varr;
 	if (is_typed_key()) {
@@ -391,12 +425,11 @@ Array Dictionary::keys() const {
 		return varr;
 	}
 
-	varr.resize(size());
-
-	int i = 0;
+	Variant *ptr = ArrayInternal::create_elements(varr, size());
 	for (const KeyValue<Variant, Variant> &E : _p->variant_map) {
-		varr[i] = E.key;
-		i++;
+		_prefetch_next_elements(E);
+		memnew_placement(ptr, Variant(E.key));
+		ptr++;
 	}
 
 	return varr;
@@ -411,12 +444,11 @@ Array Dictionary::values() const {
 		return varr;
 	}
 
-	varr.resize(size());
-
-	int i = 0;
+	Variant *ptr = ArrayInternal::create_elements(varr, size());
 	for (const KeyValue<Variant, Variant> &E : _p->variant_map) {
-		varr[i] = E.value;
-		i++;
+		_prefetch_next_elements(E);
+		memnew_placement(ptr, Variant(E.value));
+		ptr++;
 	}
 
 	return varr;
@@ -434,6 +466,7 @@ void Dictionary::assign(const Dictionary &p_dictionary) {
 		// From same to same or,
 		// from anything to variants or,
 		// from subclasses to base classes.
+		_p->reset_last_iterated();
 		_p->variant_map = p_dictionary._p->variant_map;
 		return;
 	}
@@ -559,32 +592,32 @@ void Dictionary::assign(const Dictionary &p_dictionary) {
 		variant_map.insert(key_data[i], value_data[i]);
 	}
 
+	_p->reset_last_iterated();
 	_p->variant_map = variant_map;
 }
 
 const Variant *Dictionary::next(const Variant *p_key) const {
+	const HashMapElement<Variant, Variant> *element;
 	if (p_key == nullptr) {
 		// caller wants to get the first element
-		if (_p->variant_map.begin()) {
-			return &_p->variant_map.begin()->key;
+		element = std::as_const(_p->variant_map).begin().get_element();
+	} else {
+		element = _p->find_last_iterated(*p_key);
+		if (!element) {
+			Variant key = *p_key;
+			ERR_FAIL_COND_V(!_p->typed_key.validate(key, "next"), nullptr);
+			element = std::as_const(_p->variant_map).find(key).get_element();
+			if (!element) {
+				return nullptr;
+			}
 		}
-		return nullptr;
-	}
-	Variant key = *p_key;
-	ERR_FAIL_COND_V(!_p->typed_key.validate(key, "next"), nullptr);
-	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::Iterator E = _p->variant_map.find(key);
-
-	if (!E) {
-		return nullptr;
+		element = element->next;
 	}
 
-	++E;
-
-	if (E) {
-		return &E->key;
+	if (Thread::is_main_thread()) { // Threads which iterate the same dictionary at once would only slow each other down.
+		_p->last_iterated.store(element, std::memory_order_relaxed);
 	}
-
-	return nullptr;
+	return element ? &element->data.key : nullptr;
 }
 
 Dictionary Dictionary::duplicate(bool p_deep) const {
@@ -747,6 +780,37 @@ void Dictionary::operator=(const Dictionary &p_dictionary) {
 
 const void *Dictionary::id() const {
 	return _p;
+}
+
+Dictionary::Dictionary(uint32_t p_key_type, const StringName &p_key_class_name, uint32_t p_value_type, const StringName &p_value_class_name) {
+	_p = memnew(DictionaryPrivate);
+	_p->refcount.init();
+	_p->typed_key.type = Variant::Type(p_key_type);
+	_p->typed_key.class_name = p_key_class_name;
+	_p->typed_key.where = "TypedDictionary.Key";
+	_p->typed_value.type = Variant::Type(p_value_type);
+	_p->typed_value.class_name = p_value_class_name;
+	_p->typed_value.where = "TypedDictionary.Value";
+}
+
+Dictionary::Dictionary(const Dictionary &p_from, uint32_t p_key_type, const StringName &p_key_class_name, uint32_t p_value_type, const StringName &p_value_class_name) {
+	const ContainerTypeValidate &key = p_from._p->typed_key;
+	const ContainerTypeValidate &value = p_from._p->typed_value;
+	if (key.type == Variant::Type(p_key_type) && key.class_name == p_key_class_name && key.script.is_null() &&
+			value.type == Variant::Type(p_value_type) && value.class_name == p_value_class_name && value.script.is_null()) {
+		_p = nullptr;
+		_ref(p_from);
+		return;
+	}
+	_p = memnew(DictionaryPrivate);
+	_p->refcount.init();
+	_p->typed_key.type = Variant::Type(p_key_type);
+	_p->typed_key.class_name = p_key_class_name;
+	_p->typed_key.where = "TypedDictionary.Key";
+	_p->typed_value.type = Variant::Type(p_value_type);
+	_p->typed_value.class_name = p_value_class_name;
+	_p->typed_value.where = "TypedDictionary.Value";
+	assign(p_from);
 }
 
 Dictionary::Dictionary(const Dictionary &p_base, uint32_t p_key_type, const StringName &p_key_class_name, const Variant &p_key_script, uint32_t p_value_type, const StringName &p_value_class_name, const Variant &p_value_script) {

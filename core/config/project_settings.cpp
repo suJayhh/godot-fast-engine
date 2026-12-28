@@ -1406,11 +1406,20 @@ void ProjectSettings::set_setting(const String &p_setting, const Variant &p_valu
 }
 
 Variant ProjectSettings::get_setting(const String &p_setting, const Variant &p_default_value) const {
-	if (has_setting(p_setting)) {
-		return get(p_setting);
-	} else {
-		return p_default_value;
+	const StringName name = p_setting;
+	{
+		_THREAD_SAFE_METHOD_
+
+		const RBMap<StringName, VariantContainer>::Element *prop = props.find(name);
+		if (!prop) {
+			return p_default_value;
+		}
+		// The settings only come last in `get()`, but there's nothing else which has such a name.
+		if (likely(!get_script_instance() && name != CoreStringName(script) && !p_setting.begins_with("metadata/"))) {
+			return prop->get().variant;
+		}
 	}
+	return get(name);
 }
 
 PackedStringArray ProjectSettings::get_changed_settings() const {

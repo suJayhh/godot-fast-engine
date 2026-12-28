@@ -31,6 +31,7 @@
 #include "vector2i.h"
 
 #include "core/math/vector2.h"
+#include "core/string/number_text.h"
 #include "core/string/ustring.h"
 
 Vector2i Vector2i::clamp(const Vector2i &p_min, const Vector2i &p_max) const {
@@ -66,7 +67,8 @@ double Vector2i::length() const {
 }
 
 Vector2i::operator String() const {
-	return "(" + itos(x) + ", " + itos(y) + ")";
+	NumberText text;
+	return text.add("(").add_int(x).add(", ").add_int(y).add(")");
 }
 
 Vector2i::operator Vector2() const {

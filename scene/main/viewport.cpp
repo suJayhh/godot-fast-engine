@@ -1841,20 +1841,30 @@ Control *Viewport::gui_find_control(const Point2 &p_global) {
 	return nullptr;
 }
 
+Control *Viewport::_gui_find_control_under_mouse(const Point2 &p_global) {
+	// It's always looked for before sending the event, and it's still the same one if nothing could have changed since then.
+	if (gui.found_control_reusable && gui.last_mouse_pos == p_global) {
+		return gui.found_control;
+	}
+	return gui_find_control(p_global);
+}
+
 Control *Viewport::_gui_find_control_at_pos(CanvasItem *p_node, const Point2 &p_global, const Transform2D &p_xform) {
 	if (!p_node->is_visible()) {
 		return nullptr; // Canvas item hidden, discard.
 	}
 
-	Transform2D matrix = p_xform * p_node->get_transform();
+	const Transform2D matrix = p_xform * p_node->get_transform();
+	// Most controls are neither rotated nor scaled, then there's no need to invert the matrix to get the same local position.
+	const bool is_translation = matrix.columns[0] == Vector2(1, 0) && matrix.columns[1] == Vector2(0, 1);
 	// matrix.determinant() == 0.0f implies that node does not exist on scene
-	if (matrix.determinant() == 0.0f) {
+	if (!is_translation && matrix.determinant() == 0.0f) {
 		return nullptr;
 	}
 
 	Control *c = Object::cast_to<Control>(p_node);
 
-	if (!c || !c->is_clipping_contents() || c->has_point(matrix.affine_inverse().xform(p_global))) {
+	if (!c || !c->is_clipping_contents() || c->has_point(is_translation ? p_global - matrix.columns[2] : matrix.affine_inverse().xform(p_global))) {
 		for (int i = p_node->get_child_count() - 1; i >= 0; i--) {
 			CanvasItem *ci = Object::cast_to<CanvasItem>(p_node->get_child(i));
 			if (!ci || ci->is_set_as_top_level()) {
@@ -1872,8 +1882,10 @@ Control *Viewport::_gui_find_control_at_pos(CanvasItem *p_node, const Point2 &p_
 		return nullptr;
 	}
 
-	matrix.affine_invert();
-	if (!c->has_point(matrix.xform(p_global))) {
+	if (c->get_script_instance() || c->_get_extension()) {
+		gui.found_control_reusable = gui.found_control_reusable && !GDVIRTUAL_IS_OVERRIDDEN_PTR(c, _has_point);
+	}
+	if (!c->has_point(is_translation ? p_global - matrix.columns[2] : matrix.affine_inverse().xform(p_global))) {
 		return nullptr;
 	}
 
@@ -1938,7 +1950,7 @@ void Viewport::_gui_input_event(Ref<InputEvent> p_event) {
 				// Do not steal mouse focus and stuff while a focus mask without the current mouse button exists.
 				gui.mouse_focus_mask.set_flag(button_mask);
 			} else {
-				gui.mouse_focus = gui_find_control(mpos);
+				gui.mouse_focus = _gui_find_control_under_mouse(mpos);
 
 				if (!gui.mouse_focus) {
 					// Focus should be hidden on click even if the focus holder didn't change.
@@ -2047,6 +2059,7 @@ void Viewport::_gui_input_event(Ref<InputEvent> p_event) {
 		// Drag & drop.
 		Viewport *section_root = get_section_root_viewport();
 		if (!gui.drag_attempted && gui.mouse_focus && section_root && !section_root->gui.global_dragging && (mm->get_button_mask().has_flag(MouseButtonMask::LEFT))) {
+			gui.found_control_reusable = false; // The control is asked for the data.
 			gui.drag_accum += mm->get_relative();
 			float len = gui.drag_accum.length();
 			if (len > gui.drag_threshold) {
@@ -2096,7 +2109,7 @@ void Viewport::_gui_input_event(Ref<InputEvent> p_event) {
 		if (gui.mouse_focus) {
 			over = gui.mouse_focus;
 		} else if (gui.mouse_in_viewport) {
-			over = gui_find_control(mpos);
+			over = _gui_find_control_under_mouse(mpos);
 		}
 
 		DisplayServerEnums::CursorShape ds_cursor_shape = (DisplayServerEnums::CursorShape)Input::get_singleton()->get_default_cursor_shape();
@@ -3328,11 +3341,17 @@ void Viewport::_update_mouse_over(Vector2 p_pos) {
 	}
 
 	// Look for Controls at mouse position.
+	gui.found_control_reusable = true;
 	Control *over = gui_find_control(p_pos);
+	const bool found_control_reusable = gui.found_control_reusable;
+	gui.found_control_reusable = false;
 	ObjectID over_id = over ? over->get_instance_id() : ObjectID();
 	get_section_root_viewport()->gui.target_control = over;
 	bool notify_embedded_viewports = false;
+	bool can_have_changed = false;
 	if (over_id != gui.mouse_over || (!over && !gui.mouse_over_hierarchy.is_empty())) {
+		can_have_changed = true; // The notifications can do anything.
+
 		// Find the common ancestor of `gui.mouse_over` and `over`.
 		Control *common_ancestor = nullptr;
 		LocalVector<ObjectID> over_ancestors;
@@ -3402,6 +3421,8 @@ void Viewport::_update_mouse_over(Vector2 p_pos) {
 	if (over) {
 		SubViewportContainer *c = Object::cast_to<SubViewportContainer>(over);
 		if (!c) {
+			gui.found_control = over;
+			gui.found_control_reusable = found_control_reusable && !can_have_changed;
 			return;
 		}
 		Vector2 pos = c->get_global_transform_with_canvas().affine_inverse().xform(p_pos);
@@ -3518,9 +3539,13 @@ void Viewport::push_input(RequiredParam<InputEvent> rp_event, bool p_local_coord
 		ev = p_event;
 	}
 
+	bool found_control_reusable = false;
 	Ref<InputEventMouse> me = ev;
 	if (me.is_valid()) {
+		gui.found_control_reusable = false;
 		_update_mouse_over(me);
+		found_control_reusable = gui.found_control_reusable && gui.sub_windows.is_empty();
+		gui.found_control_reusable = false;
 	}
 
 	if (is_embedding_subwindows() && _sub_windows_forward_input(ev)) {
@@ -3534,12 +3559,15 @@ void Viewport::push_input(RequiredParam<InputEvent> rp_event, bool p_local_coord
 
 	if (!is_input_handled()) {
 		ERR_FAIL_COND(!is_inside_tree());
+		found_control_reusable = found_control_reusable && !get_tree()->has_group(get_input_group(INPUT_GROUP_INPUT));
 		get_tree()->_call_input_pause(get_input_group(INPUT_GROUP_INPUT), SceneTree::CALL_INPUT_TYPE_INPUT, ev, this); //not a bug, must happen before GUI, order is _input -> gui input -> _unhandled input
 	}
 
 	if (!is_input_handled()) {
 		ERR_FAIL_COND(!is_inside_tree());
+		gui.found_control_reusable = found_control_reusable;
 		_gui_input_event(ev);
+		gui.found_control_reusable = false;
 	} else {
 		// Cleanup internal GUI state after accepting event during _input().
 		_gui_cleanup_internal_state(ev);

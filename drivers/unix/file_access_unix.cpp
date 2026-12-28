@@ -300,7 +300,30 @@ uint64_t FileAccessUnix::get_buffer(uint8_t *p_dst, uint64_t p_length) const {
 	ERR_FAIL_COND_V(!p_dst && p_length > 0, -1);
 
 	uint64_t read = fread(p_dst, 1, p_length, f);
-	check_errors();
+	if (unlikely(read != p_length || last_error != OK)) {
+		check_errors();
+	}
+
+	return read;
+}
+
+uint64_t FileAccessUnix::get_line_bytes(uint8_t *p_dst, uint64_t p_length) const {
+	ERR_FAIL_NULL_V_MSG(f, 0, "File must be opened before use.");
+
+	uint64_t read = 0;
+	flockfile(f);
+	while (read < p_length) {
+		const int c = getc_unlocked(f);
+		if (c == EOF) {
+			break;
+		}
+		if (c == '\r' || c == '\n' || c == '\0') {
+			ungetc(c, f);
+			break;
+		}
+		p_dst[read++] = c;
+	}
+	funlockfile(f);
 
 	return read;
 }

@@ -46,6 +46,8 @@ class GDScriptInstance;
 class GDScript;
 
 class GDScriptDataType {
+	bool _is_container_element_type(const ContainerTypeValidate &p_type, int p_index) const;
+
 public:
 	Vector<GDScriptDataType> container_element_types;
 
@@ -161,9 +163,24 @@ public:
 		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_ARITHMETIC)
 		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_ARITHMETIC)
 		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_COMPARISON)
+#define LIST_GUARDED_ARITHMETIC(m_name, ...) GDSCRIPT_GUARDED_ARITHMETIC_OPCODES(LIST_OPCODE, m_name)
+#define LIST_GUARDED_COMPARISON(m_name, ...) GDSCRIPT_GUARDED_COMPARISON_OPCODES(LIST_OPCODE, m_name)
+		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_GUARDED_ARITHMETIC)
+		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_GUARDED_ARITHMETIC)
+		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_GUARDED_COMPARISON)
+#undef LIST_GUARDED_ARITHMETIC
+#undef LIST_GUARDED_COMPARISON
 #define LIST_PACKED_ARRAY(m_name, ...) GDSCRIPT_FAST_PACKED_ARRAY_OPCODES(LIST_OPCODE, m_name)
 		GDSCRIPT_FAST_PACKED_ARRAYS(LIST_PACKED_ARRAY)
 #undef LIST_PACKED_ARRAY
+#define LIST_COMPONENT(m_name, ...) GDSCRIPT_FAST_COMPONENT_OPCODES(LIST_OPCODE, m_name)
+		GDSCRIPT_FAST_COMPONENTS(LIST_COMPONENT)
+#undef LIST_COMPONENT
+#define LIST_STRING_CONCATENATION(m_name, ...) GDSCRIPT_STRING_CONCATENATION_OPCODES(LIST_OPCODE, m_name)
+		GDSCRIPT_STRING_CONCATENATIONS(LIST_STRING_CONCATENATION)
+#undef LIST_STRING_CONCATENATION
+		OPCODE_SET_INDEXED_FAST_ARRAY,
+		OPCODE_GET_INDEXED_FAST_ARRAY,
 #undef LIST_OPCODE
 #undef LIST_ARITHMETIC
 #undef LIST_COMPARISON
@@ -327,24 +344,29 @@ public:
 		OPCODE_END
 	};
 
+	// Addresses are offsets in bytes, so they don't need to be multiplied by the size of `Variant` while running.
+	// The lowest bits are always unused in those offsets, so they contain what the offset is relative to.
 	enum Address {
-		ADDR_BITS = 24,
-		ADDR_MASK = ((1 << ADDR_BITS) - 1),
-		ADDR_TYPE_MASK = ~ADDR_MASK,
 		ADDR_TYPE_STACK = 0,
 		ADDR_TYPE_CONSTANT = 1,
 		ADDR_TYPE_MEMBER = 2,
 		ADDR_TYPE_MAX = 3,
+		ADDR_TYPE_MASK = 7,
 	};
+	static_assert(sizeof(Variant) % (ADDR_TYPE_MASK + 1) == 0);
+
+	static constexpr int make_address(Address p_type, int p_index) { return p_index * int(sizeof(Variant)) + p_type; }
+	static constexpr int get_address_type(int p_address) { return p_address & ADDR_TYPE_MASK; }
+	static constexpr int get_address_index(int p_address) { return p_address / int(sizeof(Variant)); }
 
 	enum FixedAddresses {
 		ADDR_STACK_SELF = 0,
 		ADDR_STACK_CLASS = 1,
 		ADDR_STACK_NIL = 2,
 		FIXED_ADDRESSES_MAX = 3,
-		ADDR_SELF = ADDR_STACK_SELF | (ADDR_TYPE_STACK << ADDR_BITS),
-		ADDR_CLASS = ADDR_STACK_CLASS | (ADDR_TYPE_STACK << ADDR_BITS),
-		ADDR_NIL = ADDR_STACK_NIL | (ADDR_TYPE_STACK << ADDR_BITS),
+		ADDR_SELF = ADDR_STACK_SELF * int(sizeof(Variant)) + int(ADDR_TYPE_STACK),
+		ADDR_CLASS = ADDR_STACK_CLASS * int(sizeof(Variant)) + int(ADDR_TYPE_STACK),
+		ADDR_NIL = ADDR_STACK_NIL * int(sizeof(Variant)) + int(ADDR_TYPE_STACK),
 	};
 
 	// Remembers where members accessed by name were found, so the lookup can be skipped the next time that the same
@@ -356,13 +378,13 @@ public:
 				MEMBER_VARIABLE, // Member variable of the script which can be accessed directly.
 				SCRIPT_FUNCTION, // Function (maybe a setter or getter) of the script.
 				NATIVE_METHOD, // Method (maybe a setter or getter) of the native class.
-				MEMBER_CALLABLE, // Reading a function of the script, which gives a callable.
-				MEMBER_SIGNAL, // Reading a signal of the script.
+				MEMBER_CALLABLE, // Reading a function, which gives a callable.
+				MEMBER_SIGNAL, // Reading a signal.
 			};
 
 			const Entry *next = nullptr;
 			uint64_t layout_id = 0; // Of the script, or zero if there isn't any.
-			const GDType *native_type = nullptr;
+			const GDType *native_type = nullptr; // It's null if it's about the class itself and not about one of its instances.
 			Kind kind = MEMBER_VARIABLE;
 			// If the type of the value doesn't match this one there's more to do. `VARIANT_MAX` means that anything goes.
 			Variant::Type value_type = Variant::VARIANT_MAX;
@@ -372,12 +394,26 @@ public:
 			StringName callable_method; // The one that the callable has. Only for calling callables.
 		};
 
+		// Method of a type which isn't an object, called with arguments that don't need to be converted.
+		struct BuiltinMethod {
+			static constexpr int MAX_ARGUMENTS = 8;
+
+			const BuiltinMethod *next = nullptr;
+			Variant::ValidatedBuiltInMethod function = nullptr;
+			Variant::Type base_type = Variant::NIL;
+			Variant::Type return_type = Variant::NIL;
+			int argument_count = 0; // Including the ones which are missing in the call.
+			Variant::Type argument_types[MAX_ARGUMENTS] = {}; // `NIL` means that anything goes.
+			Vector<Variant> missing_arguments;
+		};
+
 	private:
 		// Entries are never modified nor removed after being added, so it's safe to read them from any thread.
 		static constexpr int MAX_ENTRIES = 8;
 		static constexpr int MAX_MISSES = 32;
 		std::atomic<const Entry *> first = nullptr;
 		std::atomic<const Entry *> first_callable = nullptr;
+		std::atomic<const BuiltinMethod *> first_builtin_method = nullptr;
 		std::atomic<uint8_t> miss_count = 0;
 
 		bool _can_add();
@@ -404,8 +440,13 @@ public:
 		// For calling a method of the object through a callable, as these can have a different method each time.
 		_FORCE_INLINE_ const Entry *find_callable(const Object *p_object, const StringName &p_method) const;
 		void add_callable(const Object *p_object, const StringName &p_method);
+		// For calling something of the class itself, which is a static function or a method like `new()`.
+		_FORCE_INLINE_ const Entry *find_class_call(const GDScript *p_script) const;
+		void add_class_call(const GDScript *p_script, const StringName &p_name);
 		void add_get_native(const Object *p_object, const StringName &p_name);
 		void add_set_native(const Object *p_object, const StringName &p_name);
+		_FORCE_INLINE_ const BuiltinMethod *find_builtin_method(Variant::Type p_type, const Variant **p_args, int p_argcount) const;
+		void add_builtin_method(Variant::Type p_type, const StringName &p_name, int p_argcount);
 
 		~InlineCache();
 	};

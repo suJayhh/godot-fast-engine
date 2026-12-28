@@ -546,7 +546,9 @@ real_t Vector3::length_squared() const {
 }
 
 void Vector3::normalize() {
-	if (!is_finite()) {
+	real_t l = length_squared();
+	// It can only be finite if all of the elements are, so these rarely have to be checked.
+	if (unlikely(!Math::is_finite(l)) && !is_finite()) {
 #ifdef MATH_CHECKS
 		WARN_PRINT("Vector3 cannot be normalized, the elements must be finite. Making (0, 0, 0) as a fallback.");
 #endif // MATH_CHECKS
@@ -554,7 +556,6 @@ void Vector3::normalize() {
 		return;
 	}
 
-	real_t l = length_squared();
 	if (l == 0) {
 		zero();
 	} else {

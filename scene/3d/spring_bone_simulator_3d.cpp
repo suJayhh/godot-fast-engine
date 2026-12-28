@@ -1818,6 +1818,23 @@ void SpringBoneSimulator3D::_init_joints(Skeleton3D *p_skeleton, SpringBone3DSet
 }
 
 void SpringBoneSimulator3D::_process_joints(double p_delta, Skeleton3D *p_skeleton, LocalVector<SpringBone3DJointSetting *> &p_joints, const LocalVector<ObjectID> &p_collisions, const Transform3D &p_center_transform, const Transform3D &p_inverted_center_transform, const Quaternion &p_inverted_center_rotation) {
+	const Quaternion center_rotation = p_center_transform.basis.get_rotation_quaternion();
+
+	// The nodes don't move while the joints are processed.
+	struct Collider {
+		const SpringBoneCollision3D *collision = nullptr;
+		Transform3D transform;
+	};
+	LocalVector<Collider> colliders;
+	colliders.reserve(p_collisions.size());
+	for (const ObjectID &id : p_collisions) {
+		const SpringBoneCollision3D *col = ObjectDB::get_instance<SpringBoneCollision3D>(id);
+		if (col) {
+			// Collider movement should separate from the effect of the center.
+			colliders.push_back({ col, col->get_transform_from_skeleton(p_center_transform) });
+		}
+	}
+
 	for (uint32_t i = 0; i < p_joints.size(); i++) {
 		SpringBone3DVerletInfo *verlet = p_joints[i]->verlet;
 		if (!verlet) {
@@ -1825,6 +1842,7 @@ void SpringBoneSimulator3D::_process_joints(double p_delta, Skeleton3D *p_skelet
 		}
 		Transform3D current_global_pose = p_skeleton->get_bone_global_pose(p_joints[i]->bone);
 		Transform3D current_world_pose = p_center_transform * current_global_pose;
+		Quaternion current_world_rot; // Only needed if the axis is locked.
 		Quaternion current_rot = current_global_pose.basis.get_rotation_quaternion();
 		Vector3 current_origin = p_center_transform.xform(current_global_pose.origin);
 		Vector3 external = p_inverted_center_rotation.xform((external_force + p_joints[i]->gravity_direction * p_joints[i]->gravity) * p_delta);
@@ -1832,31 +1850,24 @@ void SpringBoneSimulator3D::_process_joints(double p_delta, Skeleton3D *p_skelet
 		// Integration of velocity by verlet.
 		Vector3 next_tail = verlet->current_tail +
 				(verlet->current_tail - verlet->prev_tail) * (1.0 - p_joints[i]->drag) +
-				p_center_transform.basis.get_rotation_quaternion().xform(current_rot.xform(verlet->forward_vector * (p_joints[i]->stiffness * p_delta)) + external);
+				center_rotation.xform(current_rot.xform(verlet->forward_vector * (p_joints[i]->stiffness * p_delta)) + external);
 		// Snap to plane if axis locked.
 		if (p_joints[i]->rotation_axis != ROTATION_AXIS_ALL) {
-			next_tail = current_world_pose.origin + current_world_pose.basis.get_rotation_quaternion().xform(snap_vector_to_plane(p_joints[i]->get_rotation_axis_vector(), current_world_pose.basis.get_rotation_quaternion().xform_inv(next_tail - current_world_pose.origin)));
+			current_world_rot = current_world_pose.basis.get_rotation_quaternion();
+			next_tail = current_world_pose.origin + current_world_rot.xform(snap_vector_to_plane(p_joints[i]->get_rotation_axis_vector(), current_world_rot.xform_inv(next_tail - current_world_pose.origin)));
 		}
 		// Limit bone length.
 		next_tail = limit_length(current_origin, next_tail, verlet->length);
 
 		// Collision movement.
-		for (uint32_t j = 0; j < p_collisions.size(); j++) {
-			Object *obj = ObjectDB::get_instance(p_collisions[j]);
-			if (!obj) {
-				continue;
+		for (const Collider &collider : colliders) {
+			next_tail = collider.collision->collide(collider.transform, p_joints[i]->radius, verlet->length, next_tail);
+			// Snap to plane if axis locked.
+			if (p_joints[i]->rotation_axis != ROTATION_AXIS_ALL) {
+				next_tail = current_world_pose.origin + current_world_rot.xform(snap_vector_to_plane(p_joints[i]->get_rotation_axis_vector(), current_world_rot.xform_inv(next_tail - current_world_pose.origin)));
 			}
-			SpringBoneCollision3D *col = Object::cast_to<SpringBoneCollision3D>(obj);
-			if (col) {
-				// Collider movement should separate from the effect of the center.
-				next_tail = col->collide(p_center_transform, p_joints[i]->radius, verlet->length, next_tail);
-				// Snap to plane if axis locked.
-				if (p_joints[i]->rotation_axis != ROTATION_AXIS_ALL) {
-					next_tail = current_world_pose.origin + current_world_pose.basis.get_rotation_quaternion().xform(snap_vector_to_plane(p_joints[i]->get_rotation_axis_vector(), current_world_pose.basis.get_rotation_quaternion().xform_inv(next_tail - current_world_pose.origin)));
-				}
-				// Limit bone length.
-				next_tail = limit_length(current_origin, next_tail, verlet->length);
-			}
+			// Limit bone length.
+			next_tail = limit_length(current_origin, next_tail, verlet->length);
 		}
 
 		// Store current tails for next process.

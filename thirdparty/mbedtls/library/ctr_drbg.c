@@ -19,6 +19,10 @@
 #include "mbedtls/platform_util.h"
 #include "mbedtls/error.h"
 
+#if !defined(MBEDTLS_CTR_DRBG_USE_PSA_CRYPTO)
+#include "aesni.h"
+#endif
+
 #include <string.h>
 
 #if defined(MBEDTLS_FS_IO)
@@ -615,7 +619,7 @@ int mbedtls_ctr_drbg_random_with_add(void *p_rng,
     unsigned char *p = output;
     struct {
         unsigned char add_input[MBEDTLS_CTR_DRBG_SEEDLEN];
-        unsigned char tmp[MBEDTLS_CTR_DRBG_BLOCKSIZE];
+        unsigned char tmp[MBEDTLS_CTR_DRBG_BLOCKSIZE + MBEDTLS_CTR_DRBG_SEEDLEN];
     } locals;
     size_t use_len;
 
@@ -645,6 +649,35 @@ int mbedtls_ctr_drbg_random_with_add(void *p_rng,
             goto exit;
         }
     }
+
+#if defined(MBEDTLS_AESNI_HAVE_BLOCKS) && !defined(MBEDTLS_CTR_DRBG_USE_PSA_CRYPTO)
+    if (mbedtls_aesni_has_support(MBEDTLS_AESNI_AES)) {
+        /*
+         * The same as below. ctr_drbg_update_internal() continues with the same key and counter,
+         * so these blocks are encrypted together with the last one of the output.
+         */
+        const size_t blocks = output_len / MBEDTLS_CTR_DRBG_BLOCKSIZE;
+        const size_t last_len = output_len % MBEDTLS_CTR_DRBG_BLOCKSIZE;
+        const size_t last_block_len = last_len > 0 ? MBEDTLS_CTR_DRBG_BLOCKSIZE : 0;
+        unsigned char *seed = locals.tmp + last_block_len;
+
+        mbedtls_ctr_increment_counter(ctx->counter);
+        mbedtls_aesni_ctr_blocks(&ctx->aes_ctx, blocks, ctx->counter, NULL, p);
+        mbedtls_aesni_ctr_blocks(&ctx->aes_ctx, (last_block_len + MBEDTLS_CTR_DRBG_SEEDLEN) / MBEDTLS_CTR_DRBG_BLOCKSIZE,
+                                 ctx->counter, NULL, locals.tmp);
+        if (last_len > 0) {
+            memcpy(p + blocks * MBEDTLS_CTR_DRBG_BLOCKSIZE, locals.tmp, last_len);
+        }
+
+        mbedtls_xor(seed, seed, locals.add_input, MBEDTLS_CTR_DRBG_SEEDLEN);
+        if ((ret = mbedtls_aes_setkey_enc(&ctx->aes_ctx, seed, MBEDTLS_CTR_DRBG_KEYBITS)) != 0) {
+            goto exit;
+        }
+        memcpy(ctx->counter, seed + MBEDTLS_CTR_DRBG_KEYSIZE, MBEDTLS_CTR_DRBG_BLOCKSIZE);
+        ctx->reseed_counter++;
+        goto exit;
+    }
+#endif
 
     while (output_len > 0) {
         /*

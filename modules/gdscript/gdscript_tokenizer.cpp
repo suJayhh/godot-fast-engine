@@ -174,8 +174,8 @@ String GDScriptTokenizer::Token::get_debug_name() const {
 	}
 }
 
-bool GDScriptTokenizer::Token::can_precede_bin_op() const {
-	switch (type) {
+bool GDScriptTokenizer::Token::can_precede_bin_op(Type p_type) {
+	switch (p_type) {
 		case IDENTIFIER:
 		case LITERAL:
 		case SELF:
@@ -359,8 +359,6 @@ GDScriptTokenizer::Token GDScriptTokenizerText::make_token(Token::Type p_type) {
 	token.end_line = line;
 	token.start_column = start_column;
 	token.end_column = column;
-	token.source = String::utf32(Span(_start, _current - _start));
-
 	if (p_type != Token::ERROR && cursor_line > -1) {
 		// Also count whitespace after token.
 		int offset = 0;
@@ -403,7 +401,7 @@ GDScriptTokenizer::Token GDScriptTokenizerText::make_token(Token::Type p_type) {
 		}
 	}
 
-	last_token = token;
+	last_token_type = p_type;
 	return token;
 }
 
@@ -413,9 +411,10 @@ GDScriptTokenizer::Token GDScriptTokenizerText::make_literal(const Variant &p_li
 	return token;
 }
 
-GDScriptTokenizer::Token GDScriptTokenizerText::make_identifier(const StringName &p_identifier) {
+GDScriptTokenizer::Token GDScriptTokenizerText::make_identifier(const String &p_identifier) {
 	Token identifier = make_token(Token::IDENTIFIER);
-	identifier.literal = p_identifier;
+	identifier.literal = StringName(p_identifier);
+	identifier.source = p_identifier;
 	return identifier;
 }
 
@@ -479,6 +478,7 @@ GDScriptTokenizer::Token GDScriptTokenizerText::annotation() {
 		_advance();
 	}
 	Token annotation = make_token(Token::ANNOTATION);
+	annotation.source = String::utf32(Span(_start, _current - _start));
 	annotation.literal = StringName(annotation.source);
 	return annotation;
 }
@@ -658,7 +658,7 @@ void GDScriptTokenizerText::newline(bool p_make_token) {
 		newline.start_column = column - 1;
 		newline.end_column = column;
 		pending_newline = true;
-		last_token = newline;
+		last_token_type = Token::NEWLINE;
 		last_newline = newline;
 	}
 
@@ -1198,11 +1198,11 @@ void GDScriptTokenizerText::check_indent() {
 		if (_peek() == '#') {
 			// Comment. Advance to the next line.
 #ifdef TOOLS_ENABLED
-			String comment;
+			const char32_t *comment_start = _current;
 			while (_peek() != '\n' && !_is_at_end()) {
-				comment += _advance();
+				_advance();
 			}
-			comments[line] = CommentData(comment, true);
+			comments[line] = CommentData(String::utf32(Span(comment_start, _current - comment_start)), true);
 #else
 			while (_peek() != '\n' && !_is_at_end()) {
 				_advance();
@@ -1325,11 +1325,11 @@ void GDScriptTokenizerText::_skip_whitespace() {
 			case '#': {
 				// Comment.
 #ifdef TOOLS_ENABLED
-				String comment;
+				const char32_t *comment_start = _current;
 				while (_peek() != '\n' && !_is_at_end()) {
-					comment += _advance();
+					_advance();
 				}
-				comments[line] = CommentData(comment, is_bol);
+				comments[line] = CommentData(String::utf32(Span(comment_start, _current - comment_start)), is_bol);
 #else
 				while (_peek() != '\n' && !_is_at_end()) {
 					_advance();
@@ -1503,7 +1503,7 @@ GDScriptTokenizer::Token GDScriptTokenizerText::scan() {
 			if (_peek() == '=') {
 				_advance();
 				return make_token(Token::PLUS_EQUAL);
-			} else if (is_digit(_peek()) && !last_token.can_precede_bin_op()) {
+			} else if (is_digit(_peek()) && !Token::can_precede_bin_op(last_token_type)) {
 				// Number starting with '+'.
 				return number();
 			} else {
@@ -1513,7 +1513,7 @@ GDScriptTokenizer::Token GDScriptTokenizerText::scan() {
 			if (_peek() == '=') {
 				_advance();
 				return make_token(Token::MINUS_EQUAL);
-			} else if (is_digit(_peek()) && !last_token.can_precede_bin_op()) {
+			} else if (is_digit(_peek()) && !Token::can_precede_bin_op(last_token_type)) {
 				// Number starting with '-'.
 				return number();
 			} else if (_peek() == '>') {
