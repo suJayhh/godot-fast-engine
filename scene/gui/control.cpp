@@ -742,8 +742,15 @@ Size2 Control::get_parent_area_size() const {
 
 Transform2D Control::_get_internal_transform() const {
 	// T(pivot_offset) * R(rotation) * S(scale) * T(-pivot_offset)
-	Transform2D xform(data.rotation, data.scale, 0.0f, get_combined_pivot_offset());
-	xform.translate_local(-get_combined_pivot_offset());
+	const Point2 pivot = get_combined_pivot_offset();
+	Transform2D xform;
+	if (likely(data.rotation == 0 && data.scale == Vector2(1, 1) && pivot.is_finite())) {
+		// The offsets of the pivot cancel each other out.
+		xform = Transform2D(1, data.rotation, -data.rotation, 1, 0, 0);
+	} else {
+		xform = Transform2D(data.rotation, data.scale, 0.0f, pivot);
+		xform.translate_local(-pivot);
+	}
 
 	if (is_offset_transform_enabled() && !data.offset_transform->visual_only) {
 		xform *= get_offset_transform();
