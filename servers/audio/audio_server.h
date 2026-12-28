@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/audio_frame.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/safe_list.h"
 #include "core/variant/variant.h"
 #include "servers/audio/audio_effect.h"
@@ -341,11 +342,15 @@ private:
 	struct CallbackItem {
 		AudioCallback callback;
 		void *userdata = nullptr;
+
+		static uint32_t hash(const CallbackItem &p_item) { return hash_one_uint64((uint64_t)p_item.userdata); }
+		bool operator==(const CallbackItem &p_other) const { return callback == p_other.callback && userdata == p_other.userdata; }
 	};
 
 	SafeList<CallbackItem *> update_callback_list;
 	SafeList<CallbackItem *> mix_callback_list;
-	SafeList<CallbackItem *> listener_changed_callback_list;
+	// Only used by the main thread. All positional players in the tree are in here, so finding one has to be fast.
+	HashSet<CallbackItem, CallbackItem> listener_changed_callbacks;
 
 	friend class AudioDriver;
 	void _driver_process(int p_frames, int32_t *p_buffer);
