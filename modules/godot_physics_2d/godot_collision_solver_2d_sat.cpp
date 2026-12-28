@@ -179,24 +179,135 @@ class SeparatorAxisTest2D {
 	const Transform2D *transform_B = nullptr;
 	real_t best_depth = 1e15;
 	Vector2 best_axis;
-#ifdef DEBUG_ENABLED
-	int best_axis_count = 0;
-	int best_axis_index = -1;
-#endif
 	Vector2 motion_A;
 	Vector2 motion_B;
 	real_t margin_A = 0.0;
 	real_t margin_B = 0.0;
 	_CollectorCallback2D *callback;
 
+#ifdef MATH_SSE2
+	Vector2 queued_axes[4];
+	int queued_axis_count = 0;
+
+	// Tests 4 axes at once, doing the same operations as `test_axis()` for each of them.
+	bool test_axes(Vector2x4 p_axes) {
+		Vector2x4 axes = p_axes.normalized();
+		const __m128 sign = _mm_set1_ps(-0.0f);
+		{
+			const __m128 epsilon = _mm_set1_ps((float)CMP_EPSILON);
+			const __m128 is_zero = _mm_and_ps(_mm_cmplt_ps(_mm_andnot_ps(sign, axes.x), epsilon), _mm_cmplt_ps(_mm_andnot_ps(sign, axes.y), epsilon));
+			// strange case, try an upwards separator
+			axes.x = _mm_andnot_ps(is_zero, axes.x);
+			axes.y = _mm_or_ps(_mm_andnot_ps(is_zero, axes.y), _mm_and_ps(is_zero, _mm_set1_ps(1.0f)));
+		}
+
+		__m128 min_A, max_A, min_B, max_B;
+
+		if (castA) {
+			shape_A->project_range_cast_x4(motion_A, axes, *transform_A, min_A, max_A);
+		} else {
+			shape_A->project_range_x4(axes, *transform_A, min_A, max_A);
+		}
+
+		if (castB) {
+			shape_B->project_range_cast_x4(motion_B, axes, *transform_B, min_B, max_B);
+		} else {
+			shape_B->project_range_x4(axes, *transform_B, min_B, max_B);
+		}
+
+		if (withMargin) {
+			min_A = _mm_sub_ps(min_A, _mm_set1_ps(margin_A));
+			max_A = _mm_add_ps(max_A, _mm_set1_ps(margin_A));
+			min_B = _mm_sub_ps(min_B, _mm_set1_ps(margin_B));
+			max_B = _mm_add_ps(max_B, _mm_set1_ps(margin_B));
+		}
+
+		const __m128 half = _mm_set1_ps(0.5f);
+		const __m128 half_A = _mm_mul_ps(_mm_sub_ps(max_A, min_A), half);
+		min_B = _mm_sub_ps(min_B, half_A);
+		max_B = _mm_add_ps(max_B, half_A);
+
+		const __m128 center_A = _mm_mul_ps(_mm_add_ps(min_A, max_A), half);
+		__m128 dmin = _mm_sub_ps(min_B, center_A);
+		const __m128 dmax = _mm_sub_ps(max_B, center_A);
+
+		const int separated = _mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(dmin, _mm_setzero_ps()), _mm_cmplt_ps(dmax, _mm_setzero_ps())));
+		if (separated) {
+			if (callback && callback->sep_axis) {
+				// The first one that separates the shapes.
+				int index = 0;
+				while (!(separated & (1 << index))) {
+					index++;
+				}
+				*callback->sep_axis = get_axis(axes, index);
+			}
+			return false; // doesn't contain 0
+		}
+
+		//use the smallest depth
+
+		dmin = _mm_andnot_ps(sign, dmin);
+		const __m128 depths = _mm_min_ps(dmax, dmin);
+
+		if (_mm_movemask_ps(_mm_cmplt_ps(depths, _mm_set1_ps(best_depth)))) {
+			float depth[4];
+			_mm_storeu_ps(depth, depths);
+			int best = -1;
+			for (int i = 0; i < 4; i++) {
+				if (depth[i] < best_depth) {
+					best_depth = depth[i];
+					best = i;
+				}
+			}
+			best_axis = get_axis(axes, best);
+			if (!(_mm_movemask_ps(_mm_cmplt_ps(dmax, dmin)) & (1 << best))) {
+				best_axis = -best_axis; // keep it as A axis
+			}
+		}
+
+		return true;
+	}
+
+	static _FORCE_INLINE_ Vector2 get_axis(const Vector2x4 &p_axes, int p_index) {
+		float x[4], y[4];
+		_mm_storeu_ps(x, p_axes.x);
+		_mm_storeu_ps(y, p_axes.y);
+		return Vector2(x[p_index], y[p_index]);
+	}
+#endif
+
 public:
+	// Tests an axis that isn't normalized yet, possibly later together with others. They are tested in the order in which they were added.
+	// Once this was used, `test_queued_axes()` is needed before anything else.
+	_FORCE_INLINE_ bool queue_axis(const Vector2 &p_axis) {
+#ifdef MATH_SSE2
+		queued_axes[queued_axis_count++] = p_axis;
+		return queued_axis_count < 4 || test_queued_axes();
+#else
+		return test_axis(p_axis.normalized());
+#endif
+	}
+
+	_FORCE_INLINE_ bool test_queued_axes() {
+#ifdef MATH_SSE2
+		if (queued_axis_count == 0) {
+			return true;
+		}
+		while (queued_axis_count < 4) {
+			// Testing one again doesn't change anything.
+			queued_axes[queued_axis_count] = queued_axes[queued_axis_count - 1];
+			queued_axis_count++;
+		}
+		queued_axis_count = 0;
+		return test_axes(Vector2x4(_mm_setr_ps(queued_axes[0].x, queued_axes[1].x, queued_axes[2].x, queued_axes[3].x), _mm_setr_ps(queued_axes[0].y, queued_axes[1].y, queued_axes[2].y, queued_axes[3].y)));
+#else
+		return true;
+#endif
+	}
+
 	_FORCE_INLINE_ bool test_previous_axis() {
 		if (callback && callback->sep_axis && *callback->sep_axis != Vector2()) {
 			return test_axis(*callback->sep_axis);
-		} else {
-#ifdef DEBUG_ENABLED
-			best_axis_count++;
-#endif
 		}
 		return true;
 	}
@@ -267,9 +378,6 @@ public:
 			if (callback && callback->sep_axis) {
 				*callback->sep_axis = axis;
 			}
-#ifdef DEBUG_ENABLED
-			best_axis_count++;
-#endif
 
 			return false; // doesn't contain 0
 		}
@@ -282,23 +390,13 @@ public:
 			if (dmax < best_depth) {
 				best_depth = dmax;
 				best_axis = axis;
-#ifdef DEBUG_ENABLED
-				best_axis_index = best_axis_count;
-#endif
 			}
 		} else {
 			if (dmin < best_depth) {
 				best_depth = dmin;
 				best_axis = -axis; // keep it as A axis
-#ifdef DEBUG_ENABLED
-				best_axis_index = best_axis_count;
-#endif
 			}
 		}
-
-#ifdef DEBUG_ENABLED
-		best_axis_count++;
-#endif
 
 		return true;
 	}
@@ -381,6 +479,12 @@ public:
 			(castA && !separator.test_axis(((m_a) + p_motion_a - (m_b)).normalized())) || \
 			(castB && !separator.test_axis(((m_a) - ((m_b) + p_motion_b)).normalized())) || \
 			(castA && castB && !separator.test_axis(((m_a) + p_motion_a - ((m_b) + p_motion_b)).normalized())))
+
+#define QUEUE_POINT(m_a, m_b) \
+	((!separator.queue_axis((m_a) - (m_b))) || \
+			(castA && !separator.queue_axis((m_a) + p_motion_a - (m_b))) || \
+			(castB && !separator.queue_axis((m_a) - ((m_b) + p_motion_b))) || \
+			(castA && castB && !separator.queue_axis((m_a) + p_motion_a - ((m_b) + p_motion_b))))
 
 typedef void (*CollisionFunc)(const GodotShape2D *, const Transform2D &, const GodotShape2D *, const Transform2D &, _CollectorCallback2D *p_collector, const Vector2 &, const Vector2 &, real_t, real_t);
 
@@ -493,36 +597,36 @@ static void _collision_segment_rectangle(const GodotShape2D *p_a, const Transfor
 		Vector2 a = p_transform_a.xform(segment_A->get_a());
 		Vector2 b = p_transform_a.xform(segment_A->get_b());
 
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a))) {
+		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a).normalized())) {
 			return;
 		}
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b))) {
+		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b).normalized())) {
 			return;
 		}
 
 		if constexpr (castA) {
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a + p_motion_a))) {
+			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a + p_motion_a).normalized())) {
 				return;
 			}
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b + p_motion_a))) {
+			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b + p_motion_a).normalized())) {
 				return;
 			}
 		}
 
 		if constexpr (castB) {
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a - p_motion_b))) {
+			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a - p_motion_b).normalized())) {
 				return;
 			}
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b - p_motion_b))) {
+			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b - p_motion_b).normalized())) {
 				return;
 			}
 		}
 
 		if constexpr (castA && castB) {
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a - p_motion_b + p_motion_a))) {
+			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a - p_motion_b + p_motion_a).normalized())) {
 				return;
 			}
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b - p_motion_b + p_motion_a))) {
+			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b - p_motion_b + p_motion_a).normalized())) {
 				return;
 			}
 		}
@@ -556,16 +660,20 @@ static void _collision_segment_capsule(const GodotShape2D *p_a, const Transform2
 
 	real_t capsule_dir = capsule_B->get_height() * 0.5 - capsule_B->get_radius();
 
-	if (TEST_POINT(p_transform_a.xform(segment_A->get_a()), (p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir))) {
+	if (QUEUE_POINT(p_transform_a.xform(segment_A->get_a()), (p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir))) {
 		return;
 	}
-	if (TEST_POINT(p_transform_a.xform(segment_A->get_a()), (p_transform_b.get_origin() - p_transform_b.columns[1] * capsule_dir))) {
+	if (QUEUE_POINT(p_transform_a.xform(segment_A->get_a()), (p_transform_b.get_origin() - p_transform_b.columns[1] * capsule_dir))) {
 		return;
 	}
-	if (TEST_POINT(p_transform_a.xform(segment_A->get_b()), (p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir))) {
+	if (QUEUE_POINT(p_transform_a.xform(segment_A->get_b()), (p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir))) {
 		return;
 	}
-	if (TEST_POINT(p_transform_a.xform(segment_A->get_b()), (p_transform_b.get_origin() - p_transform_b.columns[1] * capsule_dir))) {
+	if (QUEUE_POINT(p_transform_a.xform(segment_A->get_b()), (p_transform_b.get_origin() - p_transform_b.columns[1] * capsule_dir))) {
+		return;
+	}
+
+	if (!separator.test_queued_axes()) {
 		return;
 	}
 
@@ -592,18 +700,22 @@ static void _collision_segment_convex_polygon(const GodotShape2D *p_a, const Tra
 	}
 
 	for (int i = 0; i < convex_B->get_point_count(); i++) {
-		if (!separator.test_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
+		if (!separator.queue_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
 			return;
 		}
 
 		if (withMargin) {
-			if (TEST_POINT(p_transform_a.xform(segment_A->get_a()), p_transform_b.xform(convex_B->get_point(i)))) {
+			if (QUEUE_POINT(p_transform_a.xform(segment_A->get_a()), p_transform_b.xform(convex_B->get_point(i)))) {
 				return;
 			}
-			if (TEST_POINT(p_transform_a.xform(segment_A->get_b()), p_transform_b.xform(convex_B->get_point(i)))) {
+			if (QUEUE_POINT(p_transform_a.xform(segment_A->get_b()), p_transform_b.xform(convex_B->get_point(i)))) {
 				return;
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -662,28 +774,28 @@ static void _collision_circle_rectangle(const GodotShape2D *p_a, const Transform
 
 	Transform2D binv = p_transform_b.affine_inverse();
 	{
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphere))) {
+		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphere).normalized())) {
 			return;
 		}
 	}
 
 	if constexpr (castA) {
 		Vector2 sphereofs = sphere + p_motion_a;
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs))) {
+		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs).normalized())) {
 			return;
 		}
 	}
 
 	if constexpr (castB) {
 		Vector2 sphereofs = sphere - p_motion_b;
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs))) {
+		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs).normalized())) {
 			return;
 		}
 	}
 
 	if constexpr (castA && castB) {
 		Vector2 sphereofs = sphere - p_motion_b + p_motion_a;
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs))) {
+		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs).normalized())) {
 			return;
 		}
 	}
@@ -741,13 +853,17 @@ static void _collision_circle_convex_polygon(const GodotShape2D *p_a, const Tran
 
 	//poly faces and poly points vs circle
 	for (int i = 0; i < convex_B->get_point_count(); i++) {
-		if (TEST_POINT(p_transform_a.get_origin(), p_transform_b.xform(convex_B->get_point(i)))) {
+		if (QUEUE_POINT(p_transform_a.get_origin(), p_transform_b.xform(convex_B->get_point(i)))) {
 			return;
 		}
 
-		if (!separator.test_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
+		if (!separator.queue_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
 			return;
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -868,7 +984,7 @@ static void _collision_rectangle_capsule(const GodotShape2D *p_a, const Transfor
 		{
 			Vector2 capsule_endpoint = p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir;
 
-			if (!separator.test_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, capsule_endpoint))) {
+			if (!separator.queue_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, capsule_endpoint))) {
 				return;
 			}
 		}
@@ -877,7 +993,7 @@ static void _collision_rectangle_capsule(const GodotShape2D *p_a, const Transfor
 			Vector2 capsule_endpoint = p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir;
 			capsule_endpoint -= p_motion_a;
 
-			if (!separator.test_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, capsule_endpoint))) {
+			if (!separator.queue_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, capsule_endpoint))) {
 				return;
 			}
 		}
@@ -886,7 +1002,7 @@ static void _collision_rectangle_capsule(const GodotShape2D *p_a, const Transfor
 			Vector2 capsule_endpoint = p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir;
 			capsule_endpoint += p_motion_b;
 
-			if (!separator.test_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, capsule_endpoint))) {
+			if (!separator.queue_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, capsule_endpoint))) {
 				return;
 			}
 		}
@@ -896,12 +1012,16 @@ static void _collision_rectangle_capsule(const GodotShape2D *p_a, const Transfor
 			capsule_endpoint -= p_motion_a;
 			capsule_endpoint += p_motion_b;
 
-			if (!separator.test_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, capsule_endpoint))) {
+			if (!separator.queue_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, capsule_endpoint))) {
 				return;
 			}
 		}
 
 		capsule_dir *= -1.0;
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -937,31 +1057,35 @@ static void _collision_rectangle_convex_polygon(const GodotShape2D *p_a, const T
 		boxinv = p_transform_a.affine_inverse();
 	}
 	for (int i = 0; i < convex_B->get_point_count(); i++) {
-		if (!separator.test_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
+		if (!separator.queue_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
 			return;
 		}
 
 		if constexpr (withMargin) {
 			//all points vs all points need to be tested if margin exist
-			if (!separator.test_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, p_transform_b.xform(convex_B->get_point(i))))) {
+			if (!separator.queue_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, p_transform_b.xform(convex_B->get_point(i))))) {
 				return;
 			}
 			if constexpr (castA) {
-				if (!separator.test_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, p_transform_b.xform(convex_B->get_point(i)) - p_motion_a))) {
+				if (!separator.queue_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, p_transform_b.xform(convex_B->get_point(i)) - p_motion_a))) {
 					return;
 				}
 			}
 			if constexpr (castB) {
-				if (!separator.test_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, p_transform_b.xform(convex_B->get_point(i)) + p_motion_b))) {
+				if (!separator.queue_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, p_transform_b.xform(convex_B->get_point(i)) + p_motion_b))) {
 					return;
 				}
 			}
 			if constexpr (castA && castB) {
-				if (!separator.test_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, p_transform_b.xform(convex_B->get_point(i)) + p_motion_b - p_motion_a))) {
+				if (!separator.queue_axis(rectangle_A->get_circle_axis(p_transform_a, boxinv, p_transform_b.xform(convex_B->get_point(i)) + p_motion_b - p_motion_a))) {
 					return;
 				}
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -1004,7 +1128,7 @@ static void _collision_capsule_capsule(const GodotShape2D *p_a, const Transform2
 		for (int j = 0; j < 2; j++) {
 			Vector2 capsule_endpoint_B = p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir_B;
 
-			if (TEST_POINT(capsule_endpoint_A, capsule_endpoint_B)) {
+			if (QUEUE_POINT(capsule_endpoint_A, capsule_endpoint_B)) {
 				return;
 			}
 
@@ -1012,6 +1136,10 @@ static void _collision_capsule_capsule(const GodotShape2D *p_a, const Transform2
 		}
 
 		capsule_dir_A *= -1.0;
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -1046,16 +1174,20 @@ static void _collision_capsule_convex_polygon(const GodotShape2D *p_a, const Tra
 		for (int j = 0; j < 2; j++) {
 			Vector2 capsule_endpoint_A = p_transform_a.get_origin() + p_transform_a.columns[1] * capsule_dir;
 
-			if (TEST_POINT(capsule_endpoint_A, cpoint)) {
+			if (QUEUE_POINT(capsule_endpoint_A, cpoint)) {
 				return;
 			}
 
 			capsule_dir *= -1.0;
 		}
 
-		if (!separator.test_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
+		if (!separator.queue_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
 			return;
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -1079,13 +1211,13 @@ static void _collision_convex_polygon_convex_polygon(const GodotShape2D *p_a, co
 	}
 
 	for (int i = 0; i < convex_A->get_point_count(); i++) {
-		if (!separator.test_axis(convex_A->get_xformed_segment_normal(p_transform_a, i))) {
+		if (!separator.queue_axis(convex_A->get_xformed_segment_normal(p_transform_a, i))) {
 			return;
 		}
 	}
 
 	for (int i = 0; i < convex_B->get_point_count(); i++) {
-		if (!separator.test_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
+		if (!separator.queue_axis(convex_B->get_xformed_segment_normal(p_transform_b, i))) {
 			return;
 		}
 	}
@@ -1093,11 +1225,15 @@ static void _collision_convex_polygon_convex_polygon(const GodotShape2D *p_a, co
 	if (withMargin) {
 		for (int i = 0; i < convex_A->get_point_count(); i++) {
 			for (int j = 0; j < convex_B->get_point_count(); j++) {
-				if (TEST_POINT(p_transform_a.xform(convex_A->get_point(i)), p_transform_b.xform(convex_B->get_point(j)))) {
+				if (QUEUE_POINT(p_transform_a.xform(convex_A->get_point(i)), p_transform_b.xform(convex_B->get_point(j)))) {
 					return;
 				}
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();

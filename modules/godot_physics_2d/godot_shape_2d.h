@@ -129,36 +129,90 @@ public:
 };
 
 #ifdef MATH_SSE2
-// Projects four points at once, with the same operations as `p_normal.dot(p_transform.xform(point))`.
-struct _PointProjector2D {
-	__m128 normal_x, normal_y;
-	__m128 basis_xx, basis_yx, basis_xy, basis_yy;
-	__m128 origin_x, origin_y;
+struct Vector2x4 {
+	__m128 x, y;
 
-	_FORCE_INLINE_ __m128 project(__m128 p_x, __m128 p_y) const {
-		const __m128 x = _mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_xx, p_x), _mm_mul_ps(basis_yx, p_y)), origin_x);
-		const __m128 y = _mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_xy, p_x), _mm_mul_ps(basis_yy, p_y)), origin_y);
-		return _mm_add_ps(_mm_mul_ps(normal_x, x), _mm_mul_ps(normal_y, y));
+	Vector2x4() = default;
+	_FORCE_INLINE_ Vector2x4(__m128 p_x, __m128 p_y) :
+			x(p_x), y(p_y) {}
+	_FORCE_INLINE_ explicit Vector2x4(const Vector2 &p_vector) :
+			x(_mm_set1_ps(p_vector.x)), y(_mm_set1_ps(p_vector.y)) {}
+
+	_FORCE_INLINE_ __m128 dot(const Vector2x4 &p_with) const {
+		return _mm_add_ps(_mm_mul_ps(x, p_with.x), _mm_mul_ps(y, p_with.y));
 	}
 
-	_FORCE_INLINE_ static void get_range(__m128 p_min, __m128 p_max, real_t &r_min, real_t &r_max) {
-		p_min = _mm_min_ps(p_min, _mm_movehl_ps(p_min, p_min));
-		p_max = _mm_max_ps(p_max, _mm_movehl_ps(p_max, p_max));
-		r_min = _mm_cvtss_f32(_mm_min_ss(p_min, _mm_shuffle_ps(p_min, p_min, _MM_SHUFFLE(1, 1, 1, 1))));
-		r_max = _mm_cvtss_f32(_mm_max_ss(p_max, _mm_shuffle_ps(p_max, p_max, _MM_SHUFFLE(1, 1, 1, 1))));
-	}
-
-	_FORCE_INLINE_ _PointProjector2D(const Vector2 &p_normal, const Transform2D &p_transform) {
-		normal_x = _mm_set1_ps(p_normal.x);
-		normal_y = _mm_set1_ps(p_normal.y);
-		basis_xx = _mm_set1_ps(p_transform.columns[0].x);
-		basis_xy = _mm_set1_ps(p_transform.columns[0].y);
-		basis_yx = _mm_set1_ps(p_transform.columns[1].x);
-		basis_yy = _mm_set1_ps(p_transform.columns[1].y);
-		origin_x = _mm_set1_ps(p_transform.columns[2].x);
-		origin_y = _mm_set1_ps(p_transform.columns[2].y);
+	// Same as `Vector2::normalized()` for each of them.
+	_FORCE_INLINE_ Vector2x4 normalized() const {
+		const __m128 length_squared = dot(*this);
+		// All elements must be finite, which is the case if the squared length is, and it can't be zero.
+		const __m128 valid = _mm_and_ps(_mm_cmpgt_ps(length_squared, _mm_setzero_ps()), _mm_cmple_ps(length_squared, _mm_set1_ps(3.402823466e+38f)));
+		if (unlikely(_mm_movemask_ps(valid) != 0xF)) {
+			float x4[4], y4[4];
+			_mm_storeu_ps(x4, x);
+			_mm_storeu_ps(y4, y);
+			for (int i = 0; i < 4; i++) {
+				const Vector2 vector = Vector2(x4[i], y4[i]).normalized();
+				x4[i] = vector.x;
+				y4[i] = vector.y;
+			}
+			return Vector2x4(_mm_loadu_ps(x4), _mm_loadu_ps(y4));
+		}
+		const __m128 length = _mm_sqrt_ps(length_squared);
+		return Vector2x4(_mm_div_ps(x, length), _mm_div_ps(y, length));
 	}
 };
+
+struct Transform2Dx4 {
+	__m128 xx, xy, yx, yy;
+	__m128 origin_x, origin_y;
+
+	_FORCE_INLINE_ Vector2x4 basis_xform(const Vector2x4 &p_vectors) const {
+		return Vector2x4(_mm_add_ps(_mm_mul_ps(xx, p_vectors.x), _mm_mul_ps(yx, p_vectors.y)), _mm_add_ps(_mm_mul_ps(xy, p_vectors.x), _mm_mul_ps(yy, p_vectors.y)));
+	}
+
+	_FORCE_INLINE_ Vector2x4 basis_xform_inv(const Vector2x4 &p_vectors) const {
+		return Vector2x4(_mm_add_ps(_mm_mul_ps(xx, p_vectors.x), _mm_mul_ps(xy, p_vectors.y)), _mm_add_ps(_mm_mul_ps(yx, p_vectors.x), _mm_mul_ps(yy, p_vectors.y)));
+	}
+
+	_FORCE_INLINE_ Vector2x4 xform(const Vector2x4 &p_vectors) const {
+		const Vector2x4 vectors = basis_xform(p_vectors);
+		return Vector2x4(_mm_add_ps(vectors.x, origin_x), _mm_add_ps(vectors.y, origin_y));
+	}
+
+	_FORCE_INLINE_ explicit Transform2Dx4(const Transform2D &p_transform) :
+			xx(_mm_set1_ps(p_transform.columns[0].x)), xy(_mm_set1_ps(p_transform.columns[0].y)), yx(_mm_set1_ps(p_transform.columns[1].x)), yy(_mm_set1_ps(p_transform.columns[1].y)), origin_x(_mm_set1_ps(p_transform.columns[2].x)), origin_y(_mm_set1_ps(p_transform.columns[2].y)) {}
+};
+
+// The smallest and largest one of the four values.
+_FORCE_INLINE_ void _get_range(__m128 p_min, __m128 p_max, real_t &r_min, real_t &r_max) {
+	p_min = _mm_min_ps(p_min, _mm_movehl_ps(p_min, p_min));
+	p_max = _mm_max_ps(p_max, _mm_movehl_ps(p_max, p_max));
+	r_min = _mm_cvtss_f32(_mm_min_ss(p_min, _mm_shuffle_ps(p_min, p_min, _MM_SHUFFLE(1, 1, 1, 1))));
+	r_max = _mm_cvtss_f32(_mm_max_ss(p_max, _mm_shuffle_ps(p_max, p_max, _MM_SHUFFLE(1, 1, 1, 1))));
+}
+
+// Projects each of the points onto all axes.
+_FORCE_INLINE_ void _project_points_x4(const Vector2x4 &p_axes, const Vector2x4 &p_points, __m128 &r_min, __m128 &r_max) {
+	const __m128 d0 = p_axes.dot(Vector2x4(_mm_shuffle_ps(p_points.x, p_points.x, _MM_SHUFFLE(0, 0, 0, 0)), _mm_shuffle_ps(p_points.y, p_points.y, _MM_SHUFFLE(0, 0, 0, 0))));
+	const __m128 d1 = p_axes.dot(Vector2x4(_mm_shuffle_ps(p_points.x, p_points.x, _MM_SHUFFLE(1, 1, 1, 1)), _mm_shuffle_ps(p_points.y, p_points.y, _MM_SHUFFLE(1, 1, 1, 1))));
+	const __m128 d2 = p_axes.dot(Vector2x4(_mm_shuffle_ps(p_points.x, p_points.x, _MM_SHUFFLE(2, 2, 2, 2)), _mm_shuffle_ps(p_points.y, p_points.y, _MM_SHUFFLE(2, 2, 2, 2))));
+	const __m128 d3 = p_axes.dot(Vector2x4(_mm_shuffle_ps(p_points.x, p_points.x, _MM_SHUFFLE(3, 3, 3, 3)), _mm_shuffle_ps(p_points.y, p_points.y, _MM_SHUFFLE(3, 3, 3, 3))));
+	r_min = _mm_min_ps(_mm_min_ps(d0, d1), _mm_min_ps(d2, d3));
+	r_max = _mm_max_ps(_mm_max_ps(d0, d1), _mm_max_ps(d2, d3));
+}
+
+// Projects the shape onto four axes at once, with the same results as `project_range()` and `project_range_cast()`.
+#define PROJECT_RANGE_X4_CAST \
+	_FORCE_INLINE_ void project_range_cast_x4(const Vector2 &p_cast, const Vector2x4 &p_axes, const Transform2D &p_transform, __m128 &r_min, __m128 &r_max) const { \
+		__m128 min_b, max_b; \
+		Transform2D transform_b = p_transform; \
+		transform_b.columns[2] += p_cast; \
+		project_range_x4(p_axes, p_transform, r_min, r_max); \
+		project_range_x4(p_axes, transform_b, min_b, max_b); \
+		r_min = _mm_min_ps(r_min, min_b); \
+		r_max = _mm_max_ps(r_max, max_b); \
+	}
 #endif
 
 //let the optimizer do the magic
@@ -276,6 +330,16 @@ public:
 	virtual void set_data(const Variant &p_data) override;
 	virtual Variant get_data() const override;
 
+#ifdef MATH_SSE2
+	_FORCE_INLINE_ void project_range_x4(const Vector2x4 &p_axes, const Transform2D &p_transform, __m128 &r_min, __m128 &r_max) const {
+		const __m128 da = p_axes.dot(Vector2x4(p_transform.xform(a)));
+		const __m128 db = p_axes.dot(Vector2x4(p_transform.xform(b)));
+		r_min = _mm_min_ps(da, db);
+		r_max = _mm_max_ps(da, db);
+	}
+	PROJECT_RANGE_X4_CAST
+#endif
+
 	_FORCE_INLINE_ void project_range(const Vector2 &p_normal, const Transform2D &p_transform, real_t &r_min, real_t &r_max) const {
 		//real large
 		r_max = p_normal.dot(p_transform.xform(a));
@@ -313,6 +377,17 @@ public:
 	virtual void set_data(const Variant &p_data) override;
 	virtual Variant get_data() const override;
 
+#ifdef MATH_SSE2
+	_FORCE_INLINE_ void project_range_x4(const Vector2x4 &p_axes, const Transform2D &p_transform, __m128 &r_min, __m128 &r_max) const {
+		const __m128 d = p_axes.dot(Vector2x4(p_transform.get_origin()));
+		const Vector2x4 local_axes = Transform2Dx4(p_transform).basis_xform_inv(p_axes);
+		const __m128 extent = _mm_mul_ps(_mm_set1_ps(radius), _mm_sqrt_ps(local_axes.dot(local_axes)));
+		r_min = _mm_sub_ps(d, extent);
+		r_max = _mm_add_ps(d, extent);
+	}
+	PROJECT_RANGE_X4_CAST
+#endif
+
 	_FORCE_INLINE_ void project_range(const Vector2 &p_normal, const Transform2D &p_transform, real_t &r_min, real_t &r_max) const {
 		//real large
 		real_t d = p_normal.dot(p_transform.get_origin());
@@ -346,10 +421,21 @@ public:
 	virtual void set_data(const Variant &p_data) override;
 	virtual Variant get_data() const override;
 
+#ifdef MATH_SSE2
+	_FORCE_INLINE_ Vector2x4 get_corners_x4() const {
+		return Vector2x4(_mm_setr_ps(-half_extents.x, half_extents.x, -half_extents.x, half_extents.x), _mm_setr_ps(-half_extents.y, -half_extents.y, half_extents.y, half_extents.y));
+	}
+
+	_FORCE_INLINE_ void project_range_x4(const Vector2x4 &p_axes, const Transform2D &p_transform, __m128 &r_min, __m128 &r_max) const {
+		_project_points_x4(p_axes, Transform2Dx4(p_transform).xform(get_corners_x4()), r_min, r_max);
+	}
+	PROJECT_RANGE_X4_CAST
+#endif
+
 	_FORCE_INLINE_ void project_range(const Vector2 &p_normal, const Transform2D &p_transform, real_t &r_min, real_t &r_max) const {
 #ifdef MATH_SSE2
-		const __m128 d4 = _PointProjector2D(p_normal, p_transform).project(_mm_setr_ps(-half_extents.x, half_extents.x, -half_extents.x, half_extents.x), _mm_setr_ps(-half_extents.y, -half_extents.y, half_extents.y, half_extents.y));
-		_PointProjector2D::get_range(d4, d4, r_min, r_max);
+		const __m128 d4 = Vector2x4(p_normal).dot(Transform2Dx4(p_transform).xform(get_corners_x4()));
+		_get_range(d4, d4, r_min, r_max);
 #else
 		// no matter the angle, the box is mirrored anyway
 		r_max = -1e20;
@@ -367,6 +453,7 @@ public:
 #endif
 	}
 
+	// Not normalized.
 	_FORCE_INLINE_ Vector2 get_circle_axis(const Transform2D &p_xform, const Transform2D &p_xform_inv, const Vector2 &p_circle) const {
 		Vector2 local_v = p_xform_inv.xform(p_circle);
 
@@ -374,7 +461,7 @@ public:
 				(local_v.x < 0) ? -half_extents.x : half_extents.x,
 				(local_v.y < 0) ? -half_extents.y : half_extents.y);
 
-		return (p_xform.xform(he) - p_circle).normalized();
+		return p_xform.xform(he) - p_circle;
 	}
 
 	_FORCE_INLINE_ Vector2 get_box_axis(const Transform2D &p_xform, const Transform2D &p_xform_inv, const GodotRectangleShape2D *p_B, const Transform2D &p_B_xform, const Transform2D &p_B_xform_inv) const {
@@ -424,6 +511,42 @@ public:
 
 	virtual void set_data(const Variant &p_data) override;
 	virtual Variant get_data() const override;
+
+#ifdef MATH_SSE2
+	// The projection of the support points, without the origin.
+	_FORCE_INLINE_ Vector2x4 get_support_x4(const Vector2x4 &p_axes, const Transform2D &p_transform) const {
+		const Transform2Dx4 transform(p_transform);
+		Vector2x4 n = transform.basis_xform_inv(p_axes).normalized();
+		const real_t h = height * 0.5 - radius;
+
+		n.x = _mm_mul_ps(n.x, _mm_set1_ps(radius));
+		n.y = _mm_mul_ps(n.y, _mm_set1_ps(radius));
+		// Subtract it if the element isn't positive.
+		n.y = _mm_add_ps(n.y, _mm_xor_ps(_mm_set1_ps(h), _mm_andnot_ps(_mm_cmpgt_ps(n.y, _mm_setzero_ps()), _mm_set1_ps(-0.0f))));
+		return transform.basis_xform(n);
+	}
+
+	_FORCE_INLINE_ static void project_support_x4(const Vector2x4 &p_axes, const Vector2x4 &p_support, const Vector2 &p_origin, __m128 &r_min, __m128 &r_max) {
+		const Vector2x4 origin(p_origin);
+		const __m128 da = p_axes.dot(Vector2x4(_mm_add_ps(origin.x, p_support.x), _mm_add_ps(origin.y, p_support.y)));
+		const __m128 db = p_axes.dot(Vector2x4(_mm_sub_ps(origin.x, p_support.x), _mm_sub_ps(origin.y, p_support.y)));
+		r_min = _mm_min_ps(da, db);
+		r_max = _mm_max_ps(da, db);
+	}
+
+	_FORCE_INLINE_ void project_range_x4(const Vector2x4 &p_axes, const Transform2D &p_transform, __m128 &r_min, __m128 &r_max) const {
+		project_support_x4(p_axes, get_support_x4(p_axes, p_transform), p_transform.columns[2], r_min, r_max);
+	}
+
+	_FORCE_INLINE_ void project_range_cast_x4(const Vector2 &p_cast, const Vector2x4 &p_axes, const Transform2D &p_transform, __m128 &r_min, __m128 &r_max) const {
+		const Vector2x4 support = get_support_x4(p_axes, p_transform);
+		__m128 min_b, max_b;
+		project_support_x4(p_axes, support, p_transform.columns[2], r_min, r_max);
+		project_support_x4(p_axes, support, p_transform.columns[2] + p_cast, min_b, max_b);
+		r_min = _mm_min_ps(r_min, min_b);
+		r_max = _mm_max_ps(r_max, max_b);
+	}
+#endif
 
 	_FORCE_INLINE_ void project_range(const Vector2 &p_normal, const Transform2D &p_transform, real_t &r_min, real_t &r_max) const {
 		// no matter the angle, the box is mirrored anyway
@@ -479,11 +602,12 @@ public:
 	_FORCE_INLINE_ int get_point_count() const { return point_count; }
 	_FORCE_INLINE_ const Vector2 &get_point(int p_idx) const { return points[p_idx].pos; }
 	_FORCE_INLINE_ const Vector2 &get_segment_normal(int p_idx) const { return points[p_idx].normal; }
+	// Not normalized.
 	_FORCE_INLINE_ Vector2 get_xformed_segment_normal(const Transform2D &p_xform, int p_idx) const {
 		Vector2 a = points[p_idx].pos;
 		p_idx++;
 		Vector2 b = points[p_idx == point_count ? 0 : p_idx].pos;
-		return (p_xform.xform(b) - p_xform.xform(a)).normalized().orthogonal();
+		return (p_xform.xform(b) - p_xform.xform(a)).orthogonal();
 	}
 
 	virtual PhysicsServer2D::ShapeType get_type() const override { return PhysicsServer2D::SHAPE_CONVEX_POLYGON; }
@@ -498,6 +622,41 @@ public:
 	virtual void set_data(const Variant &p_data) override;
 	virtual Variant get_data() const override;
 
+#ifdef MATH_SSE2
+	_FORCE_INLINE_ Vector2x4 get_points_x4(int p_from) const {
+		const __m128 p01 = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&points[p_from].pos), (const __m64 *)&points[p_from + 1].pos);
+		const __m128 p23 = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&points[p_from + 2].pos), (const __m64 *)&points[p_from + 3].pos);
+		return Vector2x4(_mm_shuffle_ps(p01, p23, _MM_SHUFFLE(2, 0, 2, 0)), _mm_shuffle_ps(p01, p23, _MM_SHUFFLE(3, 1, 3, 1)));
+	}
+
+	_FORCE_INLINE_ void project_range_x4(const Vector2x4 &p_axes, const Transform2D &p_transform, __m128 &r_min, __m128 &r_max) const {
+		if (!points || point_count <= 0) {
+			r_min = r_max = _mm_setzero_ps();
+			return;
+		}
+
+		int i = 1;
+		if (point_count >= 4) {
+			const Transform2Dx4 transform(p_transform);
+			_project_points_x4(p_axes, transform.xform(get_points_x4(0)), r_min, r_max);
+			for (i = 4; i + 4 <= point_count; i += 4) {
+				__m128 min4, max4;
+				_project_points_x4(p_axes, transform.xform(get_points_x4(i)), min4, max4);
+				r_min = _mm_min_ps(r_min, min4);
+				r_max = _mm_max_ps(r_max, max4);
+			}
+		} else {
+			r_min = r_max = p_axes.dot(Vector2x4(p_transform.xform(points[0].pos)));
+		}
+		for (; i < point_count; i++) {
+			const __m128 d = p_axes.dot(Vector2x4(p_transform.xform(points[i].pos)));
+			r_min = _mm_min_ps(r_min, d);
+			r_max = _mm_max_ps(r_max, d);
+		}
+	}
+	PROJECT_RANGE_X4_CAST
+#endif
+
 	_FORCE_INLINE_ void project_range(const Vector2 &p_normal, const Transform2D &p_transform, real_t &r_min, real_t &r_max) const {
 		if (!points || point_count <= 0) {
 			r_min = r_max = 0;
@@ -507,17 +666,16 @@ public:
 		int i = 1;
 #ifdef MATH_SSE2
 		if (point_count >= 4) {
-			const _PointProjector2D projector(p_normal, p_transform);
+			const Vector2x4 normal(p_normal);
+			const Transform2Dx4 transform(p_transform);
 			__m128 min4 = _mm_setzero_ps();
 			__m128 max4 = _mm_setzero_ps();
 			for (i = 0; i + 4 <= point_count; i += 4) {
-				const __m128 p01 = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&points[i].pos), (const __m64 *)&points[i + 1].pos);
-				const __m128 p23 = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&points[i + 2].pos), (const __m64 *)&points[i + 3].pos);
-				const __m128 d4 = projector.project(_mm_shuffle_ps(p01, p23, _MM_SHUFFLE(2, 0, 2, 0)), _mm_shuffle_ps(p01, p23, _MM_SHUFFLE(3, 1, 3, 1)));
+				const __m128 d4 = normal.dot(transform.xform(get_points_x4(i)));
 				min4 = i == 0 ? d4 : _mm_min_ps(d4, min4);
 				max4 = i == 0 ? d4 : _mm_max_ps(d4, max4);
 			}
-			_PointProjector2D::get_range(min4, max4, r_min, r_max);
+			_get_range(min4, max4, r_min, r_max);
 		} else
 #endif
 		{
@@ -611,3 +769,4 @@ public:
 };
 
 #undef DEFAULT_PROJECT_RANGE_CAST
+#undef PROJECT_RANGE_X4_CAST
