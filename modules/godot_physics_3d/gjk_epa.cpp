@@ -1007,11 +1007,27 @@ bool Penetration(	const GodotShape3D*	shape0,
 
 /* clang-format on */
 
-bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B) {
+bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_direction) {
 	GjkEpa2::tShape shape;
 	shape.Initialize(p_shape_A, p_transform_A, 0.0, p_shape_B, p_transform_B, 0.0);
+
+	if (r_direction && *r_direction != Vector3()) {
+		const Vector3 support_A = shape.Support0(*r_direction);
+		const Vector3 support_B = shape.Support1(-*r_direction);
+		// Must be more than the rounding errors, these depend on how large the coordinates are.
+		const Vector3 size = support_A.abs().max(support_B.abs());
+		const real_t min_distance = GJK_SEPARATION_EPS + MAX(size.x, MAX(size.y, size.z)) * (real_t)1e-6;
+		if (r_direction->dot(support_B - support_A) > min_distance) {
+			return true;
+		}
+	}
+
 	GjkEpa2::GJK gjk;
-	return gjk.Evaluate(shape, p_transform_B.origin - p_transform_A.origin, true) == GjkEpa2::GJK::eStatus::Valid;
+	const bool separated = gjk.Evaluate(shape, p_transform_B.origin - p_transform_A.origin, true) == GjkEpa2::GJK::eStatus::Valid;
+	if (r_direction && separated) {
+		*r_direction = -gjk.m_ray.normalized();
+	}
+	return separated;
 }
 
 bool gjk_epa_calculate_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 &r_result_A, Vector3 &r_result_B) {
