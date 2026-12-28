@@ -582,28 +582,10 @@ namespace RVO2D {
 		query.y = agent->position_.y();
 		query.maxNeighbors = static_cast<uint32_t>(agent->maxNeighbors_);
 
-		/*
-		 * Neighbors tend to be about as far as they were in the previous step.
-		 * Ignoring the ones that are further away doesn't change the result as
-		 * long as enough of them are found, otherwise query the whole range.
-		 */
-		const float RANGE_MARGIN = 1.2f;
-		const float expectedRangeSq = agent->previousRangeSq_ * RANGE_MARGIN;
-		bool found = false;
-
-		if (expectedRangeSq < rangeSq) {
-			query.reset(expectedRangeSq);
-			query.query(0);
-			found = query.neighborCount == query.maxNeighbors;
-		}
-
-		if (!found) {
-			query.reset(rangeSq);
-			query.query(0);
-		}
+		query.reset(rangeSq);
+		query.query(0);
 
 		rangeSq = query.rangeSq;
-		agent->previousRangeSq_ = query.neighborCount == query.maxNeighbors ? query.rangeSq : std::numeric_limits<float>::infinity();
 		agent->agentNeighbors_.resize(query.neighborCount);
 
 		for (uint32_t i = 0; i < query.neighborCount; ++i) {
