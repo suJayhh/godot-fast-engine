@@ -387,10 +387,11 @@ public:
 	static constexpr AncestralClass static_ancestral_class = (AncestralClass)0;
 
 	struct Connection {
-		::Signal signal;
+		// The signal is last since it isn't used for emitting it.
 		Callable callable;
-
 		uint32_t flags = 0;
+		::Signal signal;
+
 		bool operator<(const Connection &p_conn) const;
 
 		operator Variant() const;
@@ -407,27 +408,42 @@ private:
 	friend bool predelete_handler(Object *);
 	friend void postinitialize_handler(Object *);
 
+	// These are the most used ones. They're together since they are rarely in the cache when there are lots of objects.
 	ObjectGDExtension *_extension = nullptr;
 	GDExtensionClassInstancePtr _extension_instance = nullptr;
+	ScriptInstance *script_instance = nullptr;
+	mutable const GDType *_gdtype_ptr = nullptr;
+	ObjectID _instance_id;
+	// Has a bit for each signal in `signal_map`, that others can share. Most of the emitted signals have never been connected,
+	// and this is enough to tell without having to lock the mutex.
+	std::atomic<uint64_t> signal_filter = 0;
 
+	uint32_t _ancestry : 15;
+
+	bool _block_signals : 1;
+	bool _can_translate : 1;
+	bool _emitting : 1;
+	bool _predelete_ok : 1;
+
+public:
+	bool _is_queued_for_deletion : 1; // Set to true by SceneTree::queue_delete().
+
+private:
 	struct SignalData {
 		struct Slot {
+			Connection conn;
 			int reference_count = 0;
 			bool in_target = false; // Whether it's in the list of incoming connections of the target.
-			Connection conn;
 			Slot *previous_incoming = nullptr;
 			Slot *next_incoming = nullptr;
 		};
 
-		MethodInfo user;
-		HashMap<Callable, Slot> slot_map;
+		HashMap<Callable, Slot> slot_map; // At the beginning, since it's the only one that's used for emitting the signal.
 		bool removable = false;
+		MethodInfo user;
 	};
 	mutable Mutex *signal_mutex = nullptr;
 	HashMap<StringName, SignalData> signal_map;
-	// Has a bit for each signal in `signal_map`, that others can share. Most of the emitted signals have never been connected,
-	// and this is enough to tell without having to lock the mutex.
-	std::atomic<uint64_t> signal_filter = 0;
 
 	_FORCE_INLINE_ static uint64_t _get_signal_filter_bit(const StringName &p_name) {
 		// Equal names always have the same address.
@@ -448,31 +464,17 @@ private:
 #ifdef DEBUG_ENABLED
 	SafeRefCount _lock_index;
 #endif // DEBUG_ENABLED
-	ObjectID _instance_id;
 	bool _predelete();
 	void _initialize();
 	void _postinitialize();
 
-	uint32_t _ancestry : 15;
-
-	bool _block_signals : 1;
-	bool _can_translate : 1;
-	bool _emitting : 1;
-	bool _predelete_ok : 1;
-
-public:
-	bool _is_queued_for_deletion : 1; // Set to true by SceneTree::queue_delete().
-
-private:
 #ifdef TOOLS_ENABLED
 	bool _edited : 1;
 	uint32_t _edited_version = 0;
 	HashSet<String> editor_section_folding;
 #endif
-	ScriptInstance *script_instance = nullptr;
 	HashMap<StringName, Variant> metadata;
 	HashMap<StringName, Variant *> metadata_properties;
-	mutable const GDType *_gdtype_ptr = nullptr;
 	const GDType &_get_gdtype_uncached() const;
 	void _reset_gdtype() const;
 

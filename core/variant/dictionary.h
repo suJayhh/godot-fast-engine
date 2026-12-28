@@ -49,6 +49,11 @@ class Dictionary {
 	void _ref(const Dictionary &p_from) const;
 	void _unref() const;
 
+protected:
+	// For typed dictionaries without any script types.
+	Dictionary(uint32_t p_key_type, const StringName &p_key_class_name, uint32_t p_value_type, const StringName &p_value_class_name);
+	Dictionary(const Dictionary &p_from, uint32_t p_key_type, const StringName &p_key_class_name, uint32_t p_value_type, const StringName &p_value_class_name);
+
 public:
 	using ConstIterator = HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::ConstIterator;
 
@@ -91,6 +96,7 @@ public:
 	uint32_t hash() const;
 	uint32_t recursive_hash(int recursion_count) const;
 	void operator=(const Dictionary &p_dictionary);
+	_FORCE_INLINE_ void operator=(Dictionary &&p_dictionary) { SWAP(_p, p_dictionary._p); } // Both of them have to stay valid.
 
 	void assign(const Dictionary &p_dictionary);
 	const Variant *next(const Variant *p_key = nullptr) const;

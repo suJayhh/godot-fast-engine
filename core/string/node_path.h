@@ -87,6 +87,7 @@ public:
 	bool operator==(const NodePath &p_path) const;
 	bool operator!=(const NodePath &p_path) const;
 	void operator=(const NodePath &p_path);
+	_FORCE_INLINE_ void operator=(NodePath &&p_path) { SWAP(data, p_path.data); }
 
 	void simplify();
 	NodePath simplified() const;

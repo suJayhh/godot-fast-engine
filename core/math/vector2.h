@@ -220,7 +220,9 @@ _FORCE_INLINE_ real_t Vector2::length_squared() const {
 }
 
 _FORCE_INLINE_ void Vector2::normalize() {
-	if (!is_finite()) {
+	real_t l = length_squared();
+	// It can only be finite if all of the elements are, so these rarely have to be checked.
+	if (unlikely(!Math::is_finite(l)) && !is_finite()) {
 #ifdef MATH_CHECKS
 		WARN_PRINT("Vector2 cannot be normalized, the elements must be finite. Making (0, 0) as a fallback.");
 #endif // MATH_CHECKS
@@ -228,7 +230,6 @@ _FORCE_INLINE_ void Vector2::normalize() {
 		return;
 	}
 
-	real_t l = length_squared();
 	if (l == 0) {
 		zero();
 	} else {

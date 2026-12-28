@@ -31,6 +31,7 @@
 #include "vector4i.h"
 
 #include "core/math/vector4.h"
+#include "core/string/number_text.h"
 #include "core/string/ustring.h"
 
 Vector4i::Axis Vector4i::min_axis_index() const {
@@ -90,7 +91,8 @@ Vector4i Vector4i::snappedi(int32_t p_step) const {
 }
 
 Vector4i::operator String() const {
-	return "(" + itos(x) + ", " + itos(y) + ", " + itos(z) + ", " + itos(w) + ")";
+	NumberText text;
+	return text.add("(").add_int(x).add(", ").add_int(y).add(", ").add_int(z).add(", ").add_int(w).add(")");
 }
 
 Vector4i::operator Vector4() const {

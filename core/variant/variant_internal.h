@@ -61,6 +61,22 @@ public:
 		v->clear();
 		v->type = p_type;
 	}
+	_FORCE_INLINE_ static bool needs_deinit(Variant::Type p_type) { return Variant::_needs_deinit(p_type); }
+
+	// Whether both are copies of the same value, for types whose value can't be changed by reference. It's always false for
+	// the rest of them, and it might be false for equal values which weren't copied from each other.
+	_FORCE_INLINE_ static bool is_same_immutable_value(const Variant &p_a, const Variant &p_b) {
+		if (p_a.type != p_b.type) {
+			return false;
+		}
+		if (Variant::_is_small_pod(p_a.type) || p_a.type == Variant::STRING || p_a.type == Variant::STRING_NAME) {
+			return p_a._data._int == p_b._data._int;
+		}
+		if (p_a.type == Variant::OBJECT || p_a.type == Variant::VECTOR2 || p_a.type == Variant::VECTOR3 || p_a.type == Variant::VECTOR3I) {
+			return memcmp(p_a._data._mem, p_b._data._mem, sizeof(p_a._data._mem)) == 0;
+		}
+		return false;
+	}
 	// Whether an empty `Variant` turns into one with the default value of the given type by just setting it.
 	_FORCE_INLINE_ static bool is_zero_initialized_type(Variant::Type p_type) {
 		return !Variant::_needs_deinit(p_type) && p_type != Variant::QUATERNION && p_type != Variant::COLOR;
@@ -154,6 +170,7 @@ public:
 	// Atomic types.
 	_FORCE_INLINE_ static bool *get_bool(Variant *v) { return &v->_data._bool; }
 	_FORCE_INLINE_ static const bool *get_bool(const Variant *v) { return &v->_data._bool; }
+	_FORCE_INLINE_ static void set_bool(Variant *v, bool p_value) { v->_set_bool(p_value); } // Better than using `get_bool()`.
 	_FORCE_INLINE_ static int64_t *get_int(Variant *v) { return &v->_data._int; }
 	_FORCE_INLINE_ static const int64_t *get_int(const Variant *v) { return &v->_data._int; }
 	_FORCE_INLINE_ static double *get_float(Variant *v) { return &v->_data._float; }
@@ -643,13 +660,15 @@ struct VariantInternalAccessor<IPAddress> {
 template <typename T>
 struct VariantInternalAccessor<TypedArray<T>> {
 	static _FORCE_INLINE_ TypedArray<T> get(const Variant *v) { return TypedArray<T>(*VariantInternal::get_array(v)); }
-	static _FORCE_INLINE_ void set(Variant *v, const TypedArray<T> &p_array) { *VariantInternal::get_array(v) = Array(p_array); }
+	static _FORCE_INLINE_ void set(Variant *v, const TypedArray<T> &p_array) { *VariantInternal::get_array(v) = static_cast<const Array &>(p_array); }
+	static _FORCE_INLINE_ void set(Variant *v, TypedArray<T> &&p_array) { *VariantInternal::get_array(v) = static_cast<Array &&>(p_array); }
 };
 
 template <typename K, typename V>
 struct VariantInternalAccessor<TypedDictionary<K, V>> {
 	static _FORCE_INLINE_ TypedDictionary<K, V> get(const Variant *v) { return TypedDictionary<K, V>(*VariantInternal::get_dictionary(v)); }
-	static _FORCE_INLINE_ void set(Variant *v, const TypedDictionary<K, V> &p_dictionary) { *VariantInternal::get_dictionary(v) = Dictionary(p_dictionary); }
+	static _FORCE_INLINE_ void set(Variant *v, const TypedDictionary<K, V> &p_dictionary) { *VariantInternal::get_dictionary(v) = static_cast<const Dictionary &>(p_dictionary); }
+	static _FORCE_INLINE_ void set(Variant *v, TypedDictionary<K, V> &&p_dictionary) { *VariantInternal::get_dictionary(v) = static_cast<Dictionary &&>(p_dictionary); }
 };
 
 template <>
@@ -717,7 +736,9 @@ struct VariantInternalAccessor<Vector<Variant>> {
 };
 
 template <>
-struct VariantInternalAccessor<bool> : _VariantInternalAccessorLocal<bool> {};
+struct VariantInternalAccessor<bool> : _VariantInternalAccessorLocal<bool> {
+	static _FORCE_INLINE_ void set(Variant *v, bool p_value) { VariantInternal::set_bool(v, p_value); }
+};
 
 template <>
 struct VariantInternalAccessor<int64_t> : _VariantInternalAccessorLocal<int64_t> {};

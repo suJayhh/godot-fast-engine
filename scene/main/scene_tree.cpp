@@ -172,6 +172,84 @@ void SceneTree::node_renamed(Node *p_node) {
 	emit_signal(node_renamed_name, p_node);
 }
 
+// The nodes of a group are all over the memory. These are only hints, so it doesn't matter if the node doesn't exist anymore.
+static _FORCE_INLINE_ void _prefetch_node(Node *const *p_nodes, int p_index, int p_node_count) {
+	if (p_index >= 0 && p_index < p_node_count) {
+		// What's needed to call a method is at the beginning, but that may not be the beginning of a cache line.
+		const uint8_t *node = (const uint8_t *)p_nodes[p_index];
+		prefetch_read(node);
+		prefetch_read(node + 48);
+	}
+}
+
+constexpr int GROUP_PREFETCH_DISTANCE = 6;
+
+// Nodes are usually removed from the beginning or the end of the list.
+static bool _erase_node(Vector<Node *> &r_nodes, Node *p_node, int &r_sorted_count) {
+	Node *const *nodes = r_nodes.ptr();
+	int first = 0;
+	int last = r_nodes.size() - 1;
+	while (first < last && nodes[first] != p_node && nodes[last] != p_node) {
+		first++;
+		last--;
+	}
+	if (first > last) {
+		return false;
+	}
+	const int index = nodes[first] == p_node ? first : last;
+	if (nodes[index] != p_node) {
+		return false;
+	}
+
+	r_nodes.remove_at(index);
+	if (index < r_sorted_count) {
+		r_sorted_count--;
+	}
+	return true;
+}
+
+// Sorts nodes when all of them but the last ones are already in order. Comparing nodes is slow.
+template <typename Comparator>
+static void _sort_nodes(Vector<Node *> &r_nodes, int &r_sorted_count) {
+	const int node_count = r_nodes.size();
+	if (node_count < 2) {
+		r_sorted_count = node_count;
+		return;
+	}
+
+	Node **nodes = r_nodes.ptrw();
+	const Comparator comparator;
+
+	// New nodes are usually after the other ones already.
+	int sorted_count = MAX(r_sorted_count, 1);
+	while (sorted_count < node_count && comparator(nodes[sorted_count - 1], nodes[sorted_count])) {
+		sorted_count++;
+	}
+
+	if (node_count - sorted_count <= sorted_count / 8) {
+		// There are only a few to insert.
+		for (; sorted_count < node_count; sorted_count++) {
+			Node *node = nodes[sorted_count];
+			int low = 0;
+			int high = sorted_count;
+			while (low < high) {
+				const int middle = (low + high) / 2;
+				if (comparator(node, nodes[middle])) {
+					high = middle;
+				} else {
+					low = middle + 1;
+				}
+			}
+			memmove(nodes + low + 1, nodes + low, (sorted_count - low) * sizeof(Node *));
+			nodes[low] = node;
+		}
+	} else {
+		SortArray<Node *, Comparator> node_sort;
+		node_sort.sort(nodes, node_count);
+	}
+	r_sorted_count = node_count;
+}
+
 SceneTreeGroup *SceneTree::add_to_group(const StringName &p_group, Node *p_node) {
 	_THREAD_SAFE_METHOD_
 
@@ -180,9 +258,11 @@ SceneTreeGroup *SceneTree::add_to_group(const StringName &p_group, Node *p_node)
 		E = group_map.insert(p_group, SceneTreeGroup());
 	}
 
-	ERR_FAIL_COND_V_MSG(E->value.nodes.has(p_node), &E->value, "Already in group: " + p_group + ".");
+	const Node::GroupData *group_data = p_node->data.grouped.getptr(p_group);
+	if (unlikely(group_data && group_data->group)) {
+		ERR_FAIL_COND_V_MSG(E->value.nodes.has(p_node), &E->value, "Already in group: " + p_group + ".");
+	}
 	E->value.nodes.push_back(p_node);
-	E->value.changed = true;
 	return &E->value;
 }
 
@@ -192,8 +272,9 @@ void SceneTree::remove_from_group(const StringName &p_group, Node *p_node) {
 	HashMap<StringName, SceneTreeGroup>::Iterator E = group_map.find(p_group);
 	ERR_FAIL_COND(!E);
 
-	E->value.nodes.erase(p_node);
-	if (E->value.nodes.is_empty()) {
+	SceneTreeGroup &g = E->value;
+	_erase_node(g.nodes, p_node, g.sorted_count);
+	if (g.nodes.is_empty()) {
 		group_map.remove(E);
 	}
 }
@@ -349,20 +430,9 @@ void SceneTree::_flush_ugc() {
 }
 
 void SceneTree::_update_group_order(SceneTreeGroup &g) {
-	if (!g.changed) {
-		return;
+	if (g.sorted_count != g.nodes.size()) {
+		_sort_nodes<Node::Comparator>(g.nodes, g.sorted_count);
 	}
-	if (g.nodes.is_empty()) {
-		return;
-	}
-
-	Node **gr_nodes = g.nodes.ptrw();
-	int gr_node_count = g.nodes.size();
-
-	SortArray<Node *, Node::Comparator> node_sort;
-	node_sort.sort(gr_nodes, gr_node_count);
-
-	g.changed = false;
 }
 
 RequiredResult<Window> SceneTree::get_root() const {
@@ -408,7 +478,7 @@ void SceneTree::call_group_flagsp(uint32_t p_call_flags, const StringName &p_gro
 		nodes_copy = g.nodes;
 	}
 
-	Node **gr_nodes = nodes_copy.ptrw();
+	Node *const *gr_nodes = nodes_copy.ptr();
 	int gr_node_count = nodes_copy.size();
 
 	{
@@ -418,6 +488,7 @@ void SceneTree::call_group_flagsp(uint32_t p_call_flags, const StringName &p_gro
 
 	if (p_call_flags & GROUP_CALL_REVERSE) {
 		for (int i = gr_node_count - 1; i >= 0; i--) {
+			_prefetch_node(gr_nodes, i - GROUP_PREFETCH_DISTANCE, gr_node_count);
 			if (nodes_removed_on_group_call_lock && nodes_removed_on_group_call.has(gr_nodes[i])) {
 				continue;
 			}
@@ -436,6 +507,7 @@ void SceneTree::call_group_flagsp(uint32_t p_call_flags, const StringName &p_gro
 
 	} else {
 		for (int i = 0; i < gr_node_count; i++) {
+			_prefetch_node(gr_nodes, i + GROUP_PREFETCH_DISTANCE, gr_node_count);
 			if (nodes_removed_on_group_call_lock && nodes_removed_on_group_call.has(gr_nodes[i])) {
 				continue;
 			}
@@ -480,7 +552,7 @@ void SceneTree::notify_group_flags(uint32_t p_call_flags, const StringName &p_gr
 		nodes_copy = g.nodes;
 	}
 
-	Node **gr_nodes = nodes_copy.ptrw();
+	Node *const *gr_nodes = nodes_copy.ptr();
 	int gr_node_count = nodes_copy.size();
 
 	{
@@ -490,6 +562,7 @@ void SceneTree::notify_group_flags(uint32_t p_call_flags, const StringName &p_gr
 
 	if (p_call_flags & GROUP_CALL_REVERSE) {
 		for (int i = gr_node_count - 1; i >= 0; i--) {
+			_prefetch_node(gr_nodes, i - GROUP_PREFETCH_DISTANCE, gr_node_count);
 			if (nodes_removed_on_group_call.has(gr_nodes[i])) {
 				continue;
 			}
@@ -503,6 +576,7 @@ void SceneTree::notify_group_flags(uint32_t p_call_flags, const StringName &p_gr
 
 	} else {
 		for (int i = 0; i < gr_node_count; i++) {
+			_prefetch_node(gr_nodes, i + GROUP_PREFETCH_DISTANCE, gr_node_count);
 			if (nodes_removed_on_group_call.has(gr_nodes[i])) {
 				continue;
 			}
@@ -542,7 +616,7 @@ void SceneTree::set_group_flags(uint32_t p_call_flags, const StringName &p_group
 
 		nodes_copy = g.nodes;
 	}
-	Node **gr_nodes = nodes_copy.ptrw();
+	Node *const *gr_nodes = nodes_copy.ptr();
 	int gr_node_count = nodes_copy.size();
 
 	{
@@ -552,6 +626,7 @@ void SceneTree::set_group_flags(uint32_t p_call_flags, const StringName &p_group
 
 	if (p_call_flags & GROUP_CALL_REVERSE) {
 		for (int i = gr_node_count - 1; i >= 0; i--) {
+			_prefetch_node(gr_nodes, i - GROUP_PREFETCH_DISTANCE, gr_node_count);
 			if (nodes_removed_on_group_call.has(gr_nodes[i])) {
 				continue;
 			}
@@ -565,6 +640,7 @@ void SceneTree::set_group_flags(uint32_t p_call_flags, const StringName &p_group
 
 	} else {
 		for (int i = 0; i < gr_node_count; i++) {
+			_prefetch_node(gr_nodes, i + GROUP_PREFETCH_DISTANCE, gr_node_count);
 			if (nodes_removed_on_group_call.has(gr_nodes[i])) {
 				continue;
 			}
@@ -1214,12 +1290,20 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 
 	if (p_physics) {
 		if (p_group->physics_node_order_dirty) {
-			nodes.sort_custom<Node::ComparatorWithPhysicsPriority>();
+			if (p_group->physics_node_order_version != node_order_version.get()) {
+				p_group->physics_node_order_version = node_order_version.get();
+				p_group->sorted_physics_node_count = 0;
+			}
+			_sort_nodes<Node::ComparatorWithPhysicsPriority>(nodes, p_group->sorted_physics_node_count);
 			p_group->physics_node_order_dirty = false;
 		}
 	} else {
 		if (p_group->node_order_dirty) {
-			nodes.sort_custom<Node::ComparatorWithPriority>();
+			if (p_group->node_order_version != node_order_version.get()) {
+				p_group->node_order_version = node_order_version.get();
+				p_group->sorted_node_count = 0;
+			}
+			_sort_nodes<Node::ComparatorWithPriority>(nodes, p_group->sorted_node_count);
 			p_group->node_order_dirty = false;
 		}
 	}
@@ -1440,12 +1524,12 @@ void SceneTree::_remove_node_from_process_group(Node *p_node, Node *p_owner) {
 	ProcessGroup *pg = p_owner ? (ProcessGroup *)p_owner->data.process_group : &default_process_group;
 
 	if (p_node->is_processing() || p_node->is_processing_internal()) {
-		bool found = pg->nodes.erase(p_node);
+		bool found = _erase_node(pg->nodes, p_node, pg->sorted_node_count);
 		ERR_FAIL_COND(!found);
 	}
 
 	if (p_node->is_physics_processing() || p_node->is_physics_processing_internal()) {
-		bool found = pg->physics_nodes.erase(p_node);
+		bool found = _erase_node(pg->physics_nodes, p_node, pg->sorted_physics_node_count);
 		ERR_FAIL_COND(!found);
 	}
 }
@@ -1487,7 +1571,7 @@ void SceneTree::_call_input_pause(const StringName &p_group, CallInputType p_cal
 	}
 
 	int gr_node_count = nodes_copy.size();
-	Node **gr_nodes = nodes_copy.ptrw();
+	Node *const *gr_nodes = nodes_copy.ptr();
 
 	{
 		_THREAD_SAFE_METHOD_
@@ -1606,9 +1690,12 @@ TypedArray<Node> SceneTree::_get_nodes_in_group(const StringName &p_group) {
 
 	ret.resize(nc);
 
-	Node **ptr = E->value.nodes.ptrw();
+	Node *const *ptr = E->value.nodes.ptr();
+	Array::Iterator itr = ret.begin();
 	for (int i = 0; i < nc; i++) {
-		ret[i] = ptr[i];
+		_prefetch_node(ptr, i + GROUP_PREFETCH_DISTANCE, nc);
+		*itr = ptr[i];
+		++itr;
 	}
 
 	return ret;

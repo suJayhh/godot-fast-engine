@@ -910,8 +910,9 @@ String OS_LinuxBSD::get_config_path() const {
 
 String OS_LinuxBSD::get_data_path() const {
 	if (has_environment("XDG_DATA_HOME")) {
-		if (get_environment("XDG_DATA_HOME").is_absolute_path()) {
-			return get_environment("XDG_DATA_HOME");
+		const String data_home = get_environment("XDG_DATA_HOME");
+		if (data_home.is_absolute_path()) {
+			return data_home;
 		} else {
 			WARN_PRINT_ONCE("`XDG_DATA_HOME` is a relative path. Ignoring its value and falling back to `$HOME/.local/share` or `get_config_path()` per the XDG Base Directory specification.");
 			return has_environment("HOME") ? get_environment("HOME").path_join(".local/share") : get_config_path();

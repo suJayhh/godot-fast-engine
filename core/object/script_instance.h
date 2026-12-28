@@ -48,6 +48,8 @@ protected:
 public:
 	_FORCE_INLINE_ bool is_using_refcount_callbacks() const { return uses_refcount_callbacks; }
 	_FORCE_INLINE_ const uint64_t *get_layout_id_ptr() const { return layout_id; }
+	// Must be called before remembering something along with the identifier, as it isn't guaranteed to change otherwise.
+	virtual bool use_layout_id() const { return false; }
 
 	virtual bool set(const StringName &p_name, const Variant &p_value) = 0;
 	virtual bool get(const StringName &p_name, Variant &r_ret) const = 0;

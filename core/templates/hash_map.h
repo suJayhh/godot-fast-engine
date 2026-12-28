@@ -119,17 +119,19 @@ private:
 		uint32_t distance = 0;
 
 		while (true) {
-			if (_hashes[idx] == EMPTY_HASH) {
-				return false;
-			}
-
-			if (distance > _get_probe_length(idx, _hashes[idx], capacity, capacity_inv)) {
-				return false;
-			}
-
-			if (_hashes[idx] == p_hash && Comparator::compare(_elements[idx]->data.key, p_key)) {
+			// Check this first, as most lookups succeed at the first attempt. Note that `p_hash` is never `EMPTY_HASH`.
+			const uint32_t existing_hash = _hashes[idx];
+			if (existing_hash == p_hash && Comparator::compare(_elements[idx]->data.key, p_key)) {
 				r_idx = idx;
 				return true;
+			}
+
+			if (existing_hash == EMPTY_HASH) {
+				return false;
+			}
+
+			if (distance > _get_probe_length(idx, existing_hash, capacity, capacity_inv)) {
+				return false;
 			}
 
 			_increment_mod(idx, capacity);
@@ -168,6 +170,15 @@ private:
 		}
 	}
 
+	// Both arrays are in the same block of memory, which starts with the elements as they need the largest alignment.
+	_FORCE_INLINE_ void _allocate_arrays(uint32_t p_capacity) {
+		static_assert(alignof(HashMapElement<TKey, TValue> *) >= alignof(uint32_t));
+		_elements = reinterpret_cast<HashMapElement<TKey, TValue> **>(Memory::alloc_static((sizeof(HashMapElement<TKey, TValue> *) + sizeof(uint32_t)) * p_capacity));
+		_hashes = reinterpret_cast<uint32_t *>(_elements + p_capacity);
+		static_assert(EMPTY_HASH == 0, "Assuming EMPTY_HASH = 0 for memset call");
+		memset(_hashes, 0, sizeof(uint32_t) * p_capacity);
+	}
+
 	void _resize_and_rehash(uint32_t p_new_capacity_idx) {
 		uint32_t old_capacity = hash_table_size_primes[_capacity_idx];
 
@@ -180,10 +191,7 @@ private:
 		uint32_t *old_hashes = _hashes;
 
 		_size = 0;
-		static_assert(EMPTY_HASH == 0, "Assuming EMPTY_HASH = 0 for alloc_static_zeroed call");
-
-		_hashes = reinterpret_cast<uint32_t *>(Memory::alloc_static_zeroed(sizeof(uint32_t) * capacity));
-		_elements = reinterpret_cast<HashMapElement<TKey, TValue> **>(Memory::alloc_static(sizeof(HashMapElement<TKey, TValue> *) * capacity));
+		_allocate_arrays(capacity);
 
 		if (old_capacity == 0) {
 			// Nothing to do.
@@ -199,17 +207,13 @@ private:
 		}
 
 		Memory::free_static(old_elements);
-		Memory::free_static(old_hashes);
 	}
 
 	_FORCE_INLINE_ HashMapElement<TKey, TValue> *_insert(const TKey &p_key, const TValue &p_value, uint32_t p_hash, bool p_front_insert = false) {
 		uint32_t capacity = hash_table_size_primes[_capacity_idx];
 		if (unlikely(_elements == nullptr)) {
 			// Allocate on demand to save memory.
-
-			static_assert(EMPTY_HASH == 0, "Assuming EMPTY_HASH = 0 for alloc_static_zeroed call");
-			_hashes = reinterpret_cast<uint32_t *>(Memory::alloc_static_zeroed(sizeof(uint32_t) * capacity));
-			_elements = reinterpret_cast<HashMapElement<TKey, TValue> **>(Memory::alloc_static(sizeof(HashMapElement<TKey, TValue> *) * capacity));
+			_allocate_arrays(capacity);
 		}
 
 		if (_size + 1 > MAX_OCCUPANCY * capacity) {
@@ -451,6 +455,9 @@ public:
 			return E != nullptr;
 		}
 
+		// Can be used to make another iterator later, for as long as the element isn't erased.
+		_FORCE_INLINE_ const HashMapElement<TKey, TValue> *get_element() const { return E; }
+
 		_FORCE_INLINE_ ConstIterator(const HashMapElement<TKey, TValue> *p_E) { E = p_E; }
 		_FORCE_INLINE_ ConstIterator() {}
 		_FORCE_INLINE_ ConstIterator(const ConstIterator &p_it) { E = p_it.E; }
@@ -639,7 +646,6 @@ public:
 		}
 		if (_elements != nullptr) {
 			Memory::free_static(_elements);
-			Memory::free_static(_hashes);
 		}
 
 		_elements = p_other._elements;
@@ -695,7 +701,6 @@ public:
 
 		if (_elements != nullptr) {
 			Memory::free_static(_elements);
-			Memory::free_static(_hashes);
 		}
 	}
 };

@@ -79,8 +79,6 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	GDScriptFunction *function = nullptr;
 
 	Vector<int> opcodes;
-	List<RBMap<StringName, int>> stack_id_stack;
-	RBMap<StringName, int> stack_identifiers;
 	List<int> stack_identifiers_counts;
 	RBMap<StringName, int> local_constants;
 
@@ -158,14 +156,14 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 #endif
 
 	// Lists since these can be nested.
-	List<int> if_jmp_addrs;
+	List<Vector<int>> if_jmp_addrs;
 	List<int> for_jmp_addrs;
 	List<Address> for_counter_variables;
 	List<Address> for_container_variables;
 	List<Address> for_range_from_variables;
 	List<Address> for_range_to_variables;
 	List<Address> for_range_step_variables;
-	List<int> while_jmp_addrs;
+	List<Vector<int>> while_jmp_addrs;
 	List<int> continue_addrs;
 
 	// The address isn't known in advance for these.
@@ -184,7 +182,7 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	List<int> logic_op_jump_pos2;
 
 	List<Address> ternary_result;
-	List<int> ternary_jump_fail_pos;
+	List<Vector<int>> ternary_jump_fail_pos;
 	List<int> ternary_jump_skip_pos;
 
 	List<List<int>> current_breaks_to_patch;
@@ -193,7 +191,6 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 		if (locals.size() > max_locals) {
 			max_locals = locals.size();
 		}
-		stack_identifiers[p_id] = p_stackpos;
 		if (GDScriptLanguage::get_singleton()->should_track_locals()) {
 			block_identifiers[p_id] = p_stackpos;
 			GDScriptFunction::StackDebug sd;
@@ -207,7 +204,6 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 
 	void push_stack_identifiers() {
 		stack_identifiers_counts.push_back(locals.size());
-		stack_id_stack.push_back(stack_identifiers);
 		if (GDScriptLanguage::get_singleton()->should_track_locals()) {
 			RBMap<StringName, int> block_ids(block_identifiers);
 			block_identifier_stack.push_back(block_ids);
@@ -218,8 +214,6 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	void pop_stack_identifiers() {
 		int current_locals = stack_identifiers_counts.back()->get();
 		stack_identifiers_counts.pop_back();
-		stack_identifiers = stack_id_stack.back()->get();
-		stack_id_stack.pop_back();
 #ifdef DEBUG_ENABLED
 		if (!used_temporaries.is_empty()) {
 			ERR_PRINT("Leaving block with non-zero temporary variables: " + itos(used_temporaries.size()));
@@ -403,12 +397,12 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 			case Address::CLASS:
 				return GDScriptFunction::ADDR_CLASS;
 			case Address::MEMBER:
-				return p_address.address | (GDScriptFunction::ADDR_TYPE_MEMBER << GDScriptFunction::ADDR_BITS);
+				return GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_MEMBER, p_address.address);
 			case Address::CONSTANT:
-				return p_address.address | (GDScriptFunction::ADDR_TYPE_CONSTANT << GDScriptFunction::ADDR_BITS);
+				return GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_CONSTANT, p_address.address);
 			case Address::LOCAL_VARIABLE:
 			case Address::FUNCTION_PARAMETER:
-				return p_address.address | (GDScriptFunction::ADDR_TYPE_STACK << GDScriptFunction::ADDR_BITS);
+				return GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_STACK, p_address.address);
 			case Address::TEMPORARY:
 				temporaries.write[p_address.address].bytecode_indices.push_back(opcodes.size());
 				return -1;
@@ -503,6 +497,7 @@ public:
 	virtual uint32_t add_or_get_constant(const Variant &p_constant) override;
 	virtual uint32_t add_or_get_name(const StringName &p_name) override;
 	virtual uint32_t add_temporary(const GDScriptDataType &p_type) override;
+	virtual bool can_next_temporary_hold_object(const GDScriptDataType &p_type) const override;
 	virtual void pop_temporary() override;
 	virtual void clear_temporaries() override;
 	virtual void clear_address(const Address &p_address) override;
@@ -533,7 +528,7 @@ public:
 	virtual void write_or_right_operand(const Address &p_right_operand) override;
 	virtual void write_end_or(const Address &p_target) override;
 	virtual void write_start_ternary(const Address &p_target) override;
-	virtual void write_ternary_condition(const Address &p_condition) override;
+	virtual void write_ternary_condition(const Vector<int> &p_condition_jumps) override;
 	virtual void write_ternary_true_expr(const Address &p_expr) override;
 	virtual void write_ternary_false_expr(const Address &p_expr) override;
 	virtual void write_end_ternary() override;
@@ -576,7 +571,10 @@ public:
 	virtual void write_construct_dictionary(const Address &p_target, const Vector<Address> &p_arguments) override;
 	virtual void write_construct_typed_dictionary(const Address &p_target, const GDScriptDataType &p_key_type, const GDScriptDataType &p_value_type, const Vector<Address> &p_arguments) override;
 	virtual void write_await(const Address &p_target, const Address &p_operand) override;
+	virtual void write_condition_jump(const Address &p_condition, bool p_jump_if, Vector<int> &r_jumps) override;
+	virtual void patch_condition_jumps(const Vector<int> &p_jumps) override;
 	virtual void write_if(const Address &p_condition) override;
+	virtual void write_if(const Vector<int> &p_condition_jumps) override;
 	virtual void write_else() override;
 	virtual void write_endif() override;
 	virtual void write_jump_if_shared(const Address &p_value) override;
@@ -587,7 +585,7 @@ public:
 	virtual void write_for(const Address &p_variable, bool p_use_conversion, bool p_is_range) override;
 	virtual void write_endfor(bool p_is_range) override;
 	virtual void start_while_condition() override;
-	virtual void write_while(const Address &p_condition) override;
+	virtual void write_while(const Vector<int> &p_condition_jumps) override;
 	virtual void write_endwhile() override;
 	virtual void write_break() override;
 	virtual void write_continue() override;
