@@ -355,6 +355,19 @@ bool GodotCollisionSolver3D::solve_concave(const GodotShape3D *p_shape_A, const 
 		local_aabb.size[i] = smax - smin;
 	}
 
+	const PhysicsServer3D::ShapeType type_A = p_shape_A->get_type();
+	if (p_shape_B->get_type() == PhysicsServer3D::SHAPE_HEIGHTMAP && (type_A == PhysicsServer3D::SHAPE_SPHERE || type_A == PhysicsServer3D::SHAPE_CAPSULE) &&
+			p_transform_A.basis.is_orthonormal() && p_transform_B.basis.is_orthonormal()) {
+		// The direction to the closest point of a face is always tested for these shapes, so they can't collide with
+		// the faces that are outside their AABB. The tolerance is much larger than the precision of these tests.
+		const Vector3 largest_position = p_transform_A.origin.abs().max(p_transform_B.origin.abs());
+		const real_t tolerance = 0.05 + 0.00005 * largest_position[largest_position.max_axis_index()];
+		const AABB skip_aabb = local_aabb.grow(p_margin_B + tolerance);
+
+		static_cast<const GodotHeightMapShape3D *>(p_shape_B)->cull_with_skipping(local_aabb, skip_aabb, concave_callback, &cinfo, false);
+		return cinfo.collided;
+	}
+
 	concave_B->cull(local_aabb, concave_callback, &cinfo, false);
 
 	return cinfo.collided;

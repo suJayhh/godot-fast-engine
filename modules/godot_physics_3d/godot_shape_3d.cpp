@@ -2352,7 +2352,27 @@ void GodotHeightMapShape3D::_get_cell(const Vector3 &p_point, int &r_x, int &r_y
 	r_z = (clamped_point.z < 0.0) ? (clamped_point.z - 0.5) : (clamped_point.z + 0.5);
 }
 
-void GodotHeightMapShape3D::cull(const AABB &p_local_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const {
+bool GodotHeightMapShape3D::_is_cell_outside(int p_x, int p_z, const AABB &p_aabb) const {
+	Vector3 begin;
+	Vector3 end;
+	_get_point(p_x, p_z, begin);
+	_get_point(p_x + 1, p_z + 1, end);
+
+	const real_t height_1 = _get_height(p_x + 1, p_z);
+	const real_t height_2 = _get_height(p_x, p_z + 1);
+
+	// This is also false if any of the heights isn't finite, which is used for holes.
+	if (!(Math::abs(end.y - begin.y) <= MAX_SKIPPED_HEIGHT_DIFFERENCE && Math::abs(height_1 - begin.y) <= MAX_SKIPPED_HEIGHT_DIFFERENCE && Math::abs(height_2 - begin.y) <= MAX_SKIPPED_HEIGHT_DIFFERENCE)) {
+		return false;
+	}
+
+	const Vector3 aabb_end = p_aabb.position + p_aabb.size;
+	return end.x < p_aabb.position.x || begin.x > aabb_end.x || end.z < p_aabb.position.z || begin.z > aabb_end.z ||
+			MAX(MAX(begin.y, end.y), MAX(height_1, height_2)) < p_aabb.position.y || MIN(MIN(begin.y, end.y), MIN(height_1, height_2)) > aabb_end.y;
+}
+
+template <bool with_skipping>
+void GodotHeightMapShape3D::_cull(const AABB &p_local_aabb, const AABB &p_skip_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const {
 	if (heights.is_empty()) {
 		return;
 	}
@@ -2384,6 +2404,12 @@ void GodotHeightMapShape3D::cull(const AABB &p_local_aabb, QueryCallback p_callb
 
 	for (int z = start_z; z < end_z; z++) {
 		for (int x = start_x; x < end_x; x++) {
+			if constexpr (with_skipping) {
+				if (_is_cell_outside(x, z, p_skip_aabb)) {
+					continue;
+				}
+			}
+
 			// First triangle.
 			_get_point(x, z, face.vertex[0]);
 			_get_point(x + 1, z, face.vertex[1]);
@@ -2402,6 +2428,14 @@ void GodotHeightMapShape3D::cull(const AABB &p_local_aabb, QueryCallback p_callb
 			}
 		}
 	}
+}
+
+void GodotHeightMapShape3D::cull(const AABB &p_local_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const {
+	_cull<false>(p_local_aabb, AABB(), p_callback, p_userdata, p_invert_backface_collision);
+}
+
+void GodotHeightMapShape3D::cull_with_skipping(const AABB &p_local_aabb, const AABB &p_skip_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const {
+	_cull<true>(p_local_aabb, p_skip_aabb, p_callback, p_userdata, p_invert_backface_collision);
 }
 
 Vector3 GodotHeightMapShape3D::get_moment_of_inertia(real_t p_mass) const {
