@@ -39,6 +39,7 @@
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/string/string_name.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/pair.h"
 #include "scene/scene_string_names.h"
 #include "servers/audio/audio_driver_dummy.h"
@@ -1595,8 +1596,16 @@ String AudioServer::get_driver_name() const {
 }
 
 void AudioServer::notify_listener_changed() {
-	for (CallbackItem *ci : listener_changed_callback_list) {
-		ci->callback(ci->userdata);
+	// Callbacks may be added or removed by the ones that are called.
+	LocalVector<CallbackItem> callbacks;
+	callbacks.reserve(listener_changed_callbacks.size());
+	for (const CallbackItem &item : listener_changed_callbacks) {
+		callbacks.push_back(item);
+	}
+	for (const CallbackItem &item : callbacks) {
+		if (listener_changed_callbacks.has(item)) {
+			item.callback(item.userdata);
+		}
 	}
 }
 
@@ -1723,7 +1732,6 @@ void AudioServer::update() {
 void AudioServer::_cleanup_lists() {
 	mix_callback_list.maybe_cleanup();
 	update_callback_list.maybe_cleanup();
-	listener_changed_callback_list.maybe_cleanup();
 	playback_list.maybe_cleanup();
 	// This is called every frame and there's rarely something to do, while iterating the lists isn't free even if they're empty.
 	if (!bus_details_graveyard_frame_old.is_empty()) {
@@ -1839,18 +1847,11 @@ void AudioServer::remove_mix_callback(AudioCallback p_callback, void *p_userdata
 }
 
 void AudioServer::add_listener_changed_callback(AudioCallback p_callback, void *p_userdata) {
-	CallbackItem *ci = new CallbackItem();
-	ci->callback = p_callback;
-	ci->userdata = p_userdata;
-	listener_changed_callback_list.insert(ci);
+	listener_changed_callbacks.insert({ p_callback, p_userdata });
 }
 
 void AudioServer::remove_listener_changed_callback(AudioCallback p_callback, void *p_userdata) {
-	for (CallbackItem *ci : listener_changed_callback_list) {
-		if (ci->callback == p_callback && ci->userdata == p_userdata) {
-			listener_changed_callback_list.erase(ci, [](CallbackItem *c) { delete c; });
-		}
-	}
+	listener_changed_callbacks.erase({ p_callback, p_userdata });
 }
 
 void AudioServer::set_bus_layout(const Ref<AudioBusLayout> &p_bus_layout) {
