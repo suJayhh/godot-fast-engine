@@ -37,6 +37,7 @@
 #include "core/os/prefetch.h"
 #include "core/os/thread_safe.h"
 #include "core/templates/iterable.h"
+#include "core/templates/lazy_storage.h"
 #include "scene/scene_string_names.h" // IWYU pragma: export. Make available to all Nodes.
 
 class MultiplayerAPI;
@@ -279,7 +280,7 @@ private:
 		// The last numbers given to children, by the first name that was tried. All the names in between are in use.
 		mutable HashMap<String, String> *last_serial_child_numbers = nullptr;
 		mutable LocalVector<Node *> children_cache;
-		HashMap<StringName, Node *> owned_unique_nodes;
+		LazyStorage<HashMap<StringName, Node *>> owned_unique_nodes; // Only for the root nodes of scenes.
 		bool unique_name_in_owner = false;
 		mutable int internal_children_front_count_cache = 0;
 		mutable int internal_children_back_count_cache = 0;
@@ -312,6 +313,10 @@ private:
 	String _get_tree_string(const Node *p_node);
 
 	Node *_get_child_by_name(const StringName &p_name) const;
+	_FORCE_INLINE_ Node **_get_owned_unique_node(const StringName &p_name) const {
+		HashMap<StringName, Node *> *unique_nodes = data.owned_unique_nodes.get();
+		return unique_nodes ? unique_nodes->getptr(p_name) : nullptr;
+	}
 
 	void _replace_connections_target(Node *p_new_target);
 

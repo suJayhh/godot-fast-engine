@@ -2110,9 +2110,9 @@ Node *Node::get_node_or_null(const NodePath &p_path) const {
 			}
 
 		} else if (name.is_node_unique_name()) {
-			Node **unique = current->data.owned_unique_nodes.getptr(name);
+			Node **unique = current->_get_owned_unique_node(name);
 			if (!unique && current->data.owner) {
-				unique = current->data.owner->data.owned_unique_nodes.getptr(name);
+				unique = current->data.owner->_get_owned_unique_node(name);
 			}
 			if (!unique) {
 				return nullptr;
@@ -2398,17 +2398,17 @@ void Node::_set_owner_nocheck(Node *p_owner) {
 void Node::_release_unique_name_in_owner() {
 	ERR_FAIL_NULL(data.owner); // Safety check.
 	StringName key = StringName(UNIQUE_NODE_PREFIX + data.name.operator String());
-	Node **which = data.owner->data.owned_unique_nodes.getptr(key);
+	Node **which = data.owner->_get_owned_unique_node(key);
 	if (which == nullptr || *which != this) {
 		return; // Ignore.
 	}
-	data.owner->data.owned_unique_nodes.erase(key);
+	data.owner->data.owned_unique_nodes.get()->erase(key);
 }
 
 void Node::_acquire_unique_name_in_owner() {
 	ERR_FAIL_NULL(data.owner); // Safety check.
 	StringName key = StringName(UNIQUE_NODE_PREFIX + data.name.operator String());
-	Node **which = data.owner->data.owned_unique_nodes.getptr(key);
+	Node **which = data.owner->_get_owned_unique_node(key);
 	if (which != nullptr && *which != this) {
 		String which_path = String(is_inside_tree() ? (*which)->get_path() : data.owner->get_path_to(*which));
 		WARN_PRINT(vformat("Setting node name '%s' to be unique within scene for '%s', but it's already claimed by '%s'.\n'%s' is no longer set as having a unique name.",
@@ -2416,7 +2416,7 @@ void Node::_acquire_unique_name_in_owner() {
 		data.unique_name_in_owner = false;
 		return;
 	}
-	data.owner->data.owned_unique_nodes[key] = this;
+	data.owner->data.owned_unique_nodes.get_or_create()[key] = this;
 }
 
 void Node::set_unique_name_in_owner(bool p_enabled) {

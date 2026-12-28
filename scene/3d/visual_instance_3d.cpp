@@ -300,7 +300,8 @@ GeometryInstance3D::VisibilityRangeFadeMode GeometryInstance3D::get_visibility_r
 }
 
 const StringName *GeometryInstance3D::_instance_uniform_get_remap(const StringName &p_name) const {
-	StringName *r = instance_shader_parameter_property_remap.getptr(p_name);
+	const HashMap<StringName, StringName> *remap = instance_shader_parameter_property_remap.get();
+	const StringName *r = remap ? remap->getptr(p_name) : nullptr;
 	if (!r) {
 		String s = p_name;
 #ifndef DISABLE_DEPRECATED
@@ -311,8 +312,7 @@ const StringName *GeometryInstance3D::_instance_uniform_get_remap(const StringNa
 		if (s.begins_with("instance_shader_parameters/")) {
 			StringName pname = StringName(s);
 			StringName name = s.replace("instance_shader_parameters/", "");
-			instance_shader_parameter_property_remap[pname] = name;
-			return instance_shader_parameter_property_remap.getptr(pname);
+			return &instance_shader_parameter_property_remap.get_or_create().insert(pname, name)->value;
 		}
 		return nullptr;
 	}
@@ -359,7 +359,7 @@ void GeometryInstance3D::_get_property_list(List<PropertyInfo> *p_list) const {
 		if (def_value.get_type() != Variant::NIL) {
 			has_def_value = true;
 		}
-		if (instance_shader_parameters.has(pi.name)) {
+		if (instance_shader_parameters.get() && instance_shader_parameters.get()->has(pi.name)) {
 			pi.usage = PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_STORAGE | (has_def_value ? (PROPERTY_USAGE_CHECKABLE | PROPERTY_USAGE_CHECKED) : PROPERTY_USAGE_NONE);
 		} else {
 			pi.usage = PROPERTY_USAGE_EDITOR | (has_def_value ? PROPERTY_USAGE_CHECKABLE : PROPERTY_USAGE_NONE); //do not save if not changed
@@ -404,9 +404,11 @@ void GeometryInstance3D::set_instance_shader_parameter(const StringName &p_name,
 	if (p_value.get_type() == Variant::NIL) {
 		Variant def_value = RS::get_singleton()->instance_geometry_get_shader_parameter_default_value(get_instance(), p_name);
 		RS::get_singleton()->instance_geometry_set_shader_parameter(get_instance(), p_name, def_value);
-		instance_shader_parameters.erase(p_name);
+		if (instance_shader_parameters.get()) {
+			instance_shader_parameters.get()->erase(p_name);
+		}
 	} else {
-		instance_shader_parameters[p_name] = p_value;
+		instance_shader_parameters.get_or_create()[p_name] = p_value;
 		if (p_value.get_type() == Variant::OBJECT) {
 			RID tex_id = p_value;
 			RS::get_singleton()->instance_geometry_set_shader_parameter(get_instance(), p_name, tex_id);

@@ -703,13 +703,13 @@ int CanvasItem::get_light_mask() const {
 }
 
 const StringName *CanvasItem::_instance_shader_parameter_get_remap(const StringName &p_name) const {
-	StringName *r = instance_shader_parameter_property_remap.getptr(p_name);
+	const HashMap<StringName, StringName> *remap = instance_shader_parameter_property_remap.get();
+	const StringName *r = remap ? remap->getptr(p_name) : nullptr;
 	if (!r) {
 		String s = p_name;
 		if (s.begins_with("instance_shader_parameters/")) {
 			StringName name = s.trim_prefix("instance_shader_parameters/");
-			instance_shader_parameter_property_remap[p_name] = name;
-			return instance_shader_parameter_property_remap.getptr(p_name);
+			return &instance_shader_parameter_property_remap.get_or_create().insert(p_name, name)->value;
 		}
 		return nullptr;
 	}
@@ -749,7 +749,7 @@ void CanvasItem::_get_property_list(List<PropertyInfo> *p_list) const {
 		if (def_value.get_type() != Variant::NIL) {
 			has_def_value = true;
 		}
-		if (instance_shader_parameters.has(pi.name)) {
+		if (instance_shader_parameters.get() && instance_shader_parameters.get()->has(pi.name)) {
 			pi.usage = PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_STORAGE | (has_def_value ? (PROPERTY_USAGE_CHECKABLE | PROPERTY_USAGE_CHECKED) : PROPERTY_USAGE_NONE);
 		} else {
 			pi.usage = PROPERTY_USAGE_EDITOR | (has_def_value ? PROPERTY_USAGE_CHECKABLE : PROPERTY_USAGE_NONE); // Do not save if not changed.
@@ -1368,9 +1368,11 @@ void CanvasItem::set_instance_shader_parameter(const StringName &p_name, const V
 	if (p_value.get_type() == Variant::NIL) {
 		Variant def_value = RS::get_singleton()->canvas_item_get_instance_shader_parameter_default_value(get_canvas_item(), p_name);
 		RS::get_singleton()->canvas_item_set_instance_shader_parameter(get_canvas_item(), p_name, def_value);
-		instance_shader_parameters.erase(p_name);
+		if (instance_shader_parameters.get()) {
+			instance_shader_parameters.get()->erase(p_name);
+		}
 	} else {
-		instance_shader_parameters[p_name] = p_value;
+		instance_shader_parameters.get_or_create()[p_name] = p_value;
 		if (p_value.get_type() == Variant::OBJECT) {
 			RID tex_id = p_value;
 			RS::get_singleton()->canvas_item_set_instance_shader_parameter(get_canvas_item(), p_name, tex_id);

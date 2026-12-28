@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/templates/lazy_storage.h"
 #include "scene/main/node.h"
 #include "scene/resources/texture.h"
 #include "servers/rendering/rendering_server_enums.h"
@@ -150,8 +151,8 @@ private:
 	TextureRepeat texture_repeat = TEXTURE_REPEAT_PARENT_NODE;
 
 	Ref<Material> material;
-	mutable HashMap<StringName, Variant> instance_shader_parameters;
-	mutable HashMap<StringName, StringName> instance_shader_parameter_property_remap;
+	LazyStorage<HashMap<StringName, Variant>> instance_shader_parameters;
+	mutable LazyStorage<HashMap<StringName, StringName>> instance_shader_parameter_property_remap;
 
 	mutable Transform2D global_transform;
 	mutable MTFlag global_invalid;

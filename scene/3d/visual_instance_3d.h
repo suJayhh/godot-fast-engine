@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/templates/lazy_storage.h"
 #include "scene/3d/node_3d.h"
 #include "servers/rendering/rendering_server_enums.h"
 
@@ -135,8 +136,8 @@ private:
 
 	float lod_bias = 1.0;
 
-	mutable HashMap<StringName, Variant> instance_shader_parameters;
-	mutable HashMap<StringName, StringName> instance_shader_parameter_property_remap;
+	LazyStorage<HashMap<StringName, Variant>> instance_shader_parameters;
+	mutable LazyStorage<HashMap<StringName, StringName>> instance_shader_parameter_property_remap;
 
 	float extra_cull_margin = 0.0;
 	AABB custom_aabb;
