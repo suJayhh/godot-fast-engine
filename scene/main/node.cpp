@@ -2162,7 +2162,7 @@ Node *Node::find_child(const String &p_pattern, bool p_recursive, bool p_owned) 
 		if (p_owned && !cptr[i]->data.owner) {
 			continue;
 		}
-		if (cptr[i]->data.name.operator String().match(p_pattern)) {
+		if (cptr[i]->data.name.get_string().match(p_pattern)) {
 			return cptr[i];
 		}
 
@@ -2185,6 +2185,12 @@ TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_ty
 	ERR_THREAD_GUARD_V(TypedArray<Node>());
 	TypedArray<Node> ret;
 	ERR_FAIL_COND_V(p_pattern.is_empty() && p_type.is_empty(), ret);
+	_find_children(p_pattern, p_type, p_type, p_recursive, p_owned, ret);
+	return ret;
+}
+
+void Node::_find_children(const String &p_pattern, const String &p_type, const StringName &p_type_name, bool p_recursive, bool p_owned, TypedArray<Node> &r_children) const {
+	ERR_THREAD_GUARD
 	_update_children_cache();
 	Node *const *cptr = data.children_cache.ptr();
 	int ccount = data.children_cache.size();
@@ -2193,14 +2199,14 @@ TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_ty
 			continue;
 		}
 
-		if (p_pattern.is_empty() || cptr[i]->data.name.operator String().match(p_pattern)) {
-			if (p_type.is_empty() || cptr[i]->is_class(p_type)) {
-				ret.append(cptr[i]);
+		if (p_pattern.is_empty() || cptr[i]->data.name.get_string().match(p_pattern)) {
+			if (p_type.is_empty() || cptr[i]->is_class(p_type_name)) {
+				r_children.append(cptr[i]);
 			} else if (cptr[i]->get_script_instance()) {
 				Ref<Script> scr = cptr[i]->get_script_instance()->get_script();
 				while (scr.is_valid()) {
 					if ((ScriptServer::is_global_class(p_type) && ScriptServer::get_global_class_path(p_type) == scr->get_path()) || p_type == scr->get_path()) {
-						ret.append(cptr[i]);
+						r_children.append(cptr[i]);
 						break;
 					}
 
@@ -2210,11 +2216,9 @@ TypedArray<Node> Node::find_children(const String &p_pattern, const String &p_ty
 		}
 
 		if (p_recursive) {
-			ret.append_array(cptr[i]->find_children(p_pattern, p_type, true, p_owned));
+			cptr[i]->_find_children(p_pattern, p_type, p_type_name, true, p_owned, r_children);
 		}
 	}
-
-	return ret;
 }
 
 void Node::reparent(RequiredParam<Node> rp_parent, bool p_keep_global_transform) {

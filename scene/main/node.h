@@ -341,6 +341,7 @@ private:
 
 	friend class SceneTree;
 
+	void _find_children(const String &p_pattern, const String &p_type, const StringName &p_type_name, bool p_recursive, bool p_owned, TypedArray<Node> &r_children) const;
 	void _set_tree(SceneTree *p_tree);
 	void _propagate_pause_notification(bool p_enable);
 	void _propagate_suspend_notification(bool p_enable);
