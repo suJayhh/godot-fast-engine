@@ -324,11 +324,12 @@ struct GodotConcavePolygonShape3D : public GodotConcaveShape3D {
 	};
 
 	Vector<BVH> bvh;
+	AABB faces_aabb;
 
 	bool backface_collision = false;
 
 	struct _BVHBuildParams;
-	static void _build_bvh(_BVHBuildParams &p_params, uint32_t p_from, uint32_t p_size);
+	static void _build_bvh(_BVHBuildParams &p_params, uint32_t p_from, uint32_t p_size, int p_sorted_axis);
 
 	void _setup(const Vector<Vector3> &p_faces, bool p_backface_collision);
 

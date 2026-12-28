@@ -1565,6 +1565,14 @@ GDScript::~GDScript() {
 
 		script_list.remove_from_list();
 	}
+
+	{
+		// Lambdas can outlive the script, for example when they were the last ones using it.
+		MutexLock lock(func_ptrs_to_update_mutex);
+		for (UpdatableFuncPtr *updatable : func_ptrs_to_update) {
+			updatable->list_element = nullptr;
+		}
+	}
 }
 
 //////////////////////////////
@@ -2009,8 +2017,8 @@ void GDScriptInstance::notification(int p_notification, bool p_reversed) {
 	}
 
 	// Most scripts don't have the function, and there are lots of notifications.
-	const uint64_t layout_id = script->layout_id;
-	if (likely(script->layout_id_without_notification.load(std::memory_order_relaxed) == layout_id)) {
+	const uint64_t script_layout_id = script->layout_id;
+	if (likely(script->layout_id_without_notification.load(std::memory_order_relaxed) == script_layout_id)) {
 		return;
 	}
 
@@ -2027,7 +2035,7 @@ void GDScriptInstance::notification(int p_notification, bool p_reversed) {
 	}
 	if (!has_function) {
 		if (script->_use_layout()) {
-			script->layout_id_without_notification.store(layout_id, std::memory_order_relaxed);
+			script->layout_id_without_notification.store(script_layout_id, std::memory_order_relaxed);
 		}
 		return;
 	}

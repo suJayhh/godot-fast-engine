@@ -2579,58 +2579,58 @@ public:
 };
 
 void BaseMaterial3D::_validate_property(PropertyInfo &p_property) const {
-	const PropertyNameMatcher name(p_property.name);
+	const PropertyNameMatcher property_name(p_property.name);
 
-	if (name == "emission_intensity" && !GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/use_physical_light_units")) {
+	if (property_name == "emission_intensity" && !GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/use_physical_light_units")) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
-	if (name.begins_with("particles_anim_") && billboard_mode != BILLBOARD_PARTICLES) {
+	if (property_name.begins_with("particles_anim_") && billboard_mode != BILLBOARD_PARTICLES) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
 	if (Engine::get_singleton()->is_editor_hint()) {
-		if (name == "billboard_keep_scale" && billboard_mode == BILLBOARD_DISABLED) {
+		if (property_name == "billboard_keep_scale" && billboard_mode == BILLBOARD_DISABLED) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "grow_amount" && !grow_enabled) {
+		if (property_name == "grow_amount" && !grow_enabled) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "point_size" && !flags[FLAG_USE_POINT_SIZE]) {
+		if (property_name == "point_size" && !flags[FLAG_USE_POINT_SIZE]) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "proximity_fade_distance" && !proximity_fade_enabled) {
+		if (property_name == "proximity_fade_distance" && !proximity_fade_enabled) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "msdf_pixel_range" && !flags[FLAG_ALBEDO_TEXTURE_MSDF]) {
+		if (property_name == "msdf_pixel_range" && !flags[FLAG_ALBEDO_TEXTURE_MSDF]) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "msdf_outline_size" && !flags[FLAG_ALBEDO_TEXTURE_MSDF]) {
+		if (property_name == "msdf_outline_size" && !flags[FLAG_ALBEDO_TEXTURE_MSDF]) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if ((name == "distance_fade_max_distance" || name == "distance_fade_min_distance") && distance_fade == DISTANCE_FADE_DISABLED) {
+		if ((property_name == "distance_fade_max_distance" || property_name == "distance_fade_min_distance") && distance_fade == DISTANCE_FADE_DISABLED) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if ((name == "uv1_triplanar_sharpness" || name == "uv1_world_triplanar") && !flags[FLAG_UV1_USE_TRIPLANAR]) {
+		if ((property_name == "uv1_triplanar_sharpness" || property_name == "uv1_world_triplanar") && !flags[FLAG_UV1_USE_TRIPLANAR]) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if ((name == "uv2_triplanar_sharpness" || name == "uv2_world_triplanar") && !flags[FLAG_UV2_USE_TRIPLANAR]) {
+		if ((property_name == "uv2_triplanar_sharpness" || property_name == "uv2_world_triplanar") && !flags[FLAG_UV2_USE_TRIPLANAR]) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "z_clip_scale" && !flags[FLAG_USE_Z_CLIP_SCALE]) {
+		if (property_name == "z_clip_scale" && !flags[FLAG_USE_Z_CLIP_SCALE]) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "fov_override" && !flags[FLAG_USE_FOV_OVERRIDE]) {
+		if (property_name == "fov_override" && !flags[FLAG_USE_FOV_OVERRIDE]) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 	}
@@ -2641,69 +2641,69 @@ void BaseMaterial3D::_validate_property(PropertyInfo &p_property) const {
 	const bool alpha_aa_enabled = (alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF) && can_select_aa;
 
 	// alpha scissor slider isn't needed when alpha antialiasing is enabled
-	if (name == "alpha_scissor_threshold" && transparency != TRANSPARENCY_ALPHA_SCISSOR) {
+	if (property_name == "alpha_scissor_threshold" && transparency != TRANSPARENCY_ALPHA_SCISSOR) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
 	// alpha hash scale slider is only needed if transparency is alpha hash
-	if (name == "alpha_hash_scale" && transparency != TRANSPARENCY_ALPHA_HASH) {
+	if (property_name == "alpha_hash_scale" && transparency != TRANSPARENCY_ALPHA_HASH) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
-	if (name == "alpha_antialiasing_mode" && !can_select_aa) {
+	if (property_name == "alpha_antialiasing_mode" && !can_select_aa) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
 	// we can't choose an antialiasing mode if alpha isn't possible
-	if (name == "alpha_antialiasing_edge" && !alpha_aa_enabled) {
+	if (property_name == "alpha_antialiasing_edge" && !alpha_aa_enabled) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
-	if (name == "blend_mode" && alpha_aa_enabled) {
+	if (property_name == "blend_mode" && alpha_aa_enabled) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
-	if ((name == "heightmap_min_layers" || name == "heightmap_max_layers") && !deep_parallax) {
+	if ((property_name == "heightmap_min_layers" || property_name == "heightmap_max_layers") && !deep_parallax) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
 	if (Engine::get_singleton()->is_editor_hint()) {
-		if (name == "depth_test" && flags[FLAG_DISABLE_DEPTH_TEST]) {
+		if (property_name == "depth_test" && flags[FLAG_DISABLE_DEPTH_TEST]) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "stencil_reference" && stencil_mode == STENCIL_MODE_DISABLED) {
+		if (property_name == "stencil_reference" && stencil_mode == STENCIL_MODE_DISABLED) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if ((name == "stencil_flags" || name == "stencil_compare") && stencil_mode != STENCIL_MODE_CUSTOM) {
+		if ((property_name == "stencil_flags" || property_name == "stencil_compare") && stencil_mode != STENCIL_MODE_CUSTOM) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "stencil_color" && stencil_mode != STENCIL_MODE_OUTLINE && stencil_mode != STENCIL_MODE_XRAY) {
+		if (property_name == "stencil_color" && stencil_mode != STENCIL_MODE_OUTLINE && stencil_mode != STENCIL_MODE_XRAY) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 
-		if (name == "stencil_outline_thickness" && stencil_mode != STENCIL_MODE_OUTLINE) {
+		if (property_name == "stencil_outline_thickness" && stencil_mode != STENCIL_MODE_OUTLINE) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 	}
 
-	if (flags[FLAG_SUBSURFACE_MODE_SKIN] && (name == "subsurf_scatter_transmittance_color" || name == "subsurf_scatter_transmittance_texture")) {
+	if (flags[FLAG_SUBSURFACE_MODE_SKIN] && (property_name == "subsurf_scatter_transmittance_color" || property_name == "subsurf_scatter_transmittance_texture")) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	}
 
 	if (orm) {
-		if (name == "shading_mode") {
+		if (property_name == "shading_mode") {
 			// Vertex not supported in ORM mode, since no individual roughness.
 			p_property.hint_string = "Unshaded,Per-Pixel";
 		}
-		if (name.begins_with("roughness") || name.begins_with("metallic") || name.begins_with("ao_texture")) {
+		if (property_name.begins_with("roughness") || property_name.begins_with("metallic") || property_name.begins_with("ao_texture")) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 
 	} else {
-		if (name == "orm_texture") {
+		if (property_name == "orm_texture") {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 	}
@@ -2711,51 +2711,51 @@ void BaseMaterial3D::_validate_property(PropertyInfo &p_property) const {
 	if (shading_mode != SHADING_MODE_PER_PIXEL) {
 		if (shading_mode != SHADING_MODE_PER_VERTEX) {
 			//these may still work per vertex
-			if (name.begins_with("ao")) {
+			if (property_name.begins_with("ao")) {
 				p_property.usage = PROPERTY_USAGE_NONE;
 			}
-			if (name.begins_with("emission")) {
-				p_property.usage = PROPERTY_USAGE_NONE;
-			}
-
-			if (name.begins_with("metallic")) {
-				p_property.usage = PROPERTY_USAGE_NONE;
-			}
-			if (name.begins_with("rim")) {
+			if (property_name.begins_with("emission")) {
 				p_property.usage = PROPERTY_USAGE_NONE;
 			}
 
-			if (name.begins_with("roughness")) {
+			if (property_name.begins_with("metallic")) {
+				p_property.usage = PROPERTY_USAGE_NONE;
+			}
+			if (property_name.begins_with("rim")) {
 				p_property.usage = PROPERTY_USAGE_NONE;
 			}
 
-			if (name.begins_with("subsurf_scatter")) {
+			if (property_name.begins_with("roughness")) {
+				p_property.usage = PROPERTY_USAGE_NONE;
+			}
+
+			if (property_name.begins_with("subsurf_scatter")) {
 				p_property.usage = PROPERTY_USAGE_NONE;
 			}
 		}
 
 		//these definitely only need per pixel
-		if (name.begins_with("anisotropy")) {
+		if (property_name.begins_with("anisotropy")) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 
-		if (name.begins_with("clearcoat")) {
+		if (property_name.begins_with("clearcoat")) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 
-		if (name.begins_with("normal")) {
+		if (property_name.begins_with("normal")) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 
-		if (name.begins_with("bent_normal")) {
+		if (property_name.begins_with("bent_normal")) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 
-		if (name.begins_with("backlight")) {
+		if (property_name.begins_with("backlight")) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 
-		if (name.begins_with("transmittance")) {
+		if (property_name.begins_with("transmittance")) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 	}
