@@ -5028,8 +5028,7 @@ void TileSetAtlasSource::create_tile(const Vector2i p_atlas_coords, const Vector
 
 	// Create and resize the tile.
 	tiles.insert(p_atlas_coords, tad);
-	tiles_ids.push_back(p_atlas_coords);
-	tiles_ids.sort();
+	tiles_ids.insert(tiles_ids.bsearch(p_atlas_coords, true), p_atlas_coords); // They are always sorted.
 
 	_create_coords_mapping_cache(p_atlas_coords);
 	_queue_update_padded_texture();
@@ -5051,7 +5050,6 @@ void TileSetAtlasSource::remove_tile(Vector2i p_atlas_coords) {
 	// Delete the tile
 	tiles.erase(p_atlas_coords);
 	tiles_ids.erase(p_atlas_coords);
-	tiles_ids.sort();
 
 	_queue_update_padded_texture();
 
@@ -5401,8 +5399,7 @@ void TileSetAtlasSource::move_tile_in_atlas(Vector2i p_atlas_coords, Vector2i p_
 		tiles.erase(p_atlas_coords);
 
 		tiles_ids.erase(p_atlas_coords);
-		tiles_ids.push_back(new_atlas_coords);
-		tiles_ids.sort();
+		tiles_ids.insert(tiles_ids.bsearch(new_atlas_coords, true), new_atlas_coords);
 	}
 	tiles[new_atlas_coords].size_in_atlas = new_size;
 
