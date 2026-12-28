@@ -32,6 +32,7 @@
 
 #include "core/error/error_macros.h"
 #include "core/math/math_funcs.h"
+#include "core/math/simd_config.h"
 
 #define POW2(v) ((v) * (v))
 
@@ -191,6 +192,99 @@ EQ::BandProcess EQ::get_band_processor(int p_band) const {
 	band_proc.c3 = band[p_band].c3;
 
 	return band_proc;
+}
+
+void EQ::process_bands(BandProcess *p_left, BandProcess *p_right, const float *p_gains, int p_band_count, const AudioFrame *p_src_frames, AudioFrame *p_dst_frames, int p_frame_count) {
+#ifdef MATH_SSE2
+	// Each vector has the left and right values of two bands.
+	constexpr int MAX_VECTORS = 16;
+	const int vector_count = (p_band_count + 1) / 2;
+	if (p_band_count > 0 && vector_count <= MAX_VECTORS && p_frame_count > 0) {
+		struct {
+			__m128 c1, c2, c3, b2, b3, gain;
+		} vectors[MAX_VECTORS];
+		for (int i = 0; i < vector_count; i++) {
+			const int j = i * 2;
+			const BandProcess empty;
+			const bool has_second = j + 1 < p_band_count;
+			const BandProcess &l0 = p_left[j];
+			const BandProcess &r0 = p_right[j];
+			const BandProcess &l1 = has_second ? p_left[j + 1] : empty;
+			const BandProcess &r1 = has_second ? p_right[j + 1] : empty;
+			vectors[i].c1 = _mm_setr_ps(l0.c1, r0.c1, l1.c1, r1.c1);
+			vectors[i].c2 = _mm_setr_ps(l0.c2, r0.c2, l1.c2, r1.c2);
+			vectors[i].c3 = _mm_setr_ps(l0.c3, r0.c3, l1.c3, r1.c3);
+			vectors[i].b2 = _mm_setr_ps(l0.history.b2, r0.history.b2, l1.history.b2, r1.history.b2);
+			vectors[i].b3 = _mm_setr_ps(l0.history.b3, r0.history.b3, l1.history.b3, r1.history.b3);
+			const float gain1 = has_second ? p_gains[j + 1] : 0.0f;
+			vectors[i].gain = _mm_setr_ps(p_gains[j], p_gains[j], gain1, gain1);
+		}
+		// All bands had the same input.
+		__m128 a2 = _mm_setr_ps(p_left[0].history.a2, p_right[0].history.a2, p_left[0].history.a2, p_right[0].history.a2);
+		__m128 a3 = _mm_setr_ps(p_left[0].history.a3, p_right[0].history.a3, p_left[0].history.a3, p_right[0].history.a3);
+
+		const int full_vector_count = p_band_count / 2;
+		for (int i = 0; i < p_frame_count; i++) {
+			__m128 src = _mm_loadl_pi(_mm_setzero_ps(), reinterpret_cast<const __m64 *>(p_src_frames[i].levels));
+			src = _mm_movelh_ps(src, src);
+			const __m128 a_difference = _mm_sub_ps(src, a3);
+			a3 = a2;
+			a2 = src;
+
+			__m128 dst = _mm_setzero_ps();
+			for (int j = 0; j < vector_count; j++) {
+				const __m128 b1 = _mm_sub_ps(_mm_add_ps(_mm_mul_ps(vectors[j].c1, a_difference), _mm_mul_ps(vectors[j].c3, vectors[j].b2)), _mm_mul_ps(vectors[j].c2, vectors[j].b3));
+				vectors[j].b3 = vectors[j].b2;
+				vectors[j].b2 = b1;
+
+				// Keep the order of the bands, so the result is always the same.
+				const __m128 value = _mm_mul_ps(b1, vectors[j].gain);
+				dst = _mm_add_ps(dst, value);
+				if (j < full_vector_count) {
+					dst = _mm_add_ps(dst, _mm_movehl_ps(value, value));
+				}
+			}
+			_mm_storel_pi(reinterpret_cast<__m64 *>(p_dst_frames[i].levels), dst);
+		}
+
+		float last_a2[4], last_a3[4];
+		_mm_storeu_ps(last_a2, a2);
+		_mm_storeu_ps(last_a3, a3);
+		for (int i = 0; i < p_band_count; i++) {
+			float last_b2[4], last_b3[4];
+			_mm_storeu_ps(last_b2, vectors[i / 2].b2);
+			_mm_storeu_ps(last_b3, vectors[i / 2].b3);
+			for (int j = 0; j < 2; j++) {
+				BandProcess::History &history = j == 0 ? p_left[i].history : p_right[i].history;
+				history.a1 = last_a2[j];
+				history.a2 = last_a2[j];
+				history.a3 = last_a3[j];
+				history.b1 = last_b2[(i & 1) * 2 + j];
+				history.b2 = history.b1;
+				history.b3 = last_b3[(i & 1) * 2 + j];
+			}
+		}
+		return;
+	}
+#endif
+
+	for (int i = 0; i < p_frame_count; i++) {
+		AudioFrame src = p_src_frames[i];
+		AudioFrame dst = AudioFrame(0, 0);
+
+		for (int j = 0; j < p_band_count; j++) {
+			float l = src.left;
+			float r = src.right;
+
+			p_left[j].process_one(l);
+			p_right[j].process_one(r);
+
+			dst.left += l * p_gains[j];
+			dst.right += r * p_gains[j];
+		}
+
+		p_dst_frames[i] = dst;
+	}
 }
 
 EQ::EQ() {

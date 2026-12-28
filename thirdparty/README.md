@@ -1345,6 +1345,10 @@ Files extracted from upstream source:
 - All `.c` and `.h` files, except `gz*.c` and `infback.c`
 - `LICENSE`
 
+Patches:
+
+- `0001-faster-inflate.patch`
+
 
 ## zstd
 

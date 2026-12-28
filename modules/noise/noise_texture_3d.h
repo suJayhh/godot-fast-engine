@@ -70,8 +70,6 @@ private:
 	void _update_texture();
 	void _set_texture_data(const TypedArray<Image> &p_data);
 
-	Ref<Image> _modulate_with_gradient(Ref<Image> p_image, Ref<Gradient> p_gradient);
-
 protected:
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;

@@ -34,6 +34,8 @@
 #include "core/templates/local_vector.h"
 #include "core/variant/typed_array.h"
 
+class Gradient;
+
 class Noise : public Resource {
 	GDCLASS(Noise, Resource);
 
@@ -302,6 +304,9 @@ protected:
 	static void _bind_methods();
 
 public:
+	// Used by the noise textures. Every pixel is replaced with the color of the gradient at its luminance.
+	static Ref<Image> modulate_with_gradient(const Ref<Image> &p_image, const Ref<Gradient> &p_gradient);
+
 	// Virtual destructor so we can delete any Noise derived object when referenced as a Noise*.
 	virtual ~Noise() {}
 

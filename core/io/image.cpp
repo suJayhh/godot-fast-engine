@@ -36,6 +36,7 @@
 #include "core/io/image_loader.h"
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
+#include "core/math/simd_config.h"
 #include "core/object/class_db.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -557,6 +558,23 @@ static void _convert_fast(int p_width, int p_height, const T *p_src, T *p_dst) {
 	}
 }
 
+static void _convert_rgb8_to_rgba8(int64_t p_pixel_count, const uint8_t *p_src, uint8_t *p_dst) {
+	int64_t i = 0;
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+	// Read the first byte of the next pixel too, and replace it with the alpha. The last pixel has no next one.
+	for (; i < p_pixel_count - 1; i++) {
+		uint32_t pixel;
+		memcpy(&pixel, p_src + i * 3, 4);
+		pixel |= 0xFF000000;
+		memcpy(p_dst + i * 4, &pixel, 4);
+	}
+#endif
+	for (; i < p_pixel_count; i++) {
+		memcpy(p_dst + i * 4, p_src + i * 3, 3);
+		p_dst[i * 4 + 3] = 255;
+	}
+}
+
 static bool _are_formats_compatible(Image::Format p_format0, Image::Format p_format1) {
 	if (p_format0 <= Image::FORMAT_RGBA8 && p_format1 <= Image::FORMAT_RGBA8) {
 		return true;
@@ -607,7 +625,16 @@ void Image::convert(Format p_new_format) {
 	}
 
 	// Convert the formats in an optimized way by removing/adding color channels if necessary.
-	Image new_img(width, height, mipmaps, p_new_format);
+	Image new_img;
+	{
+		// All of the data is written below, so it doesn't need to be cleared first.
+		int mm = 0;
+		new_img.data.resize_uninitialized(_get_dst_image_size(width, height, p_new_format, mm, mipmaps ? -1 : 0));
+		new_img.width = width;
+		new_img.height = height;
+		new_img.mipmaps = mipmaps;
+		new_img.format = p_new_format;
+	}
 
 	const int conversion_type = format | p_new_format << 8;
 
@@ -695,7 +722,7 @@ void Image::convert(Format p_new_format) {
 				_convert<3, false, 2, false, false, false>(mip_width, mip_height, rptr, wptr);
 				break;
 			case FORMAT_RGB8 | (FORMAT_RGBA8 << 8):
-				_convert<3, false, 3, true, false, false>(mip_width, mip_height, rptr, wptr);
+				_convert_rgb8_to_rgba8(int64_t(mip_width) * mip_height, rptr, wptr);
 				break;
 			case FORMAT_RGBA8 | (FORMAT_L8 << 8):
 				_convert<3, true, 1, false, false, true>(mip_width, mip_height, rptr, wptr);
@@ -4187,25 +4214,68 @@ void Image::bump_map_to_normal_map(float bump_scale) {
 			if (py >= height) {
 				py -= height;
 			}
+			const float *here_row = read_ptr + (size_t)ty * width;
+			const float *above_row = read_ptr + (size_t)py * width;
+			unsigned char *write_row = write_ptr + (((size_t)ty * width) << 2);
 
-			for (int tx = 0; tx < width; tx++) {
-				int px = tx + 1;
+			const auto write_pixel = [&](int p_tx) {
+				int px = p_tx + 1;
 				if (px >= width) {
 					px -= width;
 				}
-				float here = read_ptr[ty * width + tx];
-				float to_right = read_ptr[ty * width + px];
-				float above = read_ptr[py * width + tx];
+				float here = here_row[p_tx];
+				float to_right = here_row[px];
+				float above = above_row[p_tx];
 				Vector3 up = Vector3(0, 1, (here - above) * bump_scale);
 				Vector3 across = Vector3(1, 0, (to_right - here) * bump_scale);
 
 				Vector3 normal = across.cross(up);
 				normal.normalize();
 
-				write_ptr[((ty * width + tx) << 2) + 0] = (127.5 + normal.x * 127.5);
-				write_ptr[((ty * width + tx) << 2) + 1] = (127.5 + normal.y * 127.5);
-				write_ptr[((ty * width + tx) << 2) + 2] = (127.5 + normal.z * 127.5);
-				write_ptr[((ty * width + tx) << 2) + 3] = 255;
+				write_row[(p_tx << 2) + 0] = (127.5 + normal.x * 127.5);
+				write_row[(p_tx << 2) + 1] = (127.5 + normal.y * 127.5);
+				write_row[(p_tx << 2) + 2] = (127.5 + normal.z * 127.5);
+				write_row[(p_tx << 2) + 3] = 255;
+			};
+
+			int tx = 0;
+#ifdef MATH_SSE2
+			// Four pixels at a time, with the same operations as below. The last pixel of the row needs the first one.
+			const __m128 scale = _mm_set1_ps(bump_scale);
+			const __m128 one = _mm_set1_ps(1.0f);
+			const __m128 zero = _mm_setzero_ps();
+			const __m128 infinity = _mm_set1_ps(Math::INF);
+			const __m128d half_range = _mm_set1_pd(127.5);
+			const auto to_byte_range = [half_range](__m128 p_values) {
+				const __m128d low = _mm_add_pd(half_range, _mm_mul_pd(_mm_cvtps_pd(p_values), half_range));
+				const __m128d high = _mm_add_pd(half_range, _mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(p_values, p_values)), half_range));
+				return _mm_and_si128(_mm_unpacklo_epi64(_mm_cvttpd_epi32(low), _mm_cvttpd_epi32(high)), _mm_set1_epi32(255));
+			};
+			for (; tx + 4 < width; tx += 4) {
+				const __m128 here = _mm_loadu_ps(here_row + tx);
+				const __m128 up_z = _mm_mul_ps(_mm_sub_ps(here, _mm_loadu_ps(above_row + tx)), scale);
+				const __m128 across_z = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(here_row + tx + 1), here), scale);
+
+				const __m128 normal_x = _mm_sub_ps(_mm_mul_ps(zero, up_z), across_z);
+				const __m128 normal_y = _mm_sub_ps(_mm_mul_ps(across_z, zero), up_z);
+				const __m128 length_squared = _mm_add_ps(_mm_add_ps(_mm_mul_ps(normal_x, normal_x), _mm_mul_ps(normal_y, normal_y)), one);
+				if (_mm_movemask_ps(_mm_cmplt_ps(length_squared, infinity)) != 0b1111) {
+					for (int i = 0; i < 4; i++) {
+						write_pixel(tx + i);
+					}
+					continue;
+				}
+				const __m128 length = _mm_sqrt_ps(length_squared);
+
+				__m128i pixels = to_byte_range(_mm_div_ps(normal_x, length));
+				pixels = _mm_or_si128(pixels, _mm_slli_epi32(to_byte_range(_mm_div_ps(normal_y, length)), 8));
+				pixels = _mm_or_si128(pixels, _mm_slli_epi32(to_byte_range(_mm_div_ps(one, length)), 16));
+				pixels = _mm_or_si128(pixels, _mm_set1_epi32(int(0xFF000000)));
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(write_row + (tx << 2)), pixels);
+			}
+#endif
+			for (; tx < width; tx++) {
+				write_pixel(tx);
 			}
 		}
 	}

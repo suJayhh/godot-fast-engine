@@ -751,7 +751,7 @@ void AudioServer::_mix_step_for_channel(AudioFrame *p_out_buf, AudioFrame *p_sou
 		for (uint32_t from = 0; from < buffer_size; from += MIX_BLOCK_SIZE) {
 			const uint32_t amount = MIN(buffer_size - from, (uint32_t)MIX_BLOCK_SIZE);
 			_apply_volume_ramp(mixed, p_source_buf, p_vol_start, p_vol_final, from, amount, buffer_size);
-			AudioFilterSW::Processor::process_stereo_interp(*p_processor_l, *p_processor_r, mixed, amount);
+			AudioFilterSW::Processor::process_stereo<true>(*p_processor_l, *p_processor_r, mixed, amount);
 			_add_frames(p_out_buf + from, mixed, amount);
 		}
 
