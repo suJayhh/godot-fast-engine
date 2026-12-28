@@ -165,7 +165,7 @@ TypedArray<Image> NoiseTexture3D::_generate_texture() {
 
 	if (color_ramp.is_valid()) {
 		for (int i = 0; i < images.size(); i++) {
-			images.write[i] = _modulate_with_gradient(images[i], color_ramp);
+			images.write[i] = Noise::modulate_with_gradient(images[i], color_ramp);
 		}
 	}
 
@@ -177,23 +177,6 @@ TypedArray<Image> NoiseTexture3D::_generate_texture() {
 	}
 
 	return new_data;
-}
-
-Ref<Image> NoiseTexture3D::_modulate_with_gradient(Ref<Image> p_image, Ref<Gradient> p_gradient) {
-	int w = p_image->get_width();
-	int h = p_image->get_height();
-
-	Ref<Image> new_image = Image::create_empty(w, h, false, Image::FORMAT_RGBA8);
-
-	for (int row = 0; row < h; row++) {
-		for (int col = 0; col < w; col++) {
-			Color pixel_color = p_image->get_pixel(col, row);
-			Color ramp_color = p_gradient->get_color_at_offset(pixel_color.get_luminance());
-			new_image->set_pixel(col, row, ramp_color);
-		}
-	}
-
-	return new_image;
 }
 
 void NoiseTexture3D::_update_texture() {

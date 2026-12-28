@@ -172,30 +172,13 @@ Ref<Image> NoiseTexture2D::_generate_texture() {
 		new_image = ref_noise->get_image(size.x, size.y, invert, in_3d_space, normalize);
 	}
 	if (color_ramp.is_valid()) {
-		new_image = _modulate_with_gradient(new_image, color_ramp);
+		new_image = Noise::modulate_with_gradient(new_image, color_ramp);
 	}
 	if (as_normal_map) {
 		new_image->bump_map_to_normal_map(bump_strength);
 	}
 	if (generate_mipmaps) {
 		new_image->generate_mipmaps();
-	}
-
-	return new_image;
-}
-
-Ref<Image> NoiseTexture2D::_modulate_with_gradient(Ref<Image> p_image, Ref<Gradient> p_gradient) {
-	int width = p_image->get_width();
-	int height = p_image->get_height();
-
-	Ref<Image> new_image = Image::create_empty(width, height, false, Image::FORMAT_RGBA8);
-
-	for (int row = 0; row < height; row++) {
-		for (int col = 0; col < width; col++) {
-			Color pixel_color = p_image->get_pixel(col, row);
-			Color ramp_color = p_gradient->get_color_at_offset(pixel_color.get_luminance());
-			new_image->set_pixel(col, row, ramp_color);
-		}
 	}
 
 	return new_image;

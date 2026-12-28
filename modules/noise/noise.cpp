@@ -32,6 +32,7 @@
 
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
+#include "scene/resources/gradient.h"
 
 #include <cfloat> // FLT_MAX
 
@@ -246,6 +247,45 @@ TypedArray<Image> Noise::get_image_3d(int p_width, int p_height, int p_depth, bo
 		ret[i] = images[i];
 	}
 	return ret;
+}
+
+Ref<Image> Noise::modulate_with_gradient(const Ref<Image> &p_image, const Ref<Gradient> &p_gradient) {
+	const int width = p_image->get_width();
+	const int height = p_image->get_height();
+
+	if (p_image->get_format() == Image::FORMAT_L8 && int64_t(width) * height > 256) {
+		// There are only 256 different values, so the color of each only has to be found once.
+		Vector<uint8_t> values;
+		values.resize(256);
+		uint8_t *values_ptr = values.ptrw();
+		for (int i = 0; i < 256; i++) {
+			values_ptr[i] = i;
+		}
+		const Ref<Image> ramp = modulate_with_gradient(Image::create_from_data(256, 1, false, Image::FORMAT_L8, values), p_gradient);
+		const uint8_t *ramp_ptr = ramp->ptr();
+
+		const int64_t pixel_count = int64_t(width) * height;
+		Vector<uint8_t> colors;
+		colors.resize(pixel_count * 4);
+		uint8_t *colors_ptr = colors.ptrw();
+		const uint8_t *luminances = p_image->ptr();
+		for (int64_t i = 0; i < pixel_count; i++) {
+			memcpy(colors_ptr + i * 4, ramp_ptr + luminances[i] * 4, 4);
+		}
+		return Image::create_from_data(width, height, false, Image::FORMAT_RGBA8, colors);
+	}
+
+	Ref<Image> new_image = Image::create_empty(width, height, false, Image::FORMAT_RGBA8);
+
+	for (int row = 0; row < height; row++) {
+		for (int col = 0; col < width; col++) {
+			Color pixel_color = p_image->get_pixel(col, row);
+			Color ramp_color = p_gradient->get_color_at_offset(pixel_color.get_luminance());
+			new_image->set_pixel(col, row, ramp_color);
+		}
+	}
+
+	return new_image;
 }
 
 void Noise::_bind_methods() {
