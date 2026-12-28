@@ -162,8 +162,8 @@ public:
 	// different directional_light_id.
 	void prepare_directional_light(const RendererSceneCull::Instance *p_instance, int32_t p_directional_light_id);
 
-	// Return false if the instance is to be culled.
-	bool cull_directional_light(const RendererSceneCull::InstanceBounds &p_bound, int32_t p_directional_light_id, int32_t p_cascade);
+	// Returns the instances of `p_mask` that aren't to be culled.
+	uint32_t cull_directional_light(const RendererSceneCull::InstanceBoundsGroup &p_bounds, uint32_t p_mask, int32_t p_directional_light_id, int32_t p_cascade);
 
 	// Can turn on and off from the engine if desired.
 	void set_caster_culling_active(bool p_active) { data.caster_culling_active = p_active; }
@@ -174,9 +174,6 @@ private:
 		void add_cull_plane(const Plane &p);
 		Plane cull_planes[MAX_CULL_PLANES];
 		int num_cull_planes = 0;
-#ifdef MATH_SSE2
-		SIMDPlaneGroups<MAX_CULL_PLANES> plane_groups; // Only for directional lights.
-#endif
 #ifdef LIGHT_CULLER_DEBUG_DIRECTIONAL_LIGHT
 		uint32_t rejected_count = 0;
 #endif

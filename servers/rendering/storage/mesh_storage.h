@@ -38,6 +38,9 @@
 #include "servers/rendering/storage/utilities.h"
 
 class RendererMeshStorage {
+protected:
+	uint64_t skeleton_aabb_update_count = 0;
+
 public:
 	virtual ~RendererMeshStorage() {}
 
@@ -72,6 +75,8 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) = 0;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) = 0;
+	// Changes when `mesh_get_aabb()` updates the AABB of any mesh for a skeleton, as that doesn't notify the instances of the mesh.
+	_FORCE_INLINE_ uint64_t get_skeleton_aabb_update_count() const { return skeleton_aabb_update_count; }
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;

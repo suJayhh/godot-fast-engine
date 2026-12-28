@@ -219,9 +219,6 @@ bool RenderingLightCuller::_prepare_light(const RendererSceneCull::Instance &p_i
 			// Replace frustum arguments with cascade's.
 			LightCullPlanes &destination = data.directional_cull_planes[p_directional_light_id].planes[i];
 			visible = _add_light_camera_planes(destination, lsource, { cull_planes, frustum_points });
-#ifdef MATH_SSE2
-			destination.plane_groups.set_planes(destination.cull_planes, destination.num_cull_planes);
-#endif
 		}
 	}
 
@@ -231,36 +228,23 @@ bool RenderingLightCuller::_prepare_light(const RendererSceneCull::Instance &p_i
 	return true;
 }
 
-bool RenderingLightCuller::cull_directional_light(const RendererSceneCull::InstanceBounds &p_bound, int32_t p_directional_light_id, int32_t p_cascade) {
+uint32_t RenderingLightCuller::cull_directional_light(const RendererSceneCull::InstanceBoundsGroup &p_bounds, uint32_t p_mask, int32_t p_directional_light_id, int32_t p_cascade) {
 	if (!data.is_active() || !is_caster_culling_active()) {
-		return true;
+		return p_mask;
 	}
 
-	ERR_FAIL_INDEX_V(p_directional_light_id, (int32_t)data.directional_cull_planes.size(), true);
+	ERR_FAIL_INDEX_V(p_directional_light_id, (int32_t)data.directional_cull_planes.size(), p_mask);
 
 	LightCullPlanes &cull_planes = data.directional_cull_planes[p_directional_light_id].planes[p_cascade];
+	const uint32_t mask = p_bounds.get_not_over_planes(p_mask, cull_planes.cull_planes, cull_planes.num_cull_planes);
 
-#if defined(MATH_SSE2) && !defined(LIGHT_CULLER_DEBUG_DIRECTIONAL_LIGHT)
-	return !cull_planes.plane_groups.is_projection_outside(p_bound.bounds);
-#else
-	Vector3 mins = Vector3(p_bound.bounds[0], p_bound.bounds[1], p_bound.bounds[2]);
-	Vector3 maxs = Vector3(p_bound.bounds[3], p_bound.bounds[4], p_bound.bounds[5]);
-	AABB bb(mins, maxs - mins);
-
-	real_t r_min, r_max;
-	for (int p = 0; p < cull_planes.num_cull_planes; p++) {
-		bb.project_range_in_plane(cull_planes.cull_planes[p], r_min, r_max);
-		if (r_min > 0.0f) {
 #ifdef LIGHT_CULLER_DEBUG_DIRECTIONAL_LIGHT
-			cull_planes.rejected_count++;
-#endif
-
-			return false;
-		}
+	for (uint32_t rejected = p_mask & ~mask; rejected != 0; rejected &= rejected - 1) {
+		cull_planes.rejected_count++;
 	}
-
-	return true;
 #endif
+
+	return mask;
 }
 
 void RenderingLightCuller::cull_regular_light(PagedArray<RendererSceneCull::Instance *> &r_instance_shadow_cull_result) {

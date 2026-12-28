@@ -530,9 +530,7 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	if (s.skin_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.skin_buffer);
 	}
-	if (s.versions) {
-		memfree(s.versions); // reallocs, so free with memfree.
-	}
+	s.versions.clear();
 
 	if (s.index_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.index_buffer);
@@ -825,6 +823,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 	}
 
 	mesh->aabb = aabb;
+	skeleton_aabb_update_count++;
 
 	mesh->skeleton_aabb_version = skeleton->version;
 	mesh->skeleton_aabb_rid = p_skeleton;
@@ -1092,12 +1091,10 @@ void MeshStorage::_mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh
 void MeshStorage::_mesh_instance_remove_surface(MeshInstance *mi, int p_surface) {
 	MeshInstance::Surface &surface = mi->surfaces[p_surface];
 
-	if (surface.versions) {
-		for (uint32_t j = 0; j < surface.version_count; j++) {
-			RD::get_singleton()->free_rid(surface.versions[j].vertex_array);
-		}
-		memfree(surface.versions);
+	for (const Mesh::Surface::Version *version = surface.versions.get_first(); version != nullptr; version = version->next) {
+		RD::get_singleton()->free_rid(version->vertex_array);
 	}
+	surface.versions.clear();
 	for (uint32_t i = 0; i < 2; i++) {
 		if (surface.vertex_buffer[i].is_valid()) {
 			RD::get_singleton()->free_rid(surface.vertex_buffer[i]);
@@ -1150,6 +1147,55 @@ void MeshStorage::mesh_instance_set_canvas_item_transform(RID p_mesh_instance, c
 	mi->canvas_item_transform_2d = p_transform;
 }
 
+void MeshStorage::_prefetch_dirty_mesh_instances() const {
+	// Everything that's needed for an instance is in different places of the memory. This loads it in several steps
+	// while the instances before it are being processed. Each step uses what the previous one has loaded.
+	RD *rd = RD::get_singleton();
+	const SelfList<MeshInstance> *element = dirty_mesh_instance_arrays.first();
+	for (uint32_t distance = 0; element && distance <= 4; distance++) {
+		const MeshInstance *mi = element->self();
+		switch (distance) {
+			case 4: {
+				prefetch_read(mi);
+				prefetch_read(&mi->array_update_list);
+			} break;
+			case 3: {
+				prefetch_read(mi->mesh);
+				prefetch_read(mi->surfaces.ptr());
+				skeleton_owner.prefetch(mi->skeleton, sizeof(Skeleton));
+			} break;
+			case 2: {
+				if (const Skeleton *skeleton = skeleton_owner.get_or_null(mi->skeleton)) {
+					rd->uniform_set_prefetch(skeleton->uniform_set_mi);
+				}
+				for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+					rd->uniform_set_prefetch(mi->surfaces[i].uniform_set[mi->surfaces[i].current_buffer]);
+					prefetch_read(&mi->mesh->surfaces[i]);
+				}
+			} break;
+			case 1: {
+				if (const Skeleton *skeleton = skeleton_owner.get_or_null(mi->skeleton)) {
+					rd->uniform_set_prefetch_tracker_list(skeleton->uniform_set_mi);
+				}
+				for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+					rd->uniform_set_prefetch_tracker_list(mi->surfaces[i].uniform_set[mi->surfaces[i].current_buffer]);
+					prefetch_read(&mi->mesh->surfaces[i]->format);
+					prefetch_read(&mi->mesh->surfaces[i]->uniform_set);
+				}
+			} break;
+			case 0: {
+				if (const Skeleton *skeleton = skeleton_owner.get_or_null(mi->skeleton)) {
+					rd->uniform_set_prefetch_trackers(skeleton->uniform_set_mi);
+				}
+				for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+					rd->uniform_set_prefetch_trackers(mi->surfaces[i].uniform_set[mi->surfaces[i].current_buffer]);
+				}
+			} break;
+		}
+		element = element->next();
+	}
+}
+
 void MeshStorage::update_mesh_instances() {
 	while (dirty_mesh_instance_weights.first()) {
 		MeshInstance *mi = dirty_mesh_instance_weights.first()->self();
@@ -1170,6 +1216,8 @@ void MeshStorage::update_mesh_instances() {
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 
 	while (dirty_mesh_instance_arrays.first()) {
+		_prefetch_dirty_mesh_instances();
+
 		MeshInstance *mi = dirty_mesh_instance_arrays.first()->self();
 
 		Skeleton *sk = skeleton_owner.get_or_null(mi->skeleton);
@@ -1457,6 +1505,28 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 	}
 
 	return RD::get_singleton()->vertex_format_create(attributes);
+}
+
+const MeshStorage::Mesh::Surface::Version *MeshStorage::_mesh_surface_add_version(Mesh::Surface::VersionList &p_list, Mesh::Surface *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *p_instance_surface, uint32_t p_current_buffer, uint32_t p_previous_buffer) {
+	p_surface->version_lock.lock();
+
+	// Another thread may have added it already.
+	const Mesh::Surface::Version *version = p_list.find(p_input_mask, p_input_motion_vectors, p_point_size_emulated, p_current_buffer, p_previous_buffer);
+	if (version == nullptr) {
+		Mesh::Surface::Version *new_version = nullptr;
+		if (&p_list == &p_surface->versions && p_surface->local_version_count < Mesh::Surface::MAX_LOCAL_VERSIONS) {
+			new_version = &p_surface->local_versions[p_surface->local_version_count++];
+			new_version->is_local = true;
+		} else {
+			new_version = memnew(Mesh::Surface::Version);
+		}
+		_mesh_surface_generate_version_for_input_mask(*new_version, p_surface, p_input_mask, p_input_motion_vectors, p_point_size_emulated, p_instance_surface, p_current_buffer, p_previous_buffer);
+		p_list.add(new_version);
+		version = new_version;
+	}
+
+	p_surface->version_lock.unlock();
+	return version;
 }
 
 void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis, uint32_t p_current_buffer, uint32_t p_previous_buffer) {

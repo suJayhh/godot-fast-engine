@@ -32,6 +32,7 @@
 
 #include "core/os/memory.h"
 #include "core/os/mutex.h"
+#include "core/os/prefetch.h"
 #include "core/string/print_string.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/safe_refcount.h"
@@ -91,8 +92,8 @@ public:
 template <typename T, bool THREAD_SAFE = false>
 class RID_Alloc : public RID_AllocBase {
 	struct Chunk {
+		uint32_t validator; // Before the data so that both can be in the same cache line.
 		T data;
-		uint32_t validator;
 	};
 	Chunk **chunks = nullptr;
 	uint32_t **free_list_chunks = nullptr;
@@ -298,6 +299,23 @@ public:
 			__tsan_release(mem);
 #endif
 			SYNC_RELEASE;
+		}
+	}
+
+	// Loads the first members of an element that is going to be used soon.
+	_FORCE_INLINE_ void prefetch(const RID &p_rid, uint32_t p_bytes = 64) const {
+		const uint32_t idx = uint32_t(p_rid.get_id() & 0xFFFFFFFF);
+		uint32_t ma;
+		if constexpr (THREAD_SAFE) {
+			ma = ((const std::atomic<uint32_t> *)&max_alloc)->load(std::memory_order_acquire);
+		} else {
+			ma = max_alloc;
+		}
+		if (likely(idx < ma)) {
+			const uint8_t *element = reinterpret_cast<const uint8_t *>(&chunks[idx >> chunk_shift][idx & chunk_mask]);
+			for (uint32_t i = 0; i < p_bytes; i += 64) {
+				prefetch_read(element + i);
+			}
 		}
 	}
 
@@ -550,6 +568,10 @@ public:
 
 	_FORCE_INLINE_ T *get_or_null(const RID &p_rid) {
 		return alloc.get_or_null(p_rid);
+	}
+
+	_FORCE_INLINE_ void prefetch(const RID &p_rid, uint32_t p_bytes = 64) const {
+		alloc.prefetch(p_rid, p_bytes);
 	}
 
 	_FORCE_INLINE_ bool owns(const RID &p_rid) const {

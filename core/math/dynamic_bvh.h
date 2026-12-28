@@ -32,6 +32,7 @@
 
 #include "core/math/aabb.h"
 #include "core/math/simd_config.h"
+#include "core/os/prefetch.h"
 #include "core/templates/list.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/paged_allocator.h"
@@ -212,48 +213,103 @@ private:
 					(max.z >= b.min.z));
 #endif
 		}
+	};
 
-		_FORCE_INLINE_ bool intersects_convex(const Plane *p_planes, int p_plane_count, const Vector3 *p_points, int p_point_count) const {
-			Vector3 half_extents = (max - min) * 0.5;
-			Vector3 ofs = min + half_extents;
+	// Same results as `AABB::intersects_convex_shape()`, but everything that doesn't depend on the volume is calculated only once.
+	class ConvexShape {
+#ifdef MATH_SSE2
+		struct PlaneGroup {
+			float normal[3][4];
+			float d[4];
+			float extents_sign[3][4]; // To get the corner of the volume that is the furthest behind the plane.
+		};
 
-			for (int i = 0; i < p_plane_count; i++) {
-				const Plane &p = p_planes[i];
-				Vector3 point(
-						(p.normal.x > 0) ? -half_extents.x : half_extents.x,
-						(p.normal.y > 0) ? -half_extents.y : half_extents.y,
-						(p.normal.z > 0) ? -half_extents.z : half_extents.z);
-				point += ofs;
-				if (p.is_point_over(point)) {
+		LocalVector<PlaneGroup> plane_groups;
+		__m128 points_min;
+		__m128 points_max;
+		bool has_points = false;
+
+	public:
+		_FORCE_INLINE_ bool intersects(const Volume &p_volume) const {
+			const __m128 min_and_max_x = p_volume._load_min_and_max_x();
+			const __m128 size = _mm_sub_ps(Volume::_get_max(min_and_max_x, p_volume._load_max_yz()), min_and_max_x);
+			const __m128 half_extents = _mm_mul_ps(size, _mm_set1_ps(0.5f));
+			const __m128 center = _mm_add_ps(min_and_max_x, half_extents);
+
+			// Check if all the points are fully separated from the volume on an axis.
+			const __m128 separated = _mm_or_ps(_mm_cmpgt_ps(points_min, _mm_add_ps(center, half_extents)), _mm_cmplt_ps(points_max, _mm_sub_ps(center, half_extents)));
+			if (!has_points || (_mm_movemask_ps(separated) & 7)) {
+				return false;
+			}
+
+			const __m128 half_extents_x = _mm_shuffle_ps(half_extents, half_extents, _MM_SHUFFLE(0, 0, 0, 0));
+			const __m128 half_extents_y = _mm_shuffle_ps(half_extents, half_extents, _MM_SHUFFLE(1, 1, 1, 1));
+			const __m128 half_extents_z = _mm_shuffle_ps(half_extents, half_extents, _MM_SHUFFLE(2, 2, 2, 2));
+			const __m128 center_x = _mm_shuffle_ps(center, center, _MM_SHUFFLE(0, 0, 0, 0));
+			const __m128 center_y = _mm_shuffle_ps(center, center, _MM_SHUFFLE(1, 1, 1, 1));
+			const __m128 center_z = _mm_shuffle_ps(center, center, _MM_SHUFFLE(2, 2, 2, 2));
+			for (const PlaneGroup &group : plane_groups) {
+				const __m128 x = _mm_mul_ps(_mm_loadu_ps(group.normal[0]), _mm_add_ps(_mm_xor_ps(half_extents_x, _mm_loadu_ps(group.extents_sign[0])), center_x));
+				const __m128 y = _mm_mul_ps(_mm_loadu_ps(group.normal[1]), _mm_add_ps(_mm_xor_ps(half_extents_y, _mm_loadu_ps(group.extents_sign[1])), center_y));
+				const __m128 z = _mm_mul_ps(_mm_loadu_ps(group.normal[2]), _mm_add_ps(_mm_xor_ps(half_extents_z, _mm_loadu_ps(group.extents_sign[2])), center_z));
+				if (_mm_movemask_ps(_mm_cmpgt_ps(_mm_add_ps(_mm_add_ps(x, y), z), _mm_loadu_ps(group.d)))) {
 					return false;
 				}
 			}
-
-			// Make sure all points in the shape aren't fully separated from the AABB on
-			// each axis.
-			int bad_point_counts_positive[3] = { 0 };
-			int bad_point_counts_negative[3] = { 0 };
-
-			for (int k = 0; k < 3; k++) {
-				for (int i = 0; i < p_point_count; i++) {
-					if (p_points[i].coord[k] > ofs.coord[k] + half_extents.coord[k]) {
-						bad_point_counts_positive[k]++;
-					}
-					if (p_points[i].coord[k] < ofs.coord[k] - half_extents.coord[k]) {
-						bad_point_counts_negative[k]++;
-					}
-				}
-
-				if (bad_point_counts_negative[k] == p_point_count) {
-					return false;
-				}
-				if (bad_point_counts_positive[k] == p_point_count) {
-					return false;
-				}
-			}
-
 			return true;
 		}
+
+		ConvexShape(const Plane *p_planes, int p_plane_count, const Vector3 *p_points, int p_point_count) {
+			const float inf = (float)Math::INF;
+			plane_groups.reserve((p_plane_count + 3) / 4);
+			for (int i = 0; i < p_plane_count; i += 4) {
+				PlaneGroup group;
+				for (int j = 0; j < 4; j++) {
+					// No point is over the unused planes.
+					const Plane plane = i + j < p_plane_count ? p_planes[i + j] : Plane(0, 0, 0, inf);
+					for (int k = 0; k < 3; k++) {
+						group.normal[k][j] = plane.normal[k];
+						group.extents_sign[k][j] = plane.normal[k] > 0 ? -0.0f : 0.0f;
+					}
+					group.d[j] = plane.d;
+				}
+				plane_groups.push_back(group);
+			}
+
+			float bounds_min[4] = { inf, inf, inf, 0.0f };
+			float bounds_max[4] = { -inf, -inf, -inf, 0.0f };
+			for (int i = 0; i < p_point_count; i++) {
+				for (int j = 0; j < 3; j++) {
+					const float value = p_points[i].coord[j];
+					if (Math::is_nan(value)) {
+						// Never separated from the volume.
+						bounds_min[j] = -inf;
+						bounds_max[j] = inf;
+					} else {
+						bounds_min[j] = MIN(bounds_min[j], value);
+						bounds_max[j] = MAX(bounds_max[j], value);
+					}
+				}
+			}
+			points_min = _mm_loadu_ps(bounds_min);
+			points_max = _mm_loadu_ps(bounds_max);
+			has_points = p_point_count > 0;
+		}
+#else
+		const Plane *planes = nullptr;
+		int plane_count = 0;
+		const Vector3 *points = nullptr;
+		int point_count = 0;
+
+	public:
+		_FORCE_INLINE_ bool intersects(const Volume &p_volume) const {
+			return AABB(p_volume.min, p_volume.max - p_volume.min).intersects_convex_shape(planes, plane_count, points, point_count);
+		}
+
+		ConvexShape(const Plane *p_planes, int p_plane_count, const Vector3 *p_points, int p_point_count) :
+				planes(p_planes), plane_count(p_plane_count), points(p_points), point_count(p_point_count) {
+		}
+#endif
 	};
 
 	struct Node {
@@ -406,6 +462,10 @@ void DynamicBVH::aabb_query(const AABB &p_box, QueryResult &r_result) {
 	volume.min = p_box.position;
 	volume.max = p_box.position + p_box.size;
 
+	if (!(bvh_root->volume.intersects(volume))) {
+		return;
+	}
+
 	const Node **alloca_stack = (const Node **)alloca(ALLOCA_STACK_SIZE * sizeof(const Node *));
 	const Node **stack = alloca_stack;
 	stack[0] = bvh_root;
@@ -414,28 +474,34 @@ void DynamicBVH::aabb_query(const AABB &p_box, QueryResult &r_result) {
 
 	LocalVector<const Node *> aux_stack; //only used in rare occasions when you run out of alloca memory because tree is too unbalanced. Should correct itself over time.
 
+	// The stack only has nodes that intersect. Both children are checked at the same time, so the processor can load them at once.
 	do {
 		depth--;
 		const Node *n = stack[depth];
-		if (n->volume.intersects(volume)) {
-			if (n->is_internal()) {
-				if (depth > threshold) {
-					if (aux_stack.is_empty()) {
-						aux_stack.resize(ALLOCA_STACK_SIZE * 2);
-						memcpy(aux_stack.ptr(), alloca_stack, ALLOCA_STACK_SIZE * sizeof(const Node *));
-						alloca_stack = nullptr;
-					} else {
-						aux_stack.resize(aux_stack.size() * 2);
-					}
-					stack = aux_stack.ptr();
-					threshold = aux_stack.size() - 2;
+		if (n->is_internal()) {
+			if (depth > threshold) {
+				if (aux_stack.is_empty()) {
+					aux_stack.resize(ALLOCA_STACK_SIZE * 2);
+					memcpy(aux_stack.ptr(), alloca_stack, ALLOCA_STACK_SIZE * sizeof(const Node *));
+					alloca_stack = nullptr;
+				} else {
+					aux_stack.resize(aux_stack.size() * 2);
 				}
-				stack[depth++] = n->children[0];
-				stack[depth++] = n->children[1];
-			} else {
-				if (r_result(n->data)) {
-					return;
-				}
+				stack = aux_stack.ptr();
+				threshold = aux_stack.size() - 2;
+			}
+			const Node *child_0 = n->children[0];
+			const Node *child_1 = n->children[1];
+			prefetch_read(child_1);
+			if (child_0->volume.intersects(volume)) {
+				stack[depth++] = child_0;
+			}
+			if (child_1->volume.intersects(volume)) {
+				stack[depth++] = child_1;
+			}
+		} else {
+			if (r_result(n->data)) {
+				return;
 			}
 		}
 	} while (depth > 0);
@@ -459,6 +525,12 @@ void DynamicBVH::convex_query(const Plane *p_planes, int p_plane_count, const Ve
 		}
 	}
 
+	const ConvexShape shape(p_planes, p_plane_count, p_points, p_point_count);
+
+	if (!(bvh_root->volume.intersects(volume) && shape.intersects(bvh_root->volume))) {
+		return;
+	}
+
 	const Node **alloca_stack = (const Node **)alloca(ALLOCA_STACK_SIZE * sizeof(const Node *));
 	const Node **stack = alloca_stack;
 	stack[0] = bvh_root;
@@ -467,28 +539,34 @@ void DynamicBVH::convex_query(const Plane *p_planes, int p_plane_count, const Ve
 
 	LocalVector<const Node *> aux_stack; //only used in rare occasions when you run out of alloca memory because tree is too unbalanced. Should correct itself over time.
 
+	// The stack only has nodes that intersect. Both children are checked at the same time, so the processor can load them at once.
 	do {
 		depth--;
 		const Node *n = stack[depth];
-		if (n->volume.intersects(volume) && n->volume.intersects_convex(p_planes, p_plane_count, p_points, p_point_count)) {
-			if (n->is_internal()) {
-				if (depth > threshold) {
-					if (aux_stack.is_empty()) {
-						aux_stack.resize(ALLOCA_STACK_SIZE * 2);
-						memcpy(aux_stack.ptr(), alloca_stack, ALLOCA_STACK_SIZE * sizeof(const Node *));
-						alloca_stack = nullptr;
-					} else {
-						aux_stack.resize(aux_stack.size() * 2);
-					}
-					stack = aux_stack.ptr();
-					threshold = aux_stack.size() - 2;
+		if (n->is_internal()) {
+			if (depth > threshold) {
+				if (aux_stack.is_empty()) {
+					aux_stack.resize(ALLOCA_STACK_SIZE * 2);
+					memcpy(aux_stack.ptr(), alloca_stack, ALLOCA_STACK_SIZE * sizeof(const Node *));
+					alloca_stack = nullptr;
+				} else {
+					aux_stack.resize(aux_stack.size() * 2);
 				}
-				stack[depth++] = n->children[0];
-				stack[depth++] = n->children[1];
-			} else {
-				if (r_result(n->data)) {
-					return;
-				}
+				stack = aux_stack.ptr();
+				threshold = aux_stack.size() - 2;
+			}
+			const Node *child_0 = n->children[0];
+			const Node *child_1 = n->children[1];
+			prefetch_read(child_1);
+			if (child_0->volume.intersects(volume) && shape.intersects(child_0->volume)) {
+				stack[depth++] = child_0;
+			}
+			if (child_1->volume.intersects(volume) && shape.intersects(child_1->volume)) {
+				stack[depth++] = child_1;
+			}
+		} else {
+			if (r_result(n->data)) {
+				return;
 			}
 		}
 	} while (depth > 0);

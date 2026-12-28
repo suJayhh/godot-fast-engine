@@ -273,6 +273,160 @@ public:
 		}
 	};
 
+	// The bounds of consecutive instances, to check all of them at once.
+	// The results are masks with a bit for each instance, and they are the same as the ones of checking them separately.
+	class InstanceBoundsGroup {
+	public:
+		static constexpr uint32_t MAX_SIZE = 16;
+
+	private:
+		const InstanceBounds *instances = nullptr;
+		uint32_t size = 0;
+#ifdef MATH_SSE2
+		static constexpr uint32_t VECTOR_COUNT = MAX_SIZE / 4;
+		// In the same order as `InstanceBounds::bounds`.
+		__m128 bounds[6][VECTOR_COUNT];
+#endif
+
+	public:
+		_FORCE_INLINE_ uint32_t get_mask() const { return (uint32_t(1) << size) - 1; }
+
+		// Keeps the pointer, the instances have to be consecutive in memory.
+		InstanceBoundsGroup(const InstanceBounds *p_instances, uint32_t p_size) :
+				instances(p_instances), size(p_size) {
+			DEV_ASSERT(size > 0 && size <= MAX_SIZE);
+#ifdef MATH_SSE2
+			for (uint32_t i = 0; i < VECTOR_COUNT; i++) {
+				// Repeat the last one when there are fewer instances, the mask removes them from the results.
+				const float *instance_bounds[4];
+				for (uint32_t j = 0; j < 4; j++) {
+					instance_bounds[j] = instances[MIN(i * 4 + j, size - 1)].bounds;
+				}
+
+				__m128 min_x = _mm_loadu_ps(instance_bounds[0]);
+				__m128 min_y = _mm_loadu_ps(instance_bounds[1]);
+				__m128 min_z = _mm_loadu_ps(instance_bounds[2]);
+				__m128 max_x = _mm_loadu_ps(instance_bounds[3]);
+				_MM_TRANSPOSE4_PS(min_x, min_y, min_z, max_x);
+
+				const __m128 a = _mm_loadu_ps(instance_bounds[0] + 2);
+				const __m128 b = _mm_loadu_ps(instance_bounds[1] + 2);
+				const __m128 c = _mm_loadu_ps(instance_bounds[2] + 2);
+				const __m128 d = _mm_loadu_ps(instance_bounds[3] + 2);
+				const __m128 max_yz_ab = _mm_unpackhi_ps(a, b);
+				const __m128 max_yz_cd = _mm_unpackhi_ps(c, d);
+
+				bounds[0][i] = min_x;
+				bounds[1][i] = min_y;
+				bounds[2][i] = min_z;
+				bounds[3][i] = max_x;
+				bounds[4][i] = _mm_movelh_ps(max_yz_ab, max_yz_cd);
+				bounds[5][i] = _mm_movehl_ps(max_yz_cd, max_yz_ab);
+			}
+#endif
+		}
+
+		uint32_t get_in_frustum(const Frustum &p_frustum) const {
+#ifdef MATH_SSE2
+			const __m128 zero = _mm_setzero_ps();
+			__m128 outside[VECTOR_COUNT] = { zero, zero, zero, zero };
+
+			for (uint32_t i = 0; i < p_frustum.plane_count; i++) {
+				const Plane &plane = p_frustum.planes_ptr[i];
+				const PlaneSign &plane_sign = p_frustum.plane_signs_ptr[i];
+				const __m128 normal_x = _mm_set1_ps(plane.normal.x);
+				const __m128 normal_y = _mm_set1_ps(plane.normal.y);
+				const __m128 normal_z = _mm_set1_ps(plane.normal.z);
+				const __m128 plane_d = _mm_set1_ps(plane.d);
+				const __m128 *x = bounds[plane_sign.signs[0]];
+				const __m128 *y = bounds[plane_sign.signs[1]];
+				const __m128 *z = bounds[plane_sign.signs[2]];
+
+				for (uint32_t j = 0; j < VECTOR_COUNT; j++) {
+					const __m128 dot = _mm_add_ps(_mm_add_ps(_mm_mul_ps(normal_x, x[j]), _mm_mul_ps(normal_y, y[j])), _mm_mul_ps(normal_z, z[j]));
+					outside[j] = _mm_or_ps(outside[j], _mm_cmpge_ps(_mm_sub_ps(dot, plane_d), zero));
+				}
+			}
+
+			return ~_get_vectors_mask(outside) & get_mask();
+#else
+			uint32_t mask = 0;
+			for (uint32_t i = 0; i < size; i++) {
+				if (instances[i].in_frustum(p_frustum)) {
+					mask |= uint32_t(1) << i;
+				}
+			}
+			return mask;
+#endif
+		}
+
+		// The instances of `p_mask` that aren't completely over any of the planes.
+		uint32_t get_not_over_planes(uint32_t p_mask, const Plane *p_planes, uint32_t p_plane_count) const {
+#ifdef MATH_SSE2
+			// The operations are the same as in `AABB::project_range_in_plane()`.
+			const __m128 half = _mm_set1_ps(0.5f);
+			const __m128 zero = _mm_setzero_ps();
+			__m128 half_extents[3][VECTOR_COUNT];
+			__m128 center[3][VECTOR_COUNT];
+			for (uint32_t i = 0; i < 3; i++) {
+				for (uint32_t j = 0; j < VECTOR_COUNT; j++) {
+					half_extents[i][j] = _mm_mul_ps(_mm_sub_ps(bounds[i + 3][j], bounds[i][j]), half);
+					center[i][j] = _mm_add_ps(bounds[i][j], half_extents[i][j]);
+				}
+			}
+
+			__m128 over[VECTOR_COUNT] = { zero, zero, zero, zero };
+			for (uint32_t i = 0; i < p_plane_count; i++) {
+				const Plane &plane = p_planes[i];
+				const __m128 normal_x = _mm_set1_ps(plane.normal.x);
+				const __m128 normal_y = _mm_set1_ps(plane.normal.y);
+				const __m128 normal_z = _mm_set1_ps(plane.normal.z);
+				const __m128 normal_abs_x = _mm_set1_ps(Math::abs(plane.normal.x));
+				const __m128 normal_abs_y = _mm_set1_ps(Math::abs(plane.normal.y));
+				const __m128 normal_abs_z = _mm_set1_ps(Math::abs(plane.normal.z));
+				const __m128 plane_d = _mm_set1_ps(plane.d);
+
+				for (uint32_t j = 0; j < VECTOR_COUNT; j++) {
+					const __m128 length = _mm_add_ps(_mm_add_ps(_mm_mul_ps(normal_abs_x, half_extents[0][j]), _mm_mul_ps(normal_abs_y, half_extents[1][j])), _mm_mul_ps(normal_abs_z, half_extents[2][j]));
+					const __m128 dot = _mm_add_ps(_mm_add_ps(_mm_mul_ps(normal_x, center[0][j]), _mm_mul_ps(normal_y, center[1][j])), _mm_mul_ps(normal_z, center[2][j]));
+					over[j] = _mm_or_ps(over[j], _mm_cmpgt_ps(_mm_sub_ps(_mm_sub_ps(dot, plane_d), length), zero));
+				}
+			}
+
+			return ~_get_vectors_mask(over) & p_mask;
+#else
+			for (uint32_t i = 0; i < size; i++) {
+				if (!((p_mask >> i) & 1)) {
+					continue;
+				}
+				const real_t *b = instances[i].bounds;
+				const Vector3 min(b[0], b[1], b[2]);
+				const AABB aabb(min, Vector3(b[3], b[4], b[5]) - min);
+				for (uint32_t j = 0; j < p_plane_count; j++) {
+					real_t range_min, range_max;
+					aabb.project_range_in_plane(p_planes[j], range_min, range_max);
+					if (range_min > 0.0f) {
+						p_mask &= ~(uint32_t(1) << i);
+						break;
+					}
+				}
+			}
+			return p_mask;
+#endif
+		}
+
+#ifdef MATH_SSE2
+	private:
+		static _FORCE_INLINE_ uint32_t _get_vectors_mask(const __m128 *p_vectors) {
+			uint32_t mask = 0;
+			for (uint32_t i = 0; i < VECTOR_COUNT; i++) {
+				mask |= uint32_t(_mm_movemask_ps(p_vectors[i])) << (i * 4);
+			}
+			return mask;
+		}
+#endif
+	};
+
 	struct InstanceVisibilityNotifierData;
 
 	struct InstanceData {
@@ -379,10 +533,12 @@ public:
 		// The instances that must not be culled make the bounds of their group infinite.
 		static constexpr uint32_t INSTANCE_GROUP_SHIFT = 4;
 		static constexpr uint32_t INSTANCE_GROUP_SIZE = 1 << INSTANCE_GROUP_SHIFT;
+		static_assert(INSTANCE_GROUP_SIZE <= InstanceBoundsGroup::MAX_SIZE);
 
 		struct InstanceGroup {
 			InstanceBounds bounds;
 			bool dirty = true;
+			bool ignores_culling = false; // Whether any of the instances does.
 		};
 
 		LocalVector<InstanceGroup> instance_groups;
@@ -584,6 +740,8 @@ public:
 
 		//aabb stuff
 		bool update_aabb;
+		bool update_base_aabb = true; // Also set when the AABB can change because of something other than the transform.
+		uint64_t skeleton_aabb_update_count = 0;
 		bool update_dependencies;
 
 		SelfList<Instance> update_item;
@@ -735,7 +893,7 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
-	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false) const;
+	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_only_transform_changed = false) const;
 
 	struct InstanceGeometryData : public InstanceBaseData {
 		RenderGeometryInstance *geometry_instance = nullptr;
@@ -1284,7 +1442,8 @@ public:
 	struct VisibleInstanceGroup {
 		static constexpr uint64_t IN_CAMERA = 1 << 0;
 		static constexpr uint64_t IN_SDFGI = 1 << 1;
-		static constexpr uint32_t SHADOWS_SHIFT = 2; // One bit for each cascade of each light.
+		static constexpr uint64_t IGNORES_CULLING = 1 << 2;
+		static constexpr uint32_t SHADOWS_SHIFT = 3; // One bit for each cascade of each light.
 		static_assert(SHADOWS_SHIFT + RendererSceneRender::MAX_DIRECTIONAL_LIGHTS * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES <= 64);
 
 		uint64_t tests = 0;

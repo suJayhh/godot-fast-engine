@@ -30,6 +30,8 @@
 
 #include "rendering_device_graph.h"
 
+#include "core/os/prefetch.h"
+
 #define PRINT_RENDER_GRAPH 0
 #define FORCE_FULL_ACCESS_BITS 0
 #define PRINT_RESOURCE_TRACKER_TOTAL 0
@@ -316,14 +318,18 @@ RenderingDeviceGraph::DrawListInstruction *RenderingDeviceGraph::_allocate_draw_
 	uint32_t draw_list_data_offset = draw_instruction_list.data.size();
 	draw_list_data_offset = GRAPH_ALIGN(draw_list_data_offset);
 	draw_instruction_list.data.resize(draw_list_data_offset + p_instruction_size);
-	return reinterpret_cast<DrawListInstruction *>(&draw_instruction_list.data[draw_list_data_offset]);
+	DrawListInstruction *instruction = reinterpret_cast<DrawListInstruction *>(&draw_instruction_list.data[draw_list_data_offset]);
+	instruction->instruction_size = GRAPH_ALIGN(p_instruction_size);
+	return instruction;
 }
 
 RenderingDeviceGraph::ComputeListInstruction *RenderingDeviceGraph::_allocate_compute_list_instruction(uint32_t p_instruction_size) {
 	uint32_t compute_list_data_offset = compute_instruction_list.data.size();
 	compute_list_data_offset = GRAPH_ALIGN(compute_list_data_offset);
 	compute_instruction_list.data.resize(compute_list_data_offset + p_instruction_size);
-	return reinterpret_cast<ComputeListInstruction *>(&compute_instruction_list.data[compute_list_data_offset]);
+	ComputeListInstruction *instruction = reinterpret_cast<ComputeListInstruction *>(&compute_instruction_list.data[compute_list_data_offset]);
+	instruction->instruction_size = GRAPH_ALIGN(p_instruction_size);
+	return instruction;
 }
 
 void RenderingDeviceGraph::_check_discardable_attachment_dependency(ResourceTracker *p_resource_tracker, int32_t p_previous_command_index, int32_t p_command_index) {
@@ -403,7 +409,14 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		_add_adjacent_command(command_synchronization_index, p_command_index, r_command);
 	}
 
+	constexpr uint32_t PREFETCH_DISTANCE = 4;
 	for (uint32_t i = 0; i < p_resource_count; i++) {
+		if (i + PREFETCH_DISTANCE < p_resource_count) {
+			// The part before these members was used recently.
+			prefetch_read(&p_resource_trackers[i + PREFETCH_DISTANCE]->usage_access);
+			prefetch_read(&p_resource_trackers[i + PREFETCH_DISTANCE]->texture_slice_or_dirty_rect);
+		}
+
 		ResourceTracker *resource_tracker = p_resource_trackers[i];
 		DEV_ASSERT(resource_tracker != nullptr);
 
@@ -838,51 +851,70 @@ void RenderingDeviceGraph::_run_raytracing_list_command(RDD::CommandBufferID p_c
 	}
 }
 
+// The identifiers of the driver are usually pointers. Nothing bad happens if they aren't.
+template <typename T>
+static _FORCE_INLINE_ void _prefetch_driver_object(T p_id) {
+	prefetch_read(reinterpret_cast<const void *>(uintptr_t(p_id.id)));
+}
+
+static _FORCE_INLINE_ void _prefetch_uniform_sets(const RDD::UniformSetID *p_uniform_sets, uint32_t p_count) {
+	for (uint32_t i = 0; i < p_count; i++) {
+		_prefetch_driver_object(p_uniform_sets[i]);
+	}
+}
+
+// The objects of the driver are in random places of the memory, so they're loaded this many bytes of instructions in advance.
+static constexpr uint32_t INSTRUCTION_PREFETCH_DISTANCE = 512;
+
 void RenderingDeviceGraph::_run_compute_list_command(RDD::CommandBufferID p_command_buffer, const uint8_t *p_instruction_data, uint32_t p_instruction_data_size) {
+	uint32_t prefetch_cursor = 0;
+
 	uint32_t instruction_data_cursor = 0;
 	while (instruction_data_cursor < p_instruction_data_size) {
 		DEV_ASSERT((instruction_data_cursor + sizeof(ComputeListInstruction)) <= p_instruction_data_size);
+
+		while (prefetch_cursor < p_instruction_data_size && prefetch_cursor < instruction_data_cursor + INSTRUCTION_PREFETCH_DISTANCE) {
+			const ComputeListInstruction *upcoming_instruction = reinterpret_cast<const ComputeListInstruction *>(&p_instruction_data[prefetch_cursor]);
+			if (upcoming_instruction->type == ComputeListInstruction::TYPE_BIND_UNIFORM_SETS) {
+				const ComputeListBindUniformSetsInstruction *bind_uniform_sets_instruction = static_cast<const ComputeListBindUniformSetsInstruction *>(upcoming_instruction);
+				_prefetch_uniform_sets(bind_uniform_sets_instruction->uniform_set_ids(), bind_uniform_sets_instruction->set_count);
+			}
+			prefetch_cursor += upcoming_instruction->instruction_size;
+		}
 
 		const ComputeListInstruction *instruction = reinterpret_cast<const ComputeListInstruction *>(&p_instruction_data[instruction_data_cursor]);
 		switch (instruction->type) {
 			case ComputeListInstruction::TYPE_BIND_PIPELINE: {
 				const ComputeListBindPipelineInstruction *bind_pipeline_instruction = reinterpret_cast<const ComputeListBindPipelineInstruction *>(instruction);
 				driver->command_bind_compute_pipeline(p_command_buffer, bind_pipeline_instruction->pipeline);
-				instruction_data_cursor += sizeof(ComputeListBindPipelineInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_BIND_UNIFORM_SETS: {
 				const ComputeListBindUniformSetsInstruction *bind_uniform_sets_instruction = reinterpret_cast<const ComputeListBindUniformSetsInstruction *>(instruction);
 				driver->command_bind_compute_uniform_sets(p_command_buffer, VectorView<RDD::UniformSetID>(bind_uniform_sets_instruction->uniform_set_ids(), bind_uniform_sets_instruction->set_count), bind_uniform_sets_instruction->shader, bind_uniform_sets_instruction->first_set_index, bind_uniform_sets_instruction->set_count, bind_uniform_sets_instruction->dynamic_offsets_mask);
-				instruction_data_cursor += sizeof(ComputeListBindUniformSetsInstruction) + sizeof(RDD::UniformSetID) * bind_uniform_sets_instruction->set_count;
 			} break;
 			case ComputeListInstruction::TYPE_DISPATCH: {
 				const ComputeListDispatchInstruction *dispatch_instruction = reinterpret_cast<const ComputeListDispatchInstruction *>(instruction);
 				driver->command_compute_dispatch(p_command_buffer, dispatch_instruction->x_groups, dispatch_instruction->y_groups, dispatch_instruction->z_groups);
-				instruction_data_cursor += sizeof(ComputeListDispatchInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_DISPATCH_INDIRECT: {
 				const ComputeListDispatchIndirectInstruction *dispatch_indirect_instruction = reinterpret_cast<const ComputeListDispatchIndirectInstruction *>(instruction);
 				driver->command_compute_dispatch_indirect(p_command_buffer, dispatch_indirect_instruction->buffer, dispatch_indirect_instruction->offset);
-				instruction_data_cursor += sizeof(ComputeListDispatchIndirectInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_SET_PUSH_CONSTANT: {
 				const ComputeListSetPushConstantInstruction *set_push_constant_instruction = reinterpret_cast<const ComputeListSetPushConstantInstruction *>(instruction);
 				const VectorView push_constant_data_view(reinterpret_cast<const uint32_t *>(set_push_constant_instruction->data()), set_push_constant_instruction->size / sizeof(uint32_t));
 				driver->command_bind_push_constants(p_command_buffer, set_push_constant_instruction->shader, 0, push_constant_data_view);
-				instruction_data_cursor += sizeof(ComputeListSetPushConstantInstruction);
-				instruction_data_cursor += set_push_constant_instruction->size;
 			} break;
 			case ComputeListInstruction::TYPE_UNIFORM_SET_PREPARE_FOR_USE: {
 				const ComputeListUniformSetPrepareForUseInstruction *uniform_set_prepare_for_use_instruction = reinterpret_cast<const ComputeListUniformSetPrepareForUseInstruction *>(instruction);
 				driver->command_uniform_set_prepare_for_use(p_command_buffer, uniform_set_prepare_for_use_instruction->uniform_set, uniform_set_prepare_for_use_instruction->shader, uniform_set_prepare_for_use_instruction->set_index);
-				instruction_data_cursor += sizeof(ComputeListUniformSetPrepareForUseInstruction);
 			} break;
 			default:
 				DEV_ASSERT(false && "Unknown compute list instruction type.");
 				return;
 		}
 
-		instruction_data_cursor = GRAPH_ALIGN(instruction_data_cursor);
+		instruction_data_cursor += instruction->instruction_size;
 	}
 }
 
@@ -922,116 +954,122 @@ void RenderingDeviceGraph::_get_draw_list_render_pass_and_framebuffer(const Reco
 static uint32_t draw_list_total_size = 0;
 #endif
 
+void RenderingDeviceGraph::_prefetch_draw_list_instruction(const DrawListInstruction *p_instruction) {
+	switch (p_instruction->type) {
+		case DrawListInstruction::TYPE_BIND_INDEX_BUFFER: {
+			_prefetch_driver_object(static_cast<const DrawListBindIndexBufferInstruction *>(p_instruction)->buffer);
+		} break;
+		case DrawListInstruction::TYPE_BIND_UNIFORM_SETS: {
+			const DrawListBindUniformSetsInstruction *instruction = static_cast<const DrawListBindUniformSetsInstruction *>(p_instruction);
+			_prefetch_uniform_sets(instruction->uniform_set_ids(), instruction->set_count);
+		} break;
+		case DrawListInstruction::TYPE_BIND_VERTEX_BUFFERS: {
+			const DrawListBindVertexBuffersInstruction *instruction = static_cast<const DrawListBindVertexBuffersInstruction *>(p_instruction);
+			for (uint32_t i = 0; i < instruction->vertex_buffers_count; i++) {
+				_prefetch_driver_object(instruction->vertex_buffers()[i]);
+			}
+		} break;
+		default:
+			break;
+	}
+}
+
 void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command_buffer, const uint8_t *p_instruction_data, uint32_t p_instruction_data_size) {
 #if PRINT_DRAW_LIST_STATS
 	draw_list_total_size += p_instruction_data_size;
 #endif
 
+	uint32_t prefetch_cursor = 0;
+
 	uint32_t instruction_data_cursor = 0;
 	while (instruction_data_cursor < p_instruction_data_size) {
 		DEV_ASSERT((instruction_data_cursor + sizeof(DrawListInstruction)) <= p_instruction_data_size);
+
+		while (prefetch_cursor < p_instruction_data_size && prefetch_cursor < instruction_data_cursor + INSTRUCTION_PREFETCH_DISTANCE) {
+			const DrawListInstruction *upcoming_instruction = reinterpret_cast<const DrawListInstruction *>(&p_instruction_data[prefetch_cursor]);
+			_prefetch_draw_list_instruction(upcoming_instruction);
+			prefetch_cursor += upcoming_instruction->instruction_size;
+		}
 
 		const DrawListInstruction *instruction = reinterpret_cast<const DrawListInstruction *>(&p_instruction_data[instruction_data_cursor]);
 		switch (instruction->type) {
 			case DrawListInstruction::TYPE_BIND_INDEX_BUFFER: {
 				const DrawListBindIndexBufferInstruction *bind_index_buffer_instruction = reinterpret_cast<const DrawListBindIndexBufferInstruction *>(instruction);
 				driver->command_render_bind_index_buffer(p_command_buffer, bind_index_buffer_instruction->buffer, bind_index_buffer_instruction->format, bind_index_buffer_instruction->offset);
-				instruction_data_cursor += sizeof(DrawListBindIndexBufferInstruction);
 			} break;
 			case DrawListInstruction::TYPE_BIND_PIPELINE: {
 				const DrawListBindPipelineInstruction *bind_pipeline_instruction = reinterpret_cast<const DrawListBindPipelineInstruction *>(instruction);
 				driver->command_bind_render_pipeline(p_command_buffer, bind_pipeline_instruction->pipeline);
-				instruction_data_cursor += sizeof(DrawListBindPipelineInstruction);
 			} break;
 			case DrawListInstruction::TYPE_BIND_UNIFORM_SETS: {
 				const DrawListBindUniformSetsInstruction *bind_uniform_sets_instruction = reinterpret_cast<const DrawListBindUniformSetsInstruction *>(instruction);
 				driver->command_bind_render_uniform_sets(p_command_buffer, VectorView<RDD::UniformSetID>(bind_uniform_sets_instruction->uniform_set_ids(), bind_uniform_sets_instruction->set_count), bind_uniform_sets_instruction->shader, bind_uniform_sets_instruction->first_set_index, bind_uniform_sets_instruction->set_count, bind_uniform_sets_instruction->dynamic_offsets_mask);
-				instruction_data_cursor += sizeof(DrawListBindUniformSetsInstruction) + sizeof(RDD::UniformSetID) * bind_uniform_sets_instruction->set_count;
 			} break;
 			case DrawListInstruction::TYPE_BIND_VERTEX_BUFFERS: {
 				const DrawListBindVertexBuffersInstruction *bind_vertex_buffers_instruction = reinterpret_cast<const DrawListBindVertexBuffersInstruction *>(instruction);
 				driver->command_render_bind_vertex_buffers(p_command_buffer, bind_vertex_buffers_instruction->vertex_buffers_count, bind_vertex_buffers_instruction->vertex_buffers(), bind_vertex_buffers_instruction->vertex_buffer_offsets(), bind_vertex_buffers_instruction->dynamic_offsets_mask);
-				instruction_data_cursor += sizeof(DrawListBindVertexBuffersInstruction);
-				instruction_data_cursor += sizeof(RDD::BufferID) * bind_vertex_buffers_instruction->vertex_buffers_count;
-				instruction_data_cursor += sizeof(uint64_t) * bind_vertex_buffers_instruction->vertex_buffers_count;
 			} break;
 			case DrawListInstruction::TYPE_CLEAR_ATTACHMENTS: {
 				const DrawListClearAttachmentsInstruction *clear_attachments_instruction = reinterpret_cast<const DrawListClearAttachmentsInstruction *>(instruction);
 				const VectorView attachments_clear_view(clear_attachments_instruction->attachments_clear(), clear_attachments_instruction->attachments_clear_count);
 				const VectorView attachments_clear_rect_view(clear_attachments_instruction->attachments_clear_rect(), clear_attachments_instruction->attachments_clear_rect_count);
 				driver->command_render_clear_attachments(p_command_buffer, attachments_clear_view, attachments_clear_rect_view);
-				instruction_data_cursor += sizeof(DrawListClearAttachmentsInstruction);
-				instruction_data_cursor += sizeof(RDD::AttachmentClear) * clear_attachments_instruction->attachments_clear_count;
-				instruction_data_cursor += sizeof(Rect2i) * clear_attachments_instruction->attachments_clear_rect_count;
 			} break;
 			case DrawListInstruction::TYPE_DRAW: {
 				const DrawListDrawInstruction *draw_instruction = reinterpret_cast<const DrawListDrawInstruction *>(instruction);
 				driver->command_render_draw(p_command_buffer, draw_instruction->vertex_count, draw_instruction->instance_count, 0, 0);
-				instruction_data_cursor += sizeof(DrawListDrawInstruction);
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDEXED: {
 				const DrawListDrawIndexedInstruction *draw_indexed_instruction = reinterpret_cast<const DrawListDrawIndexedInstruction *>(instruction);
 				driver->command_render_draw_indexed(p_command_buffer, draw_indexed_instruction->index_count, draw_indexed_instruction->instance_count, draw_indexed_instruction->first_index, 0, 0);
-				instruction_data_cursor += sizeof(DrawListDrawIndexedInstruction);
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDIRECT: {
 				const DrawListDrawIndirectInstruction *draw_indirect_instruction = reinterpret_cast<const DrawListDrawIndirectInstruction *>(instruction);
 				driver->command_render_draw_indirect(p_command_buffer, draw_indirect_instruction->buffer, draw_indirect_instruction->offset, draw_indirect_instruction->draw_count, draw_indirect_instruction->stride);
-				instruction_data_cursor += sizeof(DrawListDrawIndirectInstruction);
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT: {
 				const DrawListDrawIndexedIndirectInstruction *draw_indexed_indirect_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectInstruction *>(instruction);
 				driver->command_render_draw_indexed_indirect(p_command_buffer, draw_indexed_indirect_instruction->buffer, draw_indexed_indirect_instruction->offset, draw_indexed_indirect_instruction->draw_count, draw_indexed_indirect_instruction->stride);
-				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectInstruction);
 			} break;
 			case DrawListInstruction::TYPE_EXECUTE_COMMANDS: {
 				const DrawListExecuteCommandsInstruction *execute_commands_instruction = reinterpret_cast<const DrawListExecuteCommandsInstruction *>(instruction);
 				driver->command_buffer_execute_secondary(p_command_buffer, execute_commands_instruction->command_buffer);
-				instruction_data_cursor += sizeof(DrawListExecuteCommandsInstruction);
 			} break;
 			case DrawListInstruction::TYPE_NEXT_SUBPASS: {
 				const DrawListNextSubpassInstruction *next_subpass_instruction = reinterpret_cast<const DrawListNextSubpassInstruction *>(instruction);
 				driver->command_next_render_subpass(p_command_buffer, next_subpass_instruction->command_buffer_type);
-				instruction_data_cursor += sizeof(DrawListNextSubpassInstruction);
 			} break;
 			case DrawListInstruction::TYPE_SET_BLEND_CONSTANTS: {
 				const DrawListSetBlendConstantsInstruction *set_blend_constants_instruction = reinterpret_cast<const DrawListSetBlendConstantsInstruction *>(instruction);
 				driver->command_render_set_blend_constants(p_command_buffer, set_blend_constants_instruction->color);
-				instruction_data_cursor += sizeof(DrawListSetBlendConstantsInstruction);
 			} break;
 			case DrawListInstruction::TYPE_SET_LINE_WIDTH: {
 				const DrawListSetLineWidthInstruction *set_line_width_instruction = reinterpret_cast<const DrawListSetLineWidthInstruction *>(instruction);
 				driver->command_render_set_line_width(p_command_buffer, set_line_width_instruction->width);
-				instruction_data_cursor += sizeof(DrawListSetLineWidthInstruction);
 			} break;
 			case DrawListInstruction::TYPE_SET_PUSH_CONSTANT: {
 				const DrawListSetPushConstantInstruction *set_push_constant_instruction = reinterpret_cast<const DrawListSetPushConstantInstruction *>(instruction);
 				const VectorView push_constant_data_view(reinterpret_cast<const uint32_t *>(set_push_constant_instruction->data()), set_push_constant_instruction->size / sizeof(uint32_t));
 				driver->command_bind_push_constants(p_command_buffer, set_push_constant_instruction->shader, 0, push_constant_data_view);
-				instruction_data_cursor += sizeof(DrawListSetPushConstantInstruction);
-				instruction_data_cursor += set_push_constant_instruction->size;
 			} break;
 			case DrawListInstruction::TYPE_SET_SCISSOR: {
 				const DrawListSetScissorInstruction *set_scissor_instruction = reinterpret_cast<const DrawListSetScissorInstruction *>(instruction);
 				driver->command_render_set_scissor(p_command_buffer, set_scissor_instruction->rect);
-				instruction_data_cursor += sizeof(DrawListSetScissorInstruction);
 			} break;
 			case DrawListInstruction::TYPE_SET_VIEWPORT: {
 				const DrawListSetViewportInstruction *set_viewport_instruction = reinterpret_cast<const DrawListSetViewportInstruction *>(instruction);
 				driver->command_render_set_viewport(p_command_buffer, set_viewport_instruction->rect);
-				instruction_data_cursor += sizeof(DrawListSetViewportInstruction);
 			} break;
 			case DrawListInstruction::TYPE_UNIFORM_SET_PREPARE_FOR_USE: {
 				const DrawListUniformSetPrepareForUseInstruction *uniform_set_prepare_for_use_instruction = reinterpret_cast<const DrawListUniformSetPrepareForUseInstruction *>(instruction);
 				driver->command_uniform_set_prepare_for_use(p_command_buffer, uniform_set_prepare_for_use_instruction->uniform_set, uniform_set_prepare_for_use_instruction->shader, uniform_set_prepare_for_use_instruction->set_index);
-				instruction_data_cursor += sizeof(DrawListUniformSetPrepareForUseInstruction);
 			} break;
 			default:
 				DEV_ASSERT(false && "Unknown draw list instruction type.");
 				return;
 		}
 
-		instruction_data_cursor = GRAPH_ALIGN(instruction_data_cursor);
+		instruction_data_cursor += instruction->instruction_size;
 	}
 }
 
@@ -2039,7 +2077,7 @@ void RenderingDeviceGraph::add_compute_list_bind_uniform_set(RDD::ShaderID p_sha
 	add_compute_list_bind_uniform_sets(p_shader, VectorView(&p_uniform_set, 1), set_index, 1);
 }
 
-void RenderingDeviceGraph::add_compute_list_bind_uniform_sets(RDD::ShaderID p_shader, VectorView<RDD::UniformSetID> p_uniform_sets, uint32_t p_first_set_index, uint32_t p_set_count) {
+void RenderingDeviceGraph::add_compute_list_bind_uniform_sets(RDD::ShaderID p_shader, VectorView<RDD::UniformSetID> p_uniform_sets, uint32_t p_first_set_index, uint32_t p_set_count, bool p_has_dynamic_buffers) {
 	DEV_ASSERT(p_uniform_sets.size() >= p_set_count);
 
 	uint32_t instruction_size = sizeof(ComputeListBindUniformSetsInstruction) + sizeof(RDD::UniformSetID) * p_set_count;
@@ -2048,7 +2086,8 @@ void RenderingDeviceGraph::add_compute_list_bind_uniform_sets(RDD::ShaderID p_sh
 	instruction->shader = p_shader;
 	instruction->first_set_index = p_first_set_index;
 	instruction->set_count = p_set_count;
-	instruction->dynamic_offsets_mask = driver->uniform_sets_get_dynamic_offsets(p_uniform_sets, p_shader, p_first_set_index, p_set_count);
+	DEV_ASSERT(p_has_dynamic_buffers || driver->uniform_sets_get_dynamic_offsets(p_uniform_sets, p_shader, p_first_set_index, p_set_count) == 0);
+	instruction->dynamic_offsets_mask = p_has_dynamic_buffers ? driver->uniform_sets_get_dynamic_offsets(p_uniform_sets, p_shader, p_first_set_index, p_set_count) : 0;
 
 	RDD::UniformSetID *ids = instruction->uniform_set_ids();
 	for (uint32_t i = 0; i < p_set_count; i++) {
@@ -2110,6 +2149,10 @@ void RenderingDeviceGraph::add_compute_list_usage(ResourceTracker *p_tracker, Re
 void RenderingDeviceGraph::add_compute_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
 	DEV_ASSERT(p_trackers.size() == p_usages.size());
 
+	for (uint32_t i = 1; i < p_trackers.size(); i++) {
+		prefetch_read(p_trackers[i]);
+	}
+
 	for (uint32_t i = 0; i < p_trackers.size(); i++) {
 		add_compute_list_usage(p_trackers[i], p_usages[i]);
 	}
@@ -2158,7 +2201,7 @@ void RenderingDeviceGraph::add_draw_list_bind_uniform_set(RDD::ShaderID p_shader
 	add_draw_list_bind_uniform_sets(p_shader, VectorView(&p_uniform_set, 1), set_index, 1);
 }
 
-void RenderingDeviceGraph::add_draw_list_bind_uniform_sets(RDD::ShaderID p_shader, VectorView<RDD::UniformSetID> p_uniform_sets, uint32_t p_first_index, uint32_t p_set_count) {
+void RenderingDeviceGraph::add_draw_list_bind_uniform_sets(RDD::ShaderID p_shader, VectorView<RDD::UniformSetID> p_uniform_sets, uint32_t p_first_index, uint32_t p_set_count, bool p_has_dynamic_buffers) {
 	DEV_ASSERT(p_uniform_sets.size() >= p_set_count);
 
 	uint32_t instruction_size = sizeof(DrawListBindUniformSetsInstruction) + sizeof(RDD::UniformSetID) * p_set_count;
@@ -2167,7 +2210,8 @@ void RenderingDeviceGraph::add_draw_list_bind_uniform_sets(RDD::ShaderID p_shade
 	instruction->shader = p_shader;
 	instruction->first_set_index = p_first_index;
 	instruction->set_count = p_set_count;
-	instruction->dynamic_offsets_mask = driver->uniform_sets_get_dynamic_offsets(p_uniform_sets, p_shader, p_first_index, p_set_count);
+	DEV_ASSERT(p_has_dynamic_buffers || driver->uniform_sets_get_dynamic_offsets(p_uniform_sets, p_shader, p_first_index, p_set_count) == 0);
+	instruction->dynamic_offsets_mask = p_has_dynamic_buffers ? driver->uniform_sets_get_dynamic_offsets(p_uniform_sets, p_shader, p_first_index, p_set_count) : 0;
 
 	for (uint32_t i = 0; i < p_set_count; i++) {
 		instruction->uniform_set_ids()[i] = p_uniform_sets[i];
@@ -2273,13 +2317,15 @@ void RenderingDeviceGraph::add_draw_list_set_line_width(float p_width) {
 	instruction->width = p_width;
 }
 
-void RenderingDeviceGraph::add_draw_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size) {
+uint32_t RenderingDeviceGraph::add_draw_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size) {
 	uint32_t instruction_size = sizeof(DrawListSetPushConstantInstruction) + p_data_size;
 	DrawListSetPushConstantInstruction *instruction = reinterpret_cast<DrawListSetPushConstantInstruction *>(_allocate_draw_list_instruction(instruction_size));
 	instruction->type = DrawListInstruction::TYPE_SET_PUSH_CONSTANT;
 	instruction->size = p_data_size;
 	instruction->shader = p_shader;
 	memcpy(instruction->data(), p_data, p_data_size);
+
+	return reinterpret_cast<uint8_t *>(instruction->data()) - draw_instruction_list.data.ptr();
 }
 
 void RenderingDeviceGraph::add_draw_list_set_scissor(Rect2i p_rect) {
@@ -2320,6 +2366,10 @@ void RenderingDeviceGraph::add_draw_list_usage(ResourceTracker *p_tracker, Resou
 
 void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {
 	DEV_ASSERT(p_trackers.size() == p_usages.size());
+
+	for (uint32_t i = 1; i < p_trackers.size(); i++) {
+		prefetch_read(p_trackers[i]);
+	}
 
 	for (uint32_t i = 0; i < p_trackers.size(); i++) {
 		add_draw_list_usage(p_trackers[i], p_usages[i]);
@@ -2689,7 +2739,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 		for (uint32_t i = 0; i < command_count; i++) {
 			const int32_t sorted_command_index = sorted_command_indices[i];
 			const uint32_t command_data_offset = command_data_offsets[sorted_command_index];
-			const RecordedCommand recorded_command = *reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offset]);
+			const RecordedCommand &recorded_command = *reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offset]);
 			const uint32_t next_command_level = commands_sorted[sorted_command_index].level + 1;
 			adjacency_list_index = recorded_command.adjacent_command_list_index;
 			while (adjacency_list_index >= 0) {
