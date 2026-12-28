@@ -486,7 +486,8 @@ void GodotBodyPair3D::solve(real_t p_step) {
 		return;
 	}
 
-	const real_t max_bias_av = MAX_BIAS_ROTATION / p_step;
+	// There's no limit if the time goes backwards.
+	const real_t max_bias_av = p_step > 0.0 ? MAX_BIAS_ROTATION / p_step : Math::INF;
 
 	Basis zero_basis;
 	zero_basis.set_zero();

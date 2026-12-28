@@ -240,7 +240,7 @@ struct	GJKOf
 		}
 		// -- GODOT start --
 		// If only the status is needed, it doesn't have to find the closest points to know that the shapes are separated.
-		typename eStatus::_			Evaluate(const TShape& shapearg,const Vector3& guess,bool status_only=false)
+		typename eStatus::_			Evaluate(const TShape& shapearg,const Vector3& guess,bool status_only=false,real_t separation_eps=GJK_SEPARATION_EPS)
 		// -- GODOT end --
 		{
 			U			iterations=0;
@@ -304,7 +304,7 @@ struct	GJKOf
 				const real_t	omega=vec3_dot(m_ray,w)/rl;
 				alpha=MAX(omega,alpha);
 				// -- GODOT start --
-				if(status_only&&alpha>GJK_SEPARATION_EPS)
+				if(status_only&&alpha>separation_eps)
 				{
 					return(m_status);
 				}
@@ -1159,14 +1159,17 @@ struct _FaceSupport : public _TransformSupport {
 			_TransformSupport(p_transform), local_vertices(p_face->vertex), vertices{ xform(p_face->vertex[0]), xform(p_face->vertex[1]), xform(p_face->vertex[2]) } {}
 };
 
+// Must be more than the rounding errors, these depend on how large the coordinates are.
+static _FORCE_INLINE_ real_t _get_separation_eps(const Vector3 &p_point_A, const Vector3 &p_point_B) {
+	const Vector3 size = p_point_A.abs().max(p_point_B.abs());
+	return GJK_SEPARATION_EPS + MAX(size.x, MAX(size.y, size.z)) * (real_t)1e-6;
+}
+
 template <typename TShape>
 static _FORCE_INLINE_ bool _is_separating_direction(const TShape &p_shape, const Vector3 &p_direction) {
 	const Vector3 support_A = p_shape.Support0(p_direction);
 	const Vector3 support_B = p_shape.Support1(-p_direction);
-	// Must be more than the rounding errors, these depend on how large the coordinates are.
-	const Vector3 size = support_A.abs().max(support_B.abs());
-	const real_t min_distance = GJK_SEPARATION_EPS + MAX(size.x, MAX(size.y, size.z)) * (real_t)1e-6;
-	return p_direction.dot(support_B - support_A) > min_distance;
+	return p_direction.dot(support_B - support_A) > _get_separation_eps(support_A, support_B);
 }
 
 template <typename SupportA, typename SupportB>
@@ -1188,7 +1191,7 @@ static bool _are_separated(const SupportA &p_support_A, const SupportB &p_suppor
 	}
 
 	GjkEpa2::GJKOf<TShape> gjk;
-	const bool separated = gjk.Evaluate(shape, guess, true) == GjkEpa2::GJKOf<TShape>::eStatus::Valid;
+	const bool separated = gjk.Evaluate(shape, guess, true, _get_separation_eps(p_support_A.transform.origin, p_support_B.transform.origin)) == GjkEpa2::GJKOf<TShape>::eStatus::Valid;
 	if (r_direction && separated) {
 		*r_direction = -gjk.m_ray.normalized();
 	}
