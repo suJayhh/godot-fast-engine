@@ -1529,41 +1529,228 @@ struct GodotConcavePolygonShape3D::_BVHBuildParams {
 		_FORCE_INLINE_ bool operator<(const Item &p_other) const { return center < p_other.center; }
 	};
 
-	const AABB *aabbs = nullptr;
+	struct Bounds {
+#ifdef MATH_SSE2
+		__m128 min;
+		__m128 max;
+#else
+		Vector3 min;
+		Vector3 max;
+#endif
+	};
+
+	const Bounds *bounds = nullptr;
 	const Vector3 *centers = nullptr;
 	Item *items = nullptr;
 	BVH *nodes = nullptr;
 	int32_t node_count = 0;
+
+	_FORCE_INLINE_ void get_bounds(const Item &p_item, BVH &r_node) const {
+		const Bounds &item_bounds = bounds[p_item.face_index];
+#ifdef MATH_SSE2
+		set_bounds(item_bounds.min, item_bounds.max, r_node);
+#else
+		r_node.min = item_bounds.min;
+		r_node.max = item_bounds.max;
+#endif
+	}
+
+	int merge_bounds(const Item *p_items, uint32_t p_size, BVH &r_node) const;
+
+#ifdef MATH_SSE2
+	static _FORCE_INLINE_ Vector3 to_vector3(__m128 p_vector) {
+		alignas(16) real_t values[4];
+		_mm_store_ps(values, p_vector);
+		return Vector3(values[0], values[1], values[2]);
+	}
+	static _FORCE_INLINE_ void set_bounds(__m128 p_min, __m128 p_max, BVH &r_node) {
+		r_node.min = to_vector3(p_min);
+		r_node.max = to_vector3(p_max);
+	}
+#endif
 };
 
-void GodotConcavePolygonShape3D::_build_bvh(_BVHBuildParams &p_params, uint32_t p_from, uint32_t p_size) {
+// Merges the bounds of at least 2 items, and returns the longest axis.
+// The same as using `AABB::merge_with()` with each of the items, including how the results are rounded.
+int GodotConcavePolygonShape3D::_BVHBuildParams::merge_bounds(const Item *p_items, uint32_t p_size, BVH &r_node) const {
+	AABB aabb;
+#ifdef MATH_SSE2
+	__m128 min = bounds[p_items[0].face_index].min;
+	__m128 max = bounds[p_items[0].face_index].max;
+	__m128 size = _mm_setzero_ps();
+	for (uint32_t i = 1; i < p_size; i++) {
+		const Bounds &item_bounds = bounds[p_items[i].face_index];
+		min = _mm_min_ps(min, item_bounds.min);
+		size = _mm_sub_ps(_mm_max_ps(max, item_bounds.max), min);
+		max = _mm_add_ps(size, min);
+	}
+	set_bounds(min, max, r_node);
+	aabb.size = to_vector3(size);
+#else
+	r_node.min = bounds[p_items[0].face_index].min;
+	r_node.max = bounds[p_items[0].face_index].max;
+	for (uint32_t i = 1; i < p_size; i++) {
+		const Bounds &item_bounds = bounds[p_items[i].face_index];
+		for (int j = 0; j < 3; j++) {
+			r_node.min[j] = r_node.min[j] < item_bounds.min[j] ? r_node.min[j] : item_bounds.min[j];
+			aabb.size[j] = (r_node.max[j] > item_bounds.max[j] ? r_node.max[j] : item_bounds.max[j]) - r_node.min[j];
+			r_node.max[j] = aabb.size[j] + r_node.min[j];
+		}
+	}
+#endif
+	return aabb.get_longest_axis_index();
+}
+
+// Sorts exactly like `SortArray`, also when it comes to the order of equal items, but it avoids most of the
+// branches that can't be predicted. The order matters, since it decides in which order the faces are tested.
+struct _BVHItemSorter {
+	template <typename T>
+	static int64_t partition(T *p_items, int64_t p_first, int64_t p_last, real_t p_pivot) {
+		// Finds which items are on the wrong side for a block at each end, and then swaps them in pairs.
+		constexpr int BLOCK_SIZE = 64;
+		uint8_t first_offsets[BLOCK_SIZE];
+		uint8_t last_offsets[BLOCK_SIZE];
+		int first_count = 0;
+		int last_count = 0;
+		int first_start = 0;
+		int last_start = 0;
+
+		while (p_last - p_first >= 2 * BLOCK_SIZE) {
+			if (first_count == 0) {
+				first_start = 0;
+				for (int i = 0; i < BLOCK_SIZE; i++) {
+					first_offsets[first_count] = i;
+					first_count += !(p_items[p_first + i].center < p_pivot);
+				}
+			}
+			if (last_count == 0) {
+				last_start = 0;
+				for (int i = 0; i < BLOCK_SIZE; i++) {
+					last_offsets[last_count] = i;
+					last_count += !(p_pivot < p_items[p_last - 1 - i].center);
+				}
+			}
+
+			const int swap_count = MIN(first_count, last_count);
+			for (int i = 0; i < swap_count; i++) {
+				SWAP(p_items[p_first + first_offsets[first_start + i]], p_items[p_last - 1 - last_offsets[last_start + i]]);
+			}
+			first_count -= swap_count;
+			last_count -= swap_count;
+			first_start += swap_count;
+			last_start += swap_count;
+			if (first_count == 0) {
+				p_first += BLOCK_SIZE;
+			}
+			if (last_count == 0) {
+				p_last -= BLOCK_SIZE;
+			}
+		}
+
+		// At most one of the ends can still have items to swap.
+		if (first_count > 0) {
+			p_first += first_offsets[first_start];
+		}
+		if (last_count > 0) {
+			p_last -= last_offsets[last_start];
+		}
+
+		while (true) {
+			while (p_items[p_first].center < p_pivot) {
+				p_first++;
+			}
+			p_last--;
+			while (p_pivot < p_items[p_last].center) {
+				p_last--;
+			}
+			if (p_first >= p_last) {
+				return p_first;
+			}
+			SWAP(p_items[p_first], p_items[p_last]);
+			p_first++;
+		}
+	}
+
+	// Stable, like an insertion sort.
+	template <typename T>
+	static void sort_few(T *p_items, int p_size) {
+		T items[MAX_FEW];
+		int positions[MAX_FEW];
+		for (int i = 0; i < p_size; i++) {
+			items[i] = p_items[i];
+			int position = 0;
+			for (int j = 0; j < i; j++) {
+				const int is_less = items[i].center < items[j].center;
+				positions[j] += is_less;
+				position += 1 - is_less;
+			}
+			positions[i] = position;
+		}
+		for (int i = 0; i < p_size; i++) {
+			p_items[positions[i]] = items[i];
+		}
+	}
+
+	template <typename T>
+	static void sort_range(const SortArray<T> &p_sorter, T *p_items, int64_t p_first, int64_t p_last, int64_t p_max_depth) {
+		while (p_last - p_first > MAX_FEW) {
+			if (p_max_depth == 0) {
+				p_sorter.partial_sort(p_first, p_last, p_last, p_items);
+				return;
+			}
+			p_max_depth--;
+
+			const int64_t pivot = p_sorter.median_of_3_index(p_items, p_first, p_first + (p_last - p_first) / 2, p_last - 1);
+			const int64_t cut = partition(p_items, p_first, p_last, p_items[pivot].center);
+			sort_range(p_sorter, p_items, cut, p_last, p_max_depth);
+			p_last = cut;
+		}
+		sort_few(p_items + p_first, p_last - p_first);
+	}
+
+	static constexpr int MAX_FEW = 16; // The same as the threshold of `SortArray`.
+};
+
+void GodotConcavePolygonShape3D::_build_bvh(_BVHBuildParams &p_params, uint32_t p_from, uint32_t p_size, int p_sorted_axis) {
 	_BVHBuildParams::Item *items = p_params.items + p_from;
 	BVH &node = p_params.nodes[p_params.node_count++];
 
-	AABB aabb = p_params.aabbs[items[0].face_index];
 	if (p_size == 1) {
 		// Leaf.
+		p_params.get_bounds(items[0], node);
 		node.face_index = items[0].face_index;
 	} else {
-		for (uint32_t i = 1; i < p_size; i++) {
-			aabb.merge_with(p_params.aabbs[items[i].face_index]);
-		}
+		const int axis = p_params.merge_bounds(items, p_size, node);
 
-		const int axis = aabb.get_longest_axis_index();
-		for (uint32_t i = 0; i < p_size; i++) {
-			items[i].center = p_params.centers[items[i].face_index][axis];
-		}
 		SortArray<_BVHBuildParams::Item> sorter;
-		sorter.sort(items, p_size);
+		if (axis == p_sorted_axis) {
+			// Already sorted on the same axis, but sorting again can change the order of equal items.
+			bool has_equal = false;
+			for (uint32_t i = 1; i < p_size; i++) {
+				has_equal |= !(items[i - 1].center < items[i].center);
+			}
+			if (has_equal) {
+				sorter.sort(items, p_size);
+			}
+		} else {
+			bool has_nan = false;
+			for (uint32_t i = 0; i < p_size; i++) {
+				items[i].center = p_params.centers[items[i].face_index][axis];
+				has_nan |= items[i].center != items[i].center;
+			}
+			if (unlikely(has_nan)) {
+				sorter.sort(items, p_size);
+			} else {
+				_BVHItemSorter::sort_range(sorter, items, 0, p_size, sorter.bitlog(p_size) * 2);
+			}
+		}
 
 		const uint32_t split = p_size / 2;
-		_build_bvh(p_params, p_from, split);
-		_build_bvh(p_params, p_from + split, p_size - split);
+		_build_bvh(p_params, p_from, split, axis);
+		_build_bvh(p_params, p_from + split, p_size - split, axis);
 		node.face_index = -1;
 	}
 
-	node.min = aabb.position;
-	node.max = aabb.position + aabb.size;
 	node.skip_to = p_params.node_count;
 }
 
@@ -1574,57 +1761,70 @@ void GodotConcavePolygonShape3D::_setup(const Vector<Vector3> &p_faces, bool p_b
 		return;
 	}
 	ERR_FAIL_COND(src_face_count % 3);
+
+	if (vertices.size() == p_faces.size() && (vertices.ptr() == p_faces.ptr() || memcmp(vertices.ptr(), p_faces.ptr(), p_faces.size() * sizeof(Vector3)) == 0)) {
+		// The same faces, everything that depends on them is still valid. This is common, since
+		// enabling the backface collision after setting the faces also sets them again.
+		backface_collision = p_backface_collision;
+		configure(faces_aabb);
+		return;
+	}
+
 	src_face_count /= 3;
 
 	const Vector3 *facesr = p_faces.ptr();
 
-	LocalVector<AABB> face_aabbs;
-	face_aabbs.resize(src_face_count);
+	LocalVector<_BVHBuildParams::Bounds> face_bounds;
+	face_bounds.resize_uninitialized(src_face_count);
 	LocalVector<Vector3> face_centers;
-	face_centers.resize(src_face_count);
+	face_centers.resize_uninitialized(src_face_count);
 	LocalVector<_BVHBuildParams::Item> bvh_items;
 	bvh_items.resize(src_face_count);
 
 	faces.resize(src_face_count);
 	Face *facesw = faces.ptrw();
 
-	vertices.resize(src_face_count * 3);
-
-	Vector3 *verticesw = vertices.ptrw();
+	vertices = p_faces;
 
 	AABB _aabb;
 
 	for (int i = 0; i < src_face_count; i++) {
 		Face3 face(facesr[i * 3 + 0], facesr[i * 3 + 1], facesr[i * 3 + 2]);
 
-		face_aabbs[i] = face.get_aabb();
-		face_centers[i] = face_aabbs[i].get_center();
+		const AABB face_aabb = face.get_aabb();
+		const Vector3 face_end = face_aabb.position + face_aabb.size;
+#ifdef MATH_SSE2
+		face_bounds[i].min = _mm_setr_ps(face_aabb.position.x, face_aabb.position.y, face_aabb.position.z, 0);
+		face_bounds[i].max = _mm_setr_ps(face_end.x, face_end.y, face_end.z, 0);
+#else
+		face_bounds[i].min = face_aabb.position;
+		face_bounds[i].max = face_end;
+#endif
+		face_centers[i] = face_aabb.get_center();
 		bvh_items[i].face_index = i;
 		facesw[i].indices[0] = i * 3 + 0;
 		facesw[i].indices[1] = i * 3 + 1;
 		facesw[i].indices[2] = i * 3 + 2;
 		facesw[i].normal = face.get_plane().normal;
-		verticesw[i * 3 + 0] = face.vertex[0];
-		verticesw[i * 3 + 1] = face.vertex[1];
-		verticesw[i * 3 + 2] = face.vertex[2];
 		if (i == 0) {
-			_aabb = face_aabbs[i];
+			_aabb = face_aabb;
 		} else {
-			_aabb.merge_with(face_aabbs[i]);
+			_aabb.merge_with(face_aabb);
 		}
 	}
 
 	bvh.resize(src_face_count * 2 - 1);
 
 	_BVHBuildParams params;
-	params.aabbs = face_aabbs.ptr();
+	params.bounds = face_bounds.ptr();
 	params.centers = face_centers.ptr();
 	params.items = bvh_items.ptr();
 	params.nodes = bvh.ptrw();
-	_build_bvh(params, 0, src_face_count);
+	_build_bvh(params, 0, src_face_count, -1);
 
 	backface_collision = p_backface_collision;
 
+	faces_aabb = _aabb;
 	configure(_aabb); // this type of shape has no margin
 }
 
