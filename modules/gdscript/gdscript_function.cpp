@@ -459,6 +459,55 @@ void GDScriptFunction::InlineCache::add_class_call(const GDScript *p_script, con
 	_add(entry);
 }
 
+bool GDScriptFunction::InlineCache::add_static_variable(const GDScript *p_script, const StringName &p_name, bool p_set) {
+	if (!p_script->_use_layout()) {
+		return false;
+	}
+
+	// This has to match what `GDScript::_get()` and `GDScript::_set()` do.
+	for (const GDScript *check = p_script; check; check = check->base.ptr()) {
+		const GDScript::MemberInfo *member = check->static_variables_indices.getptr(p_name);
+		if (!member) {
+			if (!p_set && (check->constants.has(p_name) || check->member_functions.has(p_name) || check->subclasses.has(p_name))) {
+				return false;
+			}
+			continue;
+		}
+
+		Entry entry;
+		if (p_set) {
+			if (member->setter) {
+				return false;
+			}
+			if (member->data_type.has_type()) {
+				if (member->data_type.kind != GDScriptDataType::BUILTIN || member->data_type.has_container_element_types()) {
+					return false; // Needs a proper check.
+				}
+				entry.value_type = member->data_type.builtin_type;
+			}
+		} else if (member->getter || check->constants.has(p_name)) {
+			return false;
+		}
+
+		// `Object::get()` and `Object::set()` look for members of the native class first, which is the one of the script itself.
+		const StringName &native_name = GDScript::get_class_static();
+		if (p_name == CoreStringName(script) || p_name == CoreStringName(free_) || ClassDB::has_property(native_name, p_name) ||
+				ClassDB::has_method(native_name, p_name) || ClassDB::has_signal(native_name, p_name) || ClassDB::has_integer_constant(native_name, p_name)) {
+			return false;
+		}
+
+		if (_can_add()) {
+			entry.layout_id = p_script->layout_id;
+			entry.kind = Entry::STATIC_VARIABLE;
+			entry.static_owner = const_cast<GDScript *>(check);
+			entry.member_index = member->index;
+			_add(entry);
+		}
+		return true;
+	}
+	return false;
+}
+
 void GDScriptFunction::InlineCache::add_super_call(const GDScript *p_script, const StringName &p_name) {
 	if (!_can_add() || !p_script->_use_layout()) {
 		return;

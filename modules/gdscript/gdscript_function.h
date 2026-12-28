@@ -381,6 +381,7 @@ public:
 				NATIVE_METHOD, // Method (maybe a setter or getter) of the native class.
 				MEMBER_CALLABLE, // Reading a function, which gives a callable.
 				MEMBER_SIGNAL, // Reading a signal.
+				STATIC_VARIABLE, // Static variable of the class which can be accessed directly.
 			};
 
 			const Entry *next = nullptr;
@@ -393,6 +394,7 @@ public:
 			GDScriptFunction *function = nullptr;
 			MethodBind *method = nullptr;
 			StringName callable_method; // The one that the callable has. Only for calling callables.
+			GDScript *static_owner = nullptr; // The class with the static variable, which can be a base class.
 		};
 
 		// Method of a type which isn't an object, called with arguments that don't need to be converted.
@@ -444,6 +446,8 @@ public:
 		// For calling something of the class itself, which is a static function or a method like `new()`.
 		_FORCE_INLINE_ const Entry *find_class_call(const GDScript *p_script) const;
 		void add_class_call(const GDScript *p_script, const StringName &p_name);
+		// For accessing a static variable of the class itself. Use `find_class_call()` to find it.
+		bool add_static_variable(const GDScript *p_script, const StringName &p_name, bool p_set);
 		// For calling a function of the base class. The script has to be the one with the call. Use `find_class_call()` to find it.
 		void add_super_call(const GDScript *p_script, const StringName &p_name);
 		void add_get_native(const Object *p_object, const StringName &p_name);
@@ -586,6 +590,9 @@ private:
 
 	String _get_call_error(const String &p_where, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
 	String _get_callable_call_error(const String &p_where, const Callable &p_callable, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
+	// These return false if the object isn't a class, or there's no static variable with that name which can be accessed directly.
+	static bool _get_static_variable(const Object *p_object, const StringName &p_name, InlineCache &p_cache, Variant *r_dst);
+	static bool _set_static_variable(const Object *p_object, const StringName &p_name, InlineCache &p_cache, const Variant *p_value);
 	static void _call_bound(const CallableCustomBind *p_bind, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
 	static void _call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
 	Variant _get_default_variant_for_data_type(const GDScriptDataType &p_data_type);

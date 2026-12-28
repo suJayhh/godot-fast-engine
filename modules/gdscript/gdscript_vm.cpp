@@ -806,6 +806,50 @@ _FORCE_INLINE_ static bool _is_true(const Variant *p_variant) {
 }
 
 // Not inlined, as the memory from `alloca()` is only released when returning.
+_NO_INLINE_ bool GDScriptFunction::_get_static_variable(const Object *p_object, const StringName &p_name, InlineCache &p_cache, Variant *r_dst) {
+	if (&p_object->get_gdtype() != &GDScript::get_gdtype_static() || p_object->get_script_instance()) {
+		return false;
+	}
+
+	const GDScript *script = static_cast<const GDScript *>(p_object);
+	const InlineCache::Entry *entry = p_cache.find_class_call(script);
+	if (unlikely(!entry)) {
+		if (!p_cache.add_static_variable(script, p_name, false)) {
+			return false;
+		}
+		entry = p_cache.find_class_call(script);
+		if (!entry) {
+			return false;
+		}
+	}
+	_assign_element(r_dst, entry->static_owner->static_variables.ptr()[entry->member_index]);
+	return true;
+}
+
+_NO_INLINE_ bool GDScriptFunction::_set_static_variable(const Object *p_object, const StringName &p_name, InlineCache &p_cache, const Variant *p_value) {
+	if (&p_object->get_gdtype() != &GDScript::get_gdtype_static() || p_object->get_script_instance()) {
+		return false;
+	}
+
+	const GDScript *script = static_cast<const GDScript *>(p_object);
+	const InlineCache::Entry *entry = p_cache.find_class_call(script);
+	if (unlikely(!entry)) {
+		if (!p_cache.add_static_variable(script, p_name, true)) {
+			return false;
+		}
+		entry = p_cache.find_class_call(script);
+		if (!entry) {
+			return false;
+		}
+	}
+	if (entry->value_type != Variant::VARIANT_MAX && entry->value_type != p_value->get_type()) {
+		return false; // Has to be converted.
+	}
+	const Variant value = *p_value; // In case that overwriting the current value has side effects.
+	entry->static_owner->static_variables.ptrw()[entry->member_index] = value;
+	return true;
+}
+
 _NO_INLINE_ void GDScriptFunction::_call_bound(const CallableCustomBind *p_bind, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
 	const Callable &callable = p_bind->get_callable();
 	Object *obj = callable.is_standard() ? ObjectDB::get_instance(callable.get_object_id()) : nullptr;
@@ -2210,6 +2254,13 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 							DISPATCH_OPCODE;
 						}
 						if (!entry) {
+							if (_set_static_variable(obj, *index, cache, value)) {
+#ifdef TOOLS_ENABLED
+								obj->mark_property_edited();
+#endif
+								ip += 6;
+								DISPATCH_OPCODE;
+							}
 							cache.add_set(obj, *index);
 						}
 					}
@@ -2324,7 +2375,13 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 								case InlineCache::Entry::MEMBER_SIGNAL: {
 									*dst = Signal(obj, *index);
 								} break;
+								case InlineCache::Entry::STATIC_VARIABLE:
+									break; // Never found by `find()`.
 							}
+							ip += 6;
+							DISPATCH_OPCODE;
+						}
+						if (_get_static_variable(obj, *index, cache, dst)) {
 							ip += 6;
 							DISPATCH_OPCODE;
 						}
