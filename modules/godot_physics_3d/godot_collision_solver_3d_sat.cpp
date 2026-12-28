@@ -878,12 +878,13 @@ class ShapeProjector<GodotFaceShape3D> : public ShapeProjectorBase {
 	Vector3 vertices[3];
 
 public:
+	// The order of the operands matters, height maps use NaN vertices for holes.
 	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
 		const real_t a = p_normal.dot(vertices[0]);
 		const real_t b = p_normal.dot(vertices[1]);
 		const real_t c = p_normal.dot(vertices[2]);
-		r_min = MIN(MIN(a, b), c);
-		r_max = MAX(MAX(a, b), c);
+		r_min = MIN(c, MIN(b, a));
+		r_max = MAX(c, MAX(b, a));
 	}
 
 #ifdef MATH_SSE2
@@ -893,8 +894,8 @@ public:
 		const __m128 a = p_normals.dot(Vector3x4(vertices[0]));
 		const __m128 b = p_normals.dot(Vector3x4(vertices[1]));
 		const __m128 c = p_normals.dot(Vector3x4(vertices[2]));
-		r_min = _mm_min_ps(_mm_min_ps(a, b), c);
-		r_max = _mm_max_ps(_mm_max_ps(a, b), c);
+		r_min = _mm_min_ps(c, _mm_min_ps(b, a));
+		r_max = _mm_max_ps(c, _mm_max_ps(b, a));
 	}
 #endif
 
