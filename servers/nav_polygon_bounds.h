@@ -119,13 +119,36 @@ public:
 	}
 
 	// Polygons without bounds are never the closest ones.
-	void set_bounds(uint32_t p_polygon, const real_t *p_min, const real_t *p_max) {
-		const uint32_t group = p_polygon / GROUP_SIZE;
-		polygon_groups[group].expand(p_polygon % GROUP_SIZE, p_min, p_max);
-		group_groups[group / GROUP_SIZE].expand(group % GROUP_SIZE, p_min, p_max);
+	template <typename T>
+	void set_polygon(uint32_t p_polygon, const T &p_vertices) {
+		real_t polygon_min[DIMENSIONS];
+		real_t polygon_max[DIMENSIONS];
 		for (int i = 0; i < DIMENSIONS; i++) {
-			max_coord = MAX(max_coord, MAX(Math::abs(p_min[i]), Math::abs(p_max[i])));
+			polygon_min[i] = Math::INF;
+			polygon_max[i] = -Math::INF;
 		}
+
+		bool is_finite = true;
+		for (const auto &vertex : p_vertices) {
+			is_finite = is_finite && vertex.is_finite();
+			for (int i = 0; i < DIMENSIONS; i++) {
+				polygon_min[i] = MIN(polygon_min[i], vertex.coord[i]);
+				polygon_max[i] = MAX(polygon_max[i], vertex.coord[i]);
+			}
+		}
+		for (int i = 0; i < DIMENSIONS; i++) {
+			if (is_finite) {
+				max_coord = MAX(max_coord, MAX(Math::abs(polygon_min[i]), Math::abs(polygon_max[i])));
+			} else {
+				// The bounds are unknown, so always check this polygon.
+				polygon_min[i] = -Math::INF;
+				polygon_max[i] = Math::INF;
+			}
+		}
+
+		const uint32_t group = p_polygon / GROUP_SIZE;
+		polygon_groups[group].expand(p_polygon % GROUP_SIZE, polygon_min, polygon_max);
+		group_groups[group / GROUP_SIZE].expand(group % GROUP_SIZE, polygon_min, polygon_max);
 	}
 
 	// Finds the polygon with the bounds closest to the point, if there's any closer than `r_distance_squared`.

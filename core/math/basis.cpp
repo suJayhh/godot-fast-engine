@@ -40,11 +40,11 @@ void Basis::invert() {
 #ifdef MATH_SSE2
 	real_t *values = &rows[0].x;
 	__m128 columns[3];
-	const real_t determinant = SIMDMatrix3::invert_unscaled(_mm_loadu_ps(values), _mm_loadu_ps(values + 4), _mm_load_ss(values + 8), columns[0], columns[1], columns[2]);
+	const real_t det = SIMDMatrix3::invert_unscaled(_mm_loadu_ps(values), _mm_loadu_ps(values + 4), _mm_load_ss(values + 8), columns[0], columns[1], columns[2]);
 #ifdef MATH_CHECKS
-	ERR_FAIL_COND(determinant == 0);
+	ERR_FAIL_COND(det == 0);
 #endif
-	const __m128 scale = _mm_set1_ps(1.0f / determinant);
+	const __m128 scale = _mm_set1_ps(1.0f / det);
 	const __m128 last = SIMDMatrix3::store_first_blocks_by_columns(values, _mm_mul_ps(columns[0], scale), _mm_mul_ps(columns[1], scale), _mm_mul_ps(columns[2], scale));
 	_mm_store_ss(values + 8, last);
 #else

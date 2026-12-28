@@ -1557,6 +1557,15 @@ float V_Kelemen(float LdotH) {
 	return 0.25 / (LdotH * LdotH + 1e-4);
 }
 
+// With most light models, a surface facing away from a light doesn't receive any of it, whether it's in shadow or not.
+bool light_reaches_surface(vec3 N, vec3 L, float A) {
+#if defined(LIGHT_CODE_USED) || defined(LIGHT_BACKLIGHT_USED) || defined(LIGHT_CLEARCOAT_USED) || defined(DIFFUSE_LAMBERT_WRAP) || defined(DIFFUSE_TOON) || defined(SPECULAR_TOON) || defined(USE_SHADOW_TO_OPACITY)
+	return true;
+#else
+	return A + dot(N, L) > 0.0;
+#endif
+}
+
 void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_directional, float attenuation, vec3 f0, float roughness, float metallic, float specular_amount, vec3 albedo, inout float alpha, vec2 screen_uv,
 #ifdef LIGHT_BACKLIGHT_USED
 		vec3 backlight,
@@ -1595,6 +1604,14 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 	/* clang-format on */
 
 #else
+
+#ifndef USE_SHADOW_TO_OPACITY
+	// Nothing arrives beyond the range of a light, outside of its cone, or in its shadow.
+	if (!is_directional && attenuation <= 0.0) {
+		return;
+	}
+#endif
+
 	float NdotL = min(A + dot(N, L), 1.0);
 	float cNdotL = max(NdotL, 0.0); // clamped NdotL
 	float NdotV = dot(N, V);
@@ -2837,115 +2854,72 @@ void main() {
 	if (lightmap_shadowmask_mode != SHADOWMASK_MODE_ONLY) {
 #endif
 
+		float shadow_fade = smoothstep(directional_shadows[directional_shadow_index].fade_from, directional_shadows[directional_shadow_index].fade_to, vertex.z);
+
+#ifdef USE_VERTEX_LIGHTING
+		bool use_shadow = shadow_fade < 1.0;
+#else
+	// The shadow doesn't matter where the light doesn't reach the surface.
+	bool use_shadow = shadow_fade < 1.0 && light_reaches_surface(normal, normalize(directional_lights[directional_shadow_index].direction), directional_lights[directional_shadow_index].size);
+#endif
+
+		if (use_shadow) {
+			float shadow_pixel_size = directional_shadows[directional_shadow_index].shadow_atlas_pixel_size;
+
 // Orthogonal shadows
 #if !defined(LIGHT_USE_PSSM2) && !defined(LIGHT_USE_PSSM4)
-		directional_shadow = sample_shadow(directional_shadow_atlas, directional_shadows[directional_shadow_index].shadow_atlas_pixel_size, shadow_coord);
+			directional_shadow = sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord);
 #endif // !defined(LIGHT_USE_PSSM2) && !defined(LIGHT_USE_PSSM4)
 
 // PSSM2 shadows
 #ifdef LIGHT_USE_PSSM2
-		float depth_z = -vertex.z;
-		vec4 light_split_offsets = directional_shadows[directional_shadow_index].shadow_split_offsets;
-		//take advantage of prefetch
-		float shadow1 = sample_shadow(directional_shadow_atlas, directional_shadows[directional_shadow_index].shadow_atlas_pixel_size, shadow_coord);
-		float shadow2 = sample_shadow(directional_shadow_atlas, directional_shadows[directional_shadow_index].shadow_atlas_pixel_size, shadow_coord2);
+			float depth_z = -vertex.z;
+			vec4 light_split_offsets = directional_shadows[directional_shadow_index].shadow_split_offsets;
 
-		if (depth_z < light_split_offsets.y) {
-
-#ifdef LIGHT_USE_PSSM_BLEND
-			float directional_shadow2 = 1.0;
-			float pssm_blend = 0.0;
-			bool use_blend = true;
-#endif
 			if (depth_z < light_split_offsets.x) {
-				directional_shadow = shadow1;
-
+				directional_shadow = sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord);
 #ifdef LIGHT_USE_PSSM_BLEND
-				directional_shadow2 = shadow2;
-				pssm_blend = smoothstep(0.0, light_split_offsets.x, depth_z);
+				directional_shadow = mix(directional_shadow, sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord2), smoothstep(0.0, light_split_offsets.x, depth_z));
 #endif
-			} else {
-				directional_shadow = shadow2;
-#ifdef LIGHT_USE_PSSM_BLEND
-				use_blend = false;
-#endif
+			} else if (depth_z < light_split_offsets.y) {
+				directional_shadow = sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord2);
 			}
-#ifdef LIGHT_USE_PSSM_BLEND
-			if (use_blend) {
-				directional_shadow = mix(directional_shadow, directional_shadow2, pssm_blend);
-			}
-#endif
-		}
-
 #endif //LIGHT_USE_PSSM2
+
 // PSSM4 shadows
 #ifdef LIGHT_USE_PSSM4
-		float depth_z = -vertex.z;
-		vec4 light_split_offsets = directional_shadows[directional_shadow_index].shadow_split_offsets;
+			float depth_z = -vertex.z;
+			vec4 light_split_offsets = directional_shadows[directional_shadow_index].shadow_split_offsets;
 
-		float shadow1 = sample_shadow(directional_shadow_atlas, directional_shadows[directional_shadow_index].shadow_atlas_pixel_size, shadow_coord);
-		float shadow2 = sample_shadow(directional_shadow_atlas, directional_shadows[directional_shadow_index].shadow_atlas_pixel_size, shadow_coord2);
-		float shadow3 = sample_shadow(directional_shadow_atlas, directional_shadows[directional_shadow_index].shadow_atlas_pixel_size, shadow_coord3);
-		float shadow4 = sample_shadow(directional_shadow_atlas, directional_shadows[directional_shadow_index].shadow_atlas_pixel_size, shadow_coord4);
-
-		if (depth_z < light_split_offsets.w) {
+			if (depth_z < light_split_offsets.x) {
+				directional_shadow = sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord);
 #ifdef LIGHT_USE_PSSM_BLEND
-			float directional_shadow2 = 1.0;
-			float pssm_blend = 0.0;
-			bool use_blend = true;
+				directional_shadow = mix(directional_shadow, sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord2), smoothstep(0.0, light_split_offsets.x, depth_z));
 #endif
-			if (depth_z < light_split_offsets.y) {
-				if (depth_z < light_split_offsets.x) {
-					directional_shadow = shadow1;
-
+			} else if (depth_z < light_split_offsets.y) {
+				directional_shadow = sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord2);
 #ifdef LIGHT_USE_PSSM_BLEND
-					directional_shadow2 = shadow2;
-
-					pssm_blend = smoothstep(0.0, light_split_offsets.x, depth_z);
+				directional_shadow = mix(directional_shadow, sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord3), smoothstep(light_split_offsets.x, light_split_offsets.y, depth_z));
 #endif
-				} else {
-					directional_shadow = shadow2;
-
+			} else if (depth_z < light_split_offsets.z) {
+				directional_shadow = sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord3);
 #ifdef LIGHT_USE_PSSM_BLEND
-					directional_shadow2 = shadow3;
-
-					pssm_blend = smoothstep(light_split_offsets.x, light_split_offsets.y, depth_z);
+				directional_shadow = mix(directional_shadow, sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord4), smoothstep(light_split_offsets.y, light_split_offsets.z, depth_z));
 #endif
-				}
-			} else {
-				if (depth_z < light_split_offsets.z) {
-					directional_shadow = shadow3;
-
-#if defined(LIGHT_USE_PSSM_BLEND)
-					directional_shadow2 = shadow4;
-					pssm_blend = smoothstep(light_split_offsets.y, light_split_offsets.z, depth_z);
-#endif
-
-				} else {
-					directional_shadow = shadow4;
-
-#if defined(LIGHT_USE_PSSM_BLEND)
-					use_blend = false;
-#endif
-				}
+			} else if (depth_z < light_split_offsets.w) {
+				directional_shadow = sample_shadow(directional_shadow_atlas, shadow_pixel_size, shadow_coord4);
 			}
-#if defined(LIGHT_USE_PSSM_BLEND)
-			if (use_blend) {
-				directional_shadow = mix(directional_shadow, directional_shadow2, pssm_blend);
-			}
-#endif
-		}
-
 #endif //LIGHT_USE_PSSM4
+		}
 
 #ifdef USE_LIGHTMAP
 		if (lightmap_shadowmask_mode == SHADOWMASK_MODE_REPLACE) {
-			directional_shadow = mix(directional_shadow, shadowmask, smoothstep(directional_shadows[directional_shadow_index].fade_from, directional_shadows[directional_shadow_index].fade_to, vertex.z));
+			directional_shadow = mix(directional_shadow, shadowmask, shadow_fade);
 		} else if (lightmap_shadowmask_mode == SHADOWMASK_MODE_OVERLAY) {
-			directional_shadow = shadowmask * mix(directional_shadow, 1.0, smoothstep(directional_shadows[directional_shadow_index].fade_from, directional_shadows[directional_shadow_index].fade_to, vertex.z));
+			directional_shadow = shadowmask * mix(directional_shadow, 1.0, shadow_fade);
 		} else {
 #endif
-			directional_shadow = mix(directional_shadow, 1.0, smoothstep(directional_shadows[directional_shadow_index].fade_from, directional_shadows[directional_shadow_index].fade_to, vertex.z));
+			directional_shadow = mix(directional_shadow, 1.0, shadow_fade);
 #ifdef USE_LIGHTMAP
 		}
 
@@ -3022,8 +2996,16 @@ void main() {
 #ifdef ADDITIVE_SPOT
 	float spot_shadow = 1.0f;
 #ifndef SHADOWS_DISABLED
-	spot_shadow = sample_shadow(spot_shadow_texture, positional_shadows[positional_shadow_index].shadow_atlas_pixel_size, shadow_coord);
-	spot_shadow = mix(1.0, spot_shadow, spot_lights[spot_light_index].shadow_opacity);
+#ifndef USE_VERTEX_LIGHTING
+	// Only sample the shadow in the range and the cone of the light.
+	vec3 spot_rel_vec = spot_lights[spot_light_index].position - vertex;
+	float spot_distance = length(spot_rel_vec);
+	if (spot_distance * spot_lights[spot_light_index].inv_radius < 1.0 && dot(-normalize(spot_rel_vec), spot_lights[spot_light_index].direction) > spot_lights[spot_light_index].cone_angle)
+#endif
+	{
+		spot_shadow = sample_shadow(spot_shadow_texture, positional_shadows[positional_shadow_index].shadow_atlas_pixel_size, shadow_coord);
+		spot_shadow = mix(1.0, spot_shadow, spot_lights[spot_light_index].shadow_opacity);
+	}
 #endif // SHADOWS_DISABLED
 
 #ifndef USE_VERTEX_LIGHTING

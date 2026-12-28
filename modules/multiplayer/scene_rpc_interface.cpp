@@ -104,8 +104,8 @@ void SceneRPCInterface::_parse_rpc_config(const Variant &p_config, bool p_for_no
 
 const SceneRPCInterface::RPCConfigCache &SceneRPCInterface::_get_node_config(const Node *p_node) {
 	const ObjectID oid = p_node->get_instance_id();
-	if (rpc_cache.has(oid)) {
-		return rpc_cache[oid];
+	if (const RPCConfigCache *cached = rpc_cache.getptr(oid)) {
+		return *cached;
 	}
 	RPCConfigCache cache;
 	_parse_rpc_config(p_node->get_node_rpc_config(), true, cache);
@@ -278,9 +278,8 @@ void SceneRPCInterface::_process_rpc(Node *p_node, const uint16_t p_rpc_method_i
 	}
 
 	Vector<Variant> args;
-	Vector<const Variant *> argp;
 	args.resize(argc);
-	argp.resize(argc);
+	const Variant **argp = argc > 0 ? (const Variant **)alloca(sizeof(const Variant *) * argc) : nullptr;
 
 #ifdef DEBUG_ENABLED
 	_profile_node_data("rpc_in", p_node->get_instance_id(), p_packet_len);
@@ -288,15 +287,16 @@ void SceneRPCInterface::_process_rpc(Node *p_node, const uint16_t p_rpc_method_i
 
 	int out;
 	MultiplayerAPI::decode_and_decompress_variants(args, &p_packet[p_offset], p_packet_len - p_offset, out, byte_only_or_no_args, multiplayer->is_object_decoding_allowed());
+	const Variant *args_ptr = args.ptr();
 	for (int i = 0; i < argc; i++) {
-		argp.write[i] = &args[i];
+		argp[i] = &args_ptr[i];
 	}
 
 	Callable::CallError ce;
 
-	p_node->callp(config.name, (const Variant **)argp.ptr(), argc, ce);
+	p_node->callp(config.name, argp, argc, ce);
 	if (ce.error != Callable::CallError::CALL_OK) {
-		String error = Variant::get_call_error_text(p_node, config.name, (const Variant **)argp.ptr(), argc, ce);
+		String error = Variant::get_call_error_text(p_node, config.name, argp, argc, ce);
 		error = "RPC - " + error;
 		ERR_PRINT(error);
 	}
@@ -319,13 +319,14 @@ void SceneRPCInterface::_send_rpc(Node *p_node, int p_to, uint16_t p_rpc_id, con
 	}
 
 	// See if all peers have cached path (if so, call can be fast) while building the RPC target list.
-	HashSet<int> targets;
+	LocalVector<int> targets = std::move(targets_cache);
+	targets.clear();
 	int psc_id = -1;
 	bool has_all_peers = true;
 	const ObjectID oid = p_node->get_instance_id();
 	if (p_to > 0) {
 		ERR_FAIL_COND_MSG(!multiplayer_replicator->is_rpc_visible(oid, p_to), "Attempt to call an RPC to a peer that cannot see this node. Peer ID: " + itos(p_to));
-		targets.insert(p_to);
+		targets.push_back(p_to);
 		has_all_peers = multiplayer_cache->send_object_cache(p_node, p_to, psc_id);
 	} else {
 		bool restricted = !multiplayer_replicator->is_rpc_visible(oid, 0);
@@ -333,15 +334,25 @@ void SceneRPCInterface::_send_rpc(Node *p_node, int p_to, uint16_t p_rpc_id, con
 			if (p_to < 0 && P == -p_to) {
 				continue; // Excluded peer.
 			}
-			if (restricted && !multiplayer_replicator->is_rpc_visible(oid, P)) {
-				continue; // Not visible to this peer.
+			targets.push_back(P);
+		}
+		if (restricted) {
+			// Visibility filters are callbacks which might disconnect peers, so this can't be done while iterating the peers.
+			uint32_t visible = 0;
+			for (uint32_t i = 0; i < targets.size(); i++) {
+				if (multiplayer_replicator->is_rpc_visible(oid, targets[i])) {
+					targets[visible++] = targets[i];
+				}
 			}
-			targets.insert(P);
+			targets.resize(visible);
+		}
+		for (const int P : targets) {
 			bool has_peer = multiplayer_cache->send_object_cache(p_node, P, psc_id);
 			has_all_peers = has_all_peers && has_peer;
 		}
 	}
 	if (targets.is_empty()) {
+		targets_cache = std::move(targets);
 		return; // No one in sight.
 	}
 
@@ -468,6 +479,7 @@ void SceneRPCInterface::_send_rpc(Node *p_node, int p_to, uint16_t p_rpc_id, con
 			}
 		}
 	}
+	targets_cache = std::move(targets);
 }
 
 Error SceneRPCInterface::rpcp(Object *p_obj, int p_peer_id, const StringName &p_method, const Variant **p_arg, int p_argcount) {
@@ -481,7 +493,8 @@ Error SceneRPCInterface::rpcp(Object *p_obj, int p_peer_id, const StringName &p_
 	bool call_local_native = false;
 	bool call_local_script = false;
 	const RPCConfigCache &config_cache = _get_node_config(node);
-	uint16_t rpc_id = config_cache.ids.has(p_method) ? config_cache.ids[p_method] : UINT16_MAX;
+	const uint16_t *rpc_id_ptr = config_cache.ids.getptr(p_method);
+	uint16_t rpc_id = rpc_id_ptr ? *rpc_id_ptr : UINT16_MAX;
 	ERR_FAIL_COND_V_MSG(rpc_id == UINT16_MAX, ERR_INVALID_PARAMETER,
 			vformat("Unable to get the RPC configuration for the function \"%s\" at path: \"%s\". This happens when the method is missing or not marked for RPCs in the local script.", p_method, node->get_path()));
 	const RPCConfig &config = config_cache.configs[rpc_id];

@@ -33,6 +33,7 @@
 #include "core/io/marshalls.h"
 #include "core/math/random_pcg.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/templates/a_hash_map.h"
 #include "scene/resources/surface_tool.h"
 
@@ -563,10 +564,284 @@ void ImporterMesh::optimize_indices() {
 		if (w < FLT_EPSILON) { \
 			continue; \
 		} \
-		ERR_FAIL_INDEX(bone_idx, static_cast<int>(transform_array.size())); \
+		ERR_FAIL_INDEX_V(bone_idx, static_cast<int>(transform_array.size()), ERR_INVALID_DATA); \
 		transformed_vert += transform_array[bone_idx].xform(read_array[vert_idx]) * w; \
 	} \
 	write_array[vert_idx] = transformed_vert;
+
+Error ImporterMesh::_generate_surface_lods(Surface &r_surface, float p_normal_merge_angle, const LocalVector<Transform3D> &p_bone_transforms) const {
+	if (r_surface.primitive != Mesh::PRIMITIVE_TRIANGLES) {
+		return OK;
+	}
+
+	r_surface.lods.clear();
+	Vector<Vector3> vertices = r_surface.arrays[RSE::ARRAY_VERTEX];
+	PackedInt32Array indices = r_surface.arrays[RSE::ARRAY_INDEX];
+	Vector<Vector3> normals = r_surface.arrays[RSE::ARRAY_NORMAL];
+	Vector<float> tangents = r_surface.arrays[RSE::ARRAY_TANGENT];
+	Vector<Vector2> uvs = r_surface.arrays[RSE::ARRAY_TEX_UV];
+	Vector<Vector2> uv2s = r_surface.arrays[RSE::ARRAY_TEX_UV2];
+	Vector<int> bones = r_surface.arrays[RSE::ARRAY_BONES];
+	Vector<float> weights = r_surface.arrays[RSE::ARRAY_WEIGHTS];
+	Vector<Color> colors = r_surface.arrays[RSE::ARRAY_COLOR];
+
+	unsigned int index_count = indices.size();
+	unsigned int vertex_count = vertices.size();
+
+	if (index_count == 0) {
+		return OK; //no lods if no indices
+	}
+	ERR_FAIL_COND_V_MSG(index_count % 3 != 0, ERR_INVALID_DATA, "ImporterMesh::generate_lods: Indexed triangle meshes MUST have an index array with a size that is a multiple of 3, but got " + itos(index_count) + " indices. Cannot generate LODs for this invalid mesh.");
+
+	const Vector3 *vertices_ptr = vertices.ptr();
+	const int *indices_ptr = indices.ptr();
+
+	if (normals.is_empty()) {
+		normals.resize(index_count);
+		Vector3 *n_ptr = normals.ptrw();
+		for (unsigned int j = 0; j < index_count; j += 3) {
+			const Vector3 &v0 = vertices_ptr[indices_ptr[j + 0]];
+			const Vector3 &v1 = vertices_ptr[indices_ptr[j + 1]];
+			const Vector3 &v2 = vertices_ptr[indices_ptr[j + 2]];
+			Vector3 n = vec3_cross(v0 - v2, v0 - v1).normalized();
+			n_ptr[j + 0] = n;
+			n_ptr[j + 1] = n;
+			n_ptr[j + 2] = n;
+		}
+	}
+
+	bool deformable = bones.size() > 0 || blend_shapes.size() > 0;
+
+	if (bones.size() > 0 && weights.size() && p_bone_transforms.size() > 0) {
+		Vector3 *vertices_ptrw = vertices.ptrw();
+
+		// Apply bone transforms to regular surface.
+		unsigned int bone_weight_length = r_surface.flags & Mesh::ARRAY_FLAG_USE_8_BONE_WEIGHTS ? 8 : 4;
+
+		const int *bo = bones.ptr();
+		const float *we = weights.ptr();
+
+		for (unsigned int j = 0; j < vertex_count; j++) {
+			VERTEX_SKIN_FUNC(bone_weight_length, j, vertices_ptr, vertices_ptrw, p_bone_transforms, bo, we)
+		}
+
+		vertices_ptr = vertices.ptr();
+	}
+
+	float normal_merge_threshold = Math::cos(Math::deg_to_rad(p_normal_merge_angle));
+	const Vector3 *normals_ptr = normals.ptr();
+
+	// First merged vertex at each position. The others at the same position follow in `next_close_vertex`.
+	AHashMap<Vector3, int> unique_vertices(vertex_count);
+	LocalVector<int> next_close_vertex;
+
+	LocalVector<int> vertex_remap;
+	LocalVector<int> vertex_inverse_remap;
+	LocalVector<Vector3> merged_vertices;
+	LocalVector<Vector3> merged_normals;
+	LocalVector<int> merged_normals_counts;
+	next_close_vertex.reserve(vertex_count);
+	vertex_remap.reserve(vertex_count);
+	vertex_inverse_remap.reserve(vertex_count);
+	merged_vertices.reserve(vertex_count);
+	merged_normals.reserve(vertex_count);
+	merged_normals_counts.reserve(vertex_count);
+	const Vector2 *uvs_ptr = uvs.ptr();
+	const Vector2 *uv2s_ptr = uv2s.ptr();
+	const float *tangents_ptr = tangents.ptr();
+	const Color *colors_ptr = colors.ptr();
+
+	for (unsigned int j = 0; j < vertex_count; j++) {
+		const Vector3 &v = vertices_ptr[j];
+		const Vector3 &n = normals_ptr[j];
+
+		int *first_close_vertex = unique_vertices.getptr(v);
+		int last_close_vertex = -1;
+		bool found = false;
+
+		for (int k = first_close_vertex ? *first_close_vertex : -1; k != -1; k = next_close_vertex[k]) {
+			const Pair<int, int> idx(k, vertex_inverse_remap[k]);
+			bool is_uvs_close = (!uvs_ptr || uvs_ptr[j].distance_squared_to(uvs_ptr[idx.second]) < CMP_EPSILON2);
+			bool is_uv2s_close = (!uv2s_ptr || uv2s_ptr[j].distance_squared_to(uv2s_ptr[idx.second]) < CMP_EPSILON2);
+			bool is_tang_aligned = !tangents_ptr || (tangents_ptr[j * 4 + 3] < 0) == (tangents_ptr[idx.second * 4 + 3] < 0);
+			ERR_FAIL_INDEX_V(idx.second, normals.size(), ERR_INVALID_DATA);
+			bool is_normals_close = normals_ptr[idx.second].dot(n) > normal_merge_threshold;
+			bool is_col_close = (!colors_ptr || colors_ptr[j].is_equal_approx(colors_ptr[idx.second]));
+			if (is_uvs_close && is_uv2s_close && is_normals_close && is_tang_aligned && is_col_close) {
+				vertex_remap.push_back(idx.first);
+				merged_normals[idx.first] += normals_ptr[idx.second];
+				merged_normals_counts[idx.first]++;
+				found = true;
+				break;
+			}
+			last_close_vertex = k;
+		}
+
+		if (!found) {
+			int vcount = merged_vertices.size();
+			if (last_close_vertex == -1) {
+				unique_vertices.insert_new(v, vcount);
+			} else {
+				next_close_vertex[last_close_vertex] = vcount;
+			}
+			next_close_vertex.push_back(-1);
+			vertex_inverse_remap.push_back(j);
+			merged_vertices.push_back(v);
+			vertex_remap.push_back(vcount);
+			merged_normals.push_back(n);
+			merged_normals_counts.push_back(1);
+		}
+	}
+
+	LocalVector<int> merged_indices;
+	merged_indices.resize(index_count);
+	for (unsigned int j = 0; j < index_count; j++) {
+		merged_indices[j] = vertex_remap[indices_ptr[j]];
+	}
+
+	unsigned int merged_vertex_count = merged_vertices.size();
+	const Vector3 *merged_vertices_ptr = merged_vertices.ptr();
+	Vector3 *merged_normals_ptr = merged_normals.ptr();
+
+	{
+		const int *counts_ptr = merged_normals_counts.ptr();
+		for (unsigned int j = 0; j < merged_vertex_count; j++) {
+			merged_normals_ptr[j] /= counts_ptr[j];
+		}
+	}
+
+	Vector<float> merged_vertices_f32 = vector3_to_float32_array(merged_vertices_ptr, merged_vertex_count);
+	float scale = SurfaceTool::simplify_scale_func(merged_vertices_f32.ptr(), merged_vertex_count, sizeof(float) * 3);
+
+	const size_t attrib_count = 6; // 3 for normal + 3 for color (if present)
+
+	float attrib_weights[attrib_count] = {};
+
+	// Give some weight to normal preservation
+	attrib_weights[0] = attrib_weights[1] = attrib_weights[2] = 1.0f;
+
+	// Give some weight to colors but only if present to avoid redundant computations during simplification
+	if (colors_ptr) {
+		attrib_weights[3] = attrib_weights[4] = attrib_weights[5] = 1.0f;
+	}
+
+	LocalVector<float> merged_attribs;
+	merged_attribs.resize(merged_vertex_count * attrib_count);
+	float *merged_attribs_ptr = merged_attribs.ptr();
+
+	memset(merged_attribs_ptr, 0, merged_attribs.size() * sizeof(float));
+
+	for (unsigned int j = 0; j < merged_vertex_count; ++j) {
+		merged_attribs_ptr[j * attrib_count + 0] = merged_normals_ptr[j].x;
+		merged_attribs_ptr[j * attrib_count + 1] = merged_normals_ptr[j].y;
+		merged_attribs_ptr[j * attrib_count + 2] = merged_normals_ptr[j].z;
+
+		if (colors_ptr) {
+			unsigned int rj = vertex_inverse_remap[j];
+
+			merged_attribs_ptr[j * attrib_count + 3] = colors_ptr[rj].r;
+			merged_attribs_ptr[j * attrib_count + 4] = colors_ptr[rj].g;
+			merged_attribs_ptr[j * attrib_count + 5] = colors_ptr[rj].b;
+		}
+	}
+
+	print_verbose("LOD Generation: Triangles " + itos(index_count / 3) + ", vertices " + itos(vertex_count) + " (merged " + itos(merged_vertex_count) + ")" + (deformable ? ", deformable" : ""));
+
+	const float max_mesh_error = 1.0f; // We only need LODs that can be selected by error threshold.
+	const unsigned min_target_indices = 12;
+
+	LocalVector<int> current_indices(merged_indices);
+	float current_error = 0.0f;
+	bool allow_prune = true;
+
+	while (current_indices.size() > min_target_indices * 2) {
+		unsigned int current_index_count = current_indices.size();
+		unsigned int target_index_count = MAX(((current_index_count / 3) / 2) * 3, min_target_indices);
+
+		PackedInt32Array new_indices;
+		new_indices.resize(current_index_count);
+
+		int simplify_options = SurfaceTool::SIMPLIFY_SPARSE; // Does not change appearance, but speeds up subsequent iterations.
+
+		// Lock geometric boundary in case the mesh is composed of multiple material subsets.
+		simplify_options |= SurfaceTool::SIMPLIFY_LOCK_BORDER;
+
+		if (allow_prune) {
+			// Remove small disconnected components.
+			simplify_options |= SurfaceTool::SIMPLIFY_PRUNE;
+		}
+
+		if (deformable) {
+			// Improves appearance of deformable objects after deformation by using more regular tessellation.
+			simplify_options |= SurfaceTool::SIMPLIFY_REGULARIZE;
+		}
+
+		float step_error = 0.0f;
+		size_t new_index_count = SurfaceTool::simplify_with_attrib_func(
+				(unsigned int *)new_indices.ptrw(),
+				(const uint32_t *)current_indices.ptr(), current_index_count,
+				merged_vertices_f32.ptr(), merged_vertex_count,
+				sizeof(float) * 3, // Vertex stride
+				merged_attribs_ptr,
+				sizeof(float) * attrib_count, // Attribute stride
+				attrib_weights, attrib_count,
+				nullptr, // Vertex lock
+				target_index_count,
+				max_mesh_error,
+				simplify_options,
+				&step_error);
+
+		if (new_index_count == 0 && allow_prune) {
+			// If the best result the simplifier could arrive at with pruning enabled is 0 triangles, there might still be an opportunity
+			// to reduce the number of triangles further *without* completely decimating the mesh. It will be impossible to reach the target
+			// this way - if the target was reachable without going down to 0, the simplifier would have done it! - but we might still be able
+			// to get one more slightly lower level if we retry without pruning.
+			allow_prune = false;
+			continue;
+		}
+
+		// Accumulate error over iterations. Usually, it's correct to use step_error as is; however, on coarse LODs, we may start
+		// getting *smaller* relative error compared to the previous LOD. To make sure the error is monotonic and strictly increasing,
+		// and to limit the switching (pop) distance, we ensure the error grows by an arbitrary factor each iteration.
+		current_error = MAX(current_error * 1.5f, step_error);
+
+		new_indices.resize(new_index_count);
+		current_indices = new_indices;
+
+		if (new_index_count == 0 || (new_index_count >= current_index_count * 0.75f)) {
+			print_verbose("  LOD stop: got " + itos(new_index_count / 3) + " triangles when asking for " + itos(target_index_count / 3));
+			break;
+		}
+
+		if (current_error > max_mesh_error) {
+			print_verbose("  LOD stop: reached " + rtos(current_error) + " cumulative error (step error " + rtos(step_error) + ")");
+			break;
+		}
+
+		// We need to remap the LOD indices back to the original vertex array; note that we already copied new_indices into current_indices for subsequent iteration.
+		{
+			int *ptrw = new_indices.ptrw();
+			for (unsigned int j = 0; j < new_index_count; j++) {
+				ptrw[j] = vertex_inverse_remap[ptrw[j]];
+			}
+		}
+
+		Surface::LOD lod;
+		lod.distance = MAX(current_error * scale, CMP_EPSILON2);
+		lod.indices = new_indices;
+		r_surface.lods.push_back(lod);
+
+		print_verbose("  LOD " + itos(r_surface.lods.size()) + ": " + itos(new_index_count / 3) + " triangles, error " + rtos(current_error) + " (step error " + rtos(step_error) + ")");
+	}
+
+	r_surface.lods.sort_custom<Surface::LODComparator>();
+
+	return OK;
+}
+
+void ImporterMesh::_generate_small_surface_lods(uint32_t p_index, GenerateLODsJob *p_job) {
+	_generate_surface_lods(*p_job->surfaces[p_index], p_job->normal_merge_angle, *p_job->bone_transforms);
+}
 
 void ImporterMesh::generate_lods(float p_normal_merge_angle, Array p_bone_transform_array) {
 	if (!SurfaceTool::simplify_scale_func) {
@@ -582,272 +857,65 @@ void ImporterMesh::generate_lods(float p_normal_merge_angle, Array p_bone_transf
 		bone_transform_vector.push_back(p_bone_transform_array[i]);
 	}
 
-	for (int i = 0; i < surfaces.size(); i++) {
-		if (surfaces[i].primitive != Mesh::PRIMITIVE_TRIANGLES) {
-			continue;
-		}
+	Surface *surfaces_ptr = surfaces.ptrw();
 
-		surfaces.write[i].lods.clear();
-		Vector<Vector3> vertices = surfaces[i].arrays[RSE::ARRAY_VERTEX];
-		PackedInt32Array indices = surfaces[i].arrays[RSE::ARRAY_INDEX];
-		Vector<Vector3> normals = surfaces[i].arrays[RSE::ARRAY_NORMAL];
-		Vector<float> tangents = surfaces[i].arrays[RSE::ARRAY_TANGENT];
-		Vector<Vector2> uvs = surfaces[i].arrays[RSE::ARRAY_TEX_UV];
-		Vector<Vector2> uv2s = surfaces[i].arrays[RSE::ARRAY_TEX_UV2];
-		Vector<int> bones = surfaces[i].arrays[RSE::ARRAY_BONES];
-		Vector<float> weights = surfaces[i].arrays[RSE::ARRAY_WEIGHTS];
-		Vector<Color> colors = surfaces[i].arrays[RSE::ARRAY_COLOR];
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	// Threads of the pool don't wait for each other, and the messages must stay in order.
+	if (surfaces.size() > 1 && pool && pool->get_thread_count() > 1 && pool->get_thread_index() == -1 && !is_print_verbose_enabled()) {
+		// The simplifier itself uses several threads for large surfaces, and it's better at sharing the work of one that dominates the mesh.
+		const int64_t LARGE_SURFACE_INDICES = 1 << 16;
+		// Smaller amounts of work don't take long enough to use several threads.
+		const int64_t MIN_GROUP_INDICES = 1 << 12;
 
-		unsigned int index_count = indices.size();
-		unsigned int vertex_count = vertices.size();
-
-		if (index_count == 0) {
-			continue; //no lods if no indices
-		}
-		ERR_FAIL_COND_MSG(index_count % 3 != 0, "ImporterMesh::generate_lods: Indexed triangle meshes MUST have an index array with a size that is a multiple of 3, but got " + itos(index_count) + " indices. Cannot generate LODs for this invalid mesh.");
-
-		const Vector3 *vertices_ptr = vertices.ptr();
-		const int *indices_ptr = indices.ptr();
-
-		if (normals.is_empty()) {
-			normals.resize(index_count);
-			Vector3 *n_ptr = normals.ptrw();
-			for (unsigned int j = 0; j < index_count; j += 3) {
-				const Vector3 &v0 = vertices_ptr[indices_ptr[j + 0]];
-				const Vector3 &v1 = vertices_ptr[indices_ptr[j + 1]];
-				const Vector3 &v2 = vertices_ptr[indices_ptr[j + 2]];
-				Vector3 n = vec3_cross(v0 - v2, v0 - v1).normalized();
-				n_ptr[j + 0] = n;
-				n_ptr[j + 1] = n;
-				n_ptr[j + 2] = n;
-			}
-		}
-
-		bool deformable = bones.size() > 0 || blend_shapes.size() > 0;
-
-		if (bones.size() > 0 && weights.size() && bone_transform_vector.size() > 0) {
-			Vector3 *vertices_ptrw = vertices.ptrw();
-
-			// Apply bone transforms to regular surface.
-			unsigned int bone_weight_length = surfaces[i].flags & Mesh::ARRAY_FLAG_USE_8_BONE_WEIGHTS ? 8 : 4;
-
-			const int *bo = bones.ptr();
-			const float *we = weights.ptr();
-
-			for (unsigned int j = 0; j < vertex_count; j++) {
-				VERTEX_SKIN_FUNC(bone_weight_length, j, vertices_ptr, vertices_ptrw, bone_transform_vector, bo, we)
-			}
-
-			vertices_ptr = vertices.ptr();
-		}
-
-		float normal_merge_threshold = Math::cos(Math::deg_to_rad(p_normal_merge_angle));
-		const Vector3 *normals_ptr = normals.ptr();
-
-		// First merged vertex at each position. The others at the same position follow in `next_close_vertex`.
-		AHashMap<Vector3, int> unique_vertices(vertex_count);
-		LocalVector<int> next_close_vertex;
-
-		LocalVector<int> vertex_remap;
-		LocalVector<int> vertex_inverse_remap;
-		LocalVector<Vector3> merged_vertices;
-		LocalVector<Vector3> merged_normals;
-		LocalVector<int> merged_normals_counts;
-		next_close_vertex.reserve(vertex_count);
-		vertex_remap.reserve(vertex_count);
-		vertex_inverse_remap.reserve(vertex_count);
-		merged_vertices.reserve(vertex_count);
-		merged_normals.reserve(vertex_count);
-		merged_normals_counts.reserve(vertex_count);
-		const Vector2 *uvs_ptr = uvs.ptr();
-		const Vector2 *uv2s_ptr = uv2s.ptr();
-		const float *tangents_ptr = tangents.ptr();
-		const Color *colors_ptr = colors.ptr();
-
-		for (unsigned int j = 0; j < vertex_count; j++) {
-			const Vector3 &v = vertices_ptr[j];
-			const Vector3 &n = normals_ptr[j];
-
-			int *first_close_vertex = unique_vertices.getptr(v);
-			int last_close_vertex = -1;
-			bool found = false;
-
-			for (int k = first_close_vertex ? *first_close_vertex : -1; k != -1; k = next_close_vertex[k]) {
-				const Pair<int, int> idx(k, vertex_inverse_remap[k]);
-				bool is_uvs_close = (!uvs_ptr || uvs_ptr[j].distance_squared_to(uvs_ptr[idx.second]) < CMP_EPSILON2);
-				bool is_uv2s_close = (!uv2s_ptr || uv2s_ptr[j].distance_squared_to(uv2s_ptr[idx.second]) < CMP_EPSILON2);
-				bool is_tang_aligned = !tangents_ptr || (tangents_ptr[j * 4 + 3] < 0) == (tangents_ptr[idx.second * 4 + 3] < 0);
-				ERR_FAIL_INDEX(idx.second, normals.size());
-				bool is_normals_close = normals_ptr[idx.second].dot(n) > normal_merge_threshold;
-				bool is_col_close = (!colors_ptr || colors_ptr[j].is_equal_approx(colors_ptr[idx.second]));
-				if (is_uvs_close && is_uv2s_close && is_normals_close && is_tang_aligned && is_col_close) {
-					vertex_remap.push_back(idx.first);
-					merged_normals[idx.first] += normals_ptr[idx.second];
-					merged_normals_counts[idx.first]++;
-					found = true;
-					break;
-				}
-				last_close_vertex = k;
-			}
-
-			if (!found) {
-				int vcount = merged_vertices.size();
-				if (last_close_vertex == -1) {
-					unique_vertices.insert_new(v, vcount);
-				} else {
-					next_close_vertex[last_close_vertex] = vcount;
-				}
-				next_close_vertex.push_back(-1);
-				vertex_inverse_remap.push_back(j);
-				merged_vertices.push_back(v);
-				vertex_remap.push_back(vcount);
-				merged_normals.push_back(n);
-				merged_normals_counts.push_back(1);
-			}
-		}
-
-		LocalVector<int> merged_indices;
-		merged_indices.resize(index_count);
-		for (unsigned int j = 0; j < index_count; j++) {
-			merged_indices[j] = vertex_remap[indices_ptr[j]];
-		}
-
-		unsigned int merged_vertex_count = merged_vertices.size();
-		const Vector3 *merged_vertices_ptr = merged_vertices.ptr();
-		Vector3 *merged_normals_ptr = merged_normals.ptr();
-
-		{
-			const int *counts_ptr = merged_normals_counts.ptr();
-			for (unsigned int j = 0; j < merged_vertex_count; j++) {
-				merged_normals_ptr[j] /= counts_ptr[j];
-			}
-		}
-
-		Vector<float> merged_vertices_f32 = vector3_to_float32_array(merged_vertices_ptr, merged_vertex_count);
-		float scale = SurfaceTool::simplify_scale_func(merged_vertices_f32.ptr(), merged_vertex_count, sizeof(float) * 3);
-
-		const size_t attrib_count = 6; // 3 for normal + 3 for color (if present)
-
-		float attrib_weights[attrib_count] = {};
-
-		// Give some weight to normal preservation
-		attrib_weights[0] = attrib_weights[1] = attrib_weights[2] = 1.0f;
-
-		// Give some weight to colors but only if present to avoid redundant computations during simplification
-		if (colors_ptr) {
-			attrib_weights[3] = attrib_weights[4] = attrib_weights[5] = 1.0f;
-		}
-
-		LocalVector<float> merged_attribs;
-		merged_attribs.resize(merged_vertex_count * attrib_count);
-		float *merged_attribs_ptr = merged_attribs.ptr();
-
-		memset(merged_attribs_ptr, 0, merged_attribs.size() * sizeof(float));
-
-		for (unsigned int j = 0; j < merged_vertex_count; ++j) {
-			merged_attribs_ptr[j * attrib_count + 0] = merged_normals_ptr[j].x;
-			merged_attribs_ptr[j * attrib_count + 1] = merged_normals_ptr[j].y;
-			merged_attribs_ptr[j * attrib_count + 2] = merged_normals_ptr[j].z;
-
-			if (colors_ptr) {
-				unsigned int rj = vertex_inverse_remap[j];
-
-				merged_attribs_ptr[j * attrib_count + 3] = colors_ptr[rj].r;
-				merged_attribs_ptr[j * attrib_count + 4] = colors_ptr[rj].g;
-				merged_attribs_ptr[j * attrib_count + 5] = colors_ptr[rj].b;
-			}
-		}
-
-		print_verbose("LOD Generation: Triangles " + itos(index_count / 3) + ", vertices " + itos(vertex_count) + " (merged " + itos(merged_vertex_count) + ")" + (deformable ? ", deformable" : ""));
-
-		const float max_mesh_error = 1.0f; // We only need LODs that can be selected by error threshold.
-		const unsigned min_target_indices = 12;
-
-		LocalVector<int> current_indices(merged_indices);
-		float current_error = 0.0f;
-		bool allow_prune = true;
-
-		while (current_indices.size() > min_target_indices * 2) {
-			unsigned int current_index_count = current_indices.size();
-			unsigned int target_index_count = MAX(((current_index_count / 3) / 2) * 3, min_target_indices);
-
-			PackedInt32Array new_indices;
-			new_indices.resize(current_index_count);
-
-			int simplify_options = SurfaceTool::SIMPLIFY_SPARSE; // Does not change appearance, but speeds up subsequent iterations.
-
-			// Lock geometric boundary in case the mesh is composed of multiple material subsets.
-			simplify_options |= SurfaceTool::SIMPLIFY_LOCK_BORDER;
-
-			if (allow_prune) {
-				// Remove small disconnected components.
-				simplify_options |= SurfaceTool::SIMPLIFY_PRUNE;
-			}
-
-			if (deformable) {
-				// Improves appearance of deformable objects after deformation by using more regular tessellation.
-				simplify_options |= SurfaceTool::SIMPLIFY_REGULARIZE;
-			}
-
-			float step_error = 0.0f;
-			size_t new_index_count = SurfaceTool::simplify_with_attrib_func(
-					(unsigned int *)new_indices.ptrw(),
-					(const uint32_t *)current_indices.ptr(), current_index_count,
-					merged_vertices_f32.ptr(), merged_vertex_count,
-					sizeof(float) * 3, // Vertex stride
-					merged_attribs_ptr,
-					sizeof(float) * attrib_count, // Attribute stride
-					attrib_weights, attrib_count,
-					nullptr, // Vertex lock
-					target_index_count,
-					max_mesh_error,
-					simplify_options,
-					&step_error);
-
-			if (new_index_count == 0 && allow_prune) {
-				// If the best result the simplifier could arrive at with pruning enabled is 0 triangles, there might still be an opportunity
-				// to reduce the number of triangles further *without* completely decimating the mesh. It will be impossible to reach the target
-				// this way - if the target was reachable without going down to 0, the simplifier would have done it! - but we might still be able
-				// to get one more slightly lower level if we retry without pruning.
-				allow_prune = false;
+		LocalVector<Surface *> large_surfaces;
+		LocalVector<Surface *> small_surfaces;
+		int64_t small_index_count = 0;
+		int64_t max_small_index_count = 0;
+		bool valid = true;
+		for (int i = 0; i < surfaces.size(); i++) {
+			Surface &surface = surfaces_ptr[i];
+			if (surface.primitive != Mesh::PRIMITIVE_TRIANGLES) {
 				continue;
 			}
 
-			// Accumulate error over iterations. Usually, it's correct to use step_error as is; however, on coarse LODs, we may start
-			// getting *smaller* relative error compared to the previous LOD. To make sure the error is monotonic and strictly increasing,
-			// and to limit the switching (pop) distance, we ensure the error grows by an arbitrary factor each iteration.
-			current_error = MAX(current_error * 1.5f, step_error);
-
-			new_indices.resize(new_index_count);
-			current_indices = new_indices;
-
-			if (new_index_count == 0 || (new_index_count >= current_index_count * 0.75f)) {
-				print_verbose("  LOD stop: got " + itos(new_index_count / 3) + " triangles when asking for " + itos(target_index_count / 3));
+			const int64_t vertex_count = Vector<Vector3>(surface.arrays[RSE::ARRAY_VERTEX]).size();
+			const int64_t index_count = Vector<int>(surface.arrays[RSE::ARRAY_INDEX]).size();
+			const int64_t normal_count = Vector<Vector3>(surface.arrays[RSE::ARRAY_NORMAL]).size();
+			const bool skinned = !bone_transform_vector.is_empty() && !Vector<int>(surface.arrays[RSE::ARRAY_BONES]).is_empty();
+			if (skinned || index_count % 3 != 0 || (index_count > 0 && (normal_count == 0 ? index_count : normal_count) < vertex_count)) {
+				// The surfaces after an invalid one must be left as they are. Bones are only validated while they are used.
+				valid = false;
 				break;
 			}
 
-			if (current_error > max_mesh_error) {
-				print_verbose("  LOD stop: reached " + rtos(current_error) + " cumulative error (step error " + rtos(step_error) + ")");
-				break;
+			if (index_count >= LARGE_SURFACE_INDICES) {
+				large_surfaces.push_back(&surface);
+			} else {
+				small_surfaces.push_back(&surface);
+				small_index_count += index_count;
+				max_small_index_count = MAX(max_small_index_count, index_count);
 			}
-
-			// We need to remap the LOD indices back to the original vertex array; note that we already copied new_indices into current_indices for subsequent iteration.
-			{
-				int *ptrw = new_indices.ptrw();
-				for (unsigned int j = 0; j < new_index_count; j++) {
-					ptrw[j] = vertex_inverse_remap[ptrw[j]];
-				}
-			}
-
-			Surface::LOD lod;
-			lod.distance = MAX(current_error * scale, CMP_EPSILON2);
-			lod.indices = new_indices;
-			surfaces.write[i].lods.push_back(lod);
-
-			print_verbose("  LOD " + itos(surfaces.write[i].lods.size()) + ": " + itos(new_index_count / 3) + " triangles, error " + rtos(current_error) + " (step error " + rtos(step_error) + ")");
 		}
 
-		surfaces.write[i].lods.sort_custom<Surface::LODComparator>();
+		if (valid && small_index_count - max_small_index_count >= MIN_GROUP_INDICES) {
+			GenerateLODsJob job;
+			job.surfaces = small_surfaces.ptr();
+			job.bone_transforms = &bone_transform_vector;
+			job.normal_merge_angle = p_normal_merge_angle;
+			WorkerThreadPool::GroupID group_task = pool->add_template_group_task(this, &ImporterMesh::_generate_small_surface_lods, &job, small_surfaces.size(), -1, true, "ImporterMeshGenerateLODs");
+			pool->wait_for_group_task_completion(group_task);
+
+			for (Surface *surface : large_surfaces) {
+				_generate_surface_lods(*surface, p_normal_merge_angle, bone_transform_vector);
+			}
+			return;
+		}
+	}
+
+	for (int i = 0; i < surfaces.size(); i++) {
+		if (_generate_surface_lods(surfaces_ptr[i], p_normal_merge_angle, bone_transform_vector) != OK) {
+			return;
+		}
 	}
 }
 

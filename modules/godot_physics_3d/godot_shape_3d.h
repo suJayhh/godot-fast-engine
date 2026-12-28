@@ -409,6 +409,13 @@ struct GodotHeightMapShape3D : public GodotConcaveShape3D {
 
 	void _setup(const Vector<real_t> &p_heights, int p_width, int p_depth, real_t p_min_height, real_t p_max_height);
 
+	// Cells with larger differences in height aren't skipped, because long edges are less precise.
+	static constexpr real_t MAX_SKIPPED_HEIGHT_DIFFERENCE = 8.0;
+
+	bool _is_cell_outside(int p_x, int p_z, const AABB &p_aabb) const;
+	template <bool with_skipping>
+	void _cull(const AABB &p_local_aabb, const AABB &p_skip_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const;
+
 public:
 	Vector<real_t> get_heights() const;
 	int get_width() const;
@@ -423,6 +430,8 @@ public:
 
 	virtual Vector3 get_closest_point_to(const Vector3 &p_point) const override;
 	virtual void cull(const AABB &p_local_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const override;
+	// Same as `cull()`, but skips the cells that are outside `p_skip_aabb`.
+	void cull_with_skipping(const AABB &p_local_aabb, const AABB &p_skip_aabb, QueryCallback p_callback, void *p_userdata, bool p_invert_backface_collision) const;
 
 	virtual Vector3 get_moment_of_inertia(real_t p_mass) const override;
 

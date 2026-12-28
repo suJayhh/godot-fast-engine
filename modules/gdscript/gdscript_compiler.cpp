@@ -284,7 +284,7 @@ static bool _can_use_validate_call(GDScriptCodeGenerator *p_generator, const Met
 		GDScriptDataType type;
 		type.kind = GDScriptDataType::BUILTIN;
 		type.builtin_type = value.get_type();
-		r_arguments.push_back(GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::CONSTANT, p_generator->add_or_get_constant(value), type));
+		r_arguments.push_back(GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::CONSTANT, p_generator->add_or_get_exact_constant(value), type));
 	}
 	return true;
 }
@@ -1254,11 +1254,14 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 							gen->write_end_jump_if_shared();
 						}
 					} else if (is_member_property) {
+						const bool uses_setter = member_property_has_setter && !member_property_is_in_setter;
+						const bool is_modified_in_place = !uses_setter && !is_static && assigned.mode == target_member_property.mode && assigned.address == target_member_property.address;
+
 						// Same as above but for script members.
-						if (!known_type) {
+						if (!known_type && !is_modified_in_place) {
 							gen->write_jump_if_shared(assigned);
 						}
-						if (member_property_has_setter && !member_property_is_in_setter) {
+						if (uses_setter) {
 							Vector<GDScriptCodeGenerator::Address> args;
 							args.push_back(assigned);
 							GDScriptCodeGenerator::Address call_base = is_static ? GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::CLASS) : GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::SELF);
@@ -1268,10 +1271,10 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 							gen->write_assign(temp, assigned);
 							gen->write_set_static_variable(temp, static_var_class, static_var_index);
 							gen->pop_temporary();
-						} else {
+						} else if (!is_modified_in_place) {
 							gen->write_assign(target_member_property, assigned);
 						}
-						if (!known_type) {
+						if (!known_type && !is_modified_in_place) {
 							gen->write_end_jump_if_shared();
 						}
 					}

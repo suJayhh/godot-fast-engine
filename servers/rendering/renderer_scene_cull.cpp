@@ -50,6 +50,13 @@
 #include "core/os/os.h"
 #endif
 
+static _FORCE_INLINE_ void _prefetch_range(const void *p_address, size_t p_size) {
+	const uint8_t *address = static_cast<const uint8_t *>(p_address);
+	for (size_t i = 0; i < p_size; i += 64) {
+		prefetch_read(address + i);
+	}
+}
+
 /* HALTON SEQUENCE */
 
 #ifndef _3D_DISABLED
@@ -2023,8 +2030,11 @@ void RendererSceneCull::_update_instance_aabb(Instance *p_instance) const {
 	if (p_instance->base_type == RSE::INSTANCE_MESH && p_instance->skeleton.is_null()) {
 		// Instances are notified when the AABB of their mesh changes, except when it's updated for the skeleton of another instance.
 		const uint64_t update_count = RSG::mesh_storage->get_skeleton_aabb_update_count();
-		if (!p_instance->update_base_aabb && p_instance->skeleton_aabb_update_count == update_count) {
+		if (!p_instance->update_base_aabb && (!p_instance->base_has_bone_weights || p_instance->skeleton_aabb_update_count == update_count)) {
 			return;
+		}
+		if (p_instance->update_base_aabb) {
+			p_instance->base_has_bone_weights = RSG::mesh_storage->mesh_has_bone_weights(p_instance->base);
 		}
 		p_instance->skeleton_aabb_update_count = update_count;
 	}
@@ -2400,7 +2410,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			cull.shadows[p_shadow_index].cascades[i].split = distances[i + 1];
 			cull.shadows[p_shadow_index].cascades[i].shadow_texel_size = radius * 2.0 / texture_size;
 			cull.shadows[p_shadow_index].cascades[i].bias_scale = (z_max - z_min_cam);
-			cull.shadows[p_shadow_index].cascades[i].range_begin = z_max;
+			cull.shadows[p_shadow_index].cascades[i].range_begin = z_max - z_vec.dot(p_cam_transform.origin);
 			cull.shadows[p_shadow_index].cascades[i].uv_scale = uv_scale;
 		}
 	}
@@ -3043,6 +3053,14 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 		const bool group_in_camera = group.tests & VisibleInstanceGroup::IN_CAMERA;
 		const bool group_in_sdfgi = group.tests & VisibleInstanceGroup::IN_SDFGI;
 		const uint64_t group_shadows = group.tests >> VisibleInstanceGroup::SHADOWS_SHIFT;
+
+		// The groups aren't consecutive, so request the memory of the next ones in advance.
+		constexpr uint32_t PREFETCH_DISTANCE = 4;
+		if (group_index + PREFETCH_DISTANCE < p_to_group) {
+			const uint64_t next_from = uint64_t(visible_instance_groups[group_index + PREFETCH_DISTANCE].index) << Scenario::INSTANCE_GROUP_SHIFT;
+			_prefetch_range(&cull_data.scenario->instance_data[next_from], sizeof(InstanceData) * Scenario::INSTANCE_GROUP_SIZE);
+			_prefetch_range(&cull_data.scenario->instance_aabbs[next_from], sizeof(InstanceBounds) * Scenario::INSTANCE_GROUP_SIZE);
+		}
 
 		// Check the bounds of the whole group first. The pages are larger than the groups, so their instances are consecutive in memory.
 		const InstanceBoundsGroup group_bounds(&cull_data.scenario->instance_aabbs[group_from], group_to - group_from);
@@ -4511,8 +4529,39 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->update_dependencies = false;
 }
 
+void RendererSceneCull::_prefetch_dirty_instances() const {
+	// Updating an instance uses memory in many different places. Request it for the next ones in several steps,
+	// as the location of most of it is only known after the previous part was loaded.
+	const SelfList<Instance> *E = _instance_update_list.first();
+	for (int i = 1; i <= 4; i++) {
+		E = E->next();
+		if (!E) {
+			return;
+		}
+
+		const Instance *instance = E->self();
+		if (i == 4) {
+			_prefetch_range(instance, sizeof(Instance));
+		} else if (i == 2) {
+			DynamicBVH::prefetch(instance->indexer_id);
+			if (instance->base_data && ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+				_prefetch_range(instance->base_data, sizeof(InstanceGeometryData));
+			}
+			if (instance->scenario && instance->array_index >= 0) {
+				prefetch_read(&instance->scenario->instance_aabbs[instance->array_index]);
+			}
+		} else if (i == 1) {
+			DynamicBVH::prefetch_parent(instance->indexer_id);
+			if (instance->base_data && ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+				_prefetch_range(static_cast<const InstanceGeometryData *>(instance->base_data)->geometry_instance, sizeof(RenderGeometryInstanceBase));
+			}
+		}
+	}
+}
+
 void RendererSceneCull::update_dirty_instances() const {
 	while (_instance_update_list.first()) {
+		_prefetch_dirty_instances();
 		_update_dirty_instance(_instance_update_list.first()->self());
 	}
 

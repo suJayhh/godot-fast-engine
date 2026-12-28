@@ -581,7 +581,12 @@ Array Array::recursive_duplicate(bool p_deep, ResourceDeepDuplicateMode p_deep_s
 		new_arr.resize(element_count);
 		Variant *write = new_arr._p->array.ptrw();
 		for (int i = 0; i < element_count; i++) {
-			write[i] = get(i).recursive_duplicate(true, p_deep_subresources_mode, recursion_count);
+			const Variant &element = _p->array[i];
+			if (Variant::is_type_shared(element.get_type())) {
+				write[i] = Variant(element).recursive_duplicate(true, p_deep_subresources_mode, recursion_count);
+			} else {
+				write[i] = element;
+			}
 		}
 
 		// Variant::recursive_duplicate() may have created a remap cache by now.
@@ -791,16 +796,8 @@ static void _sort_elements(Vector<Variant> &r_array, const Comparator &p_compara
 	SortArray<const Variant *, _PointedVariantComparator<Comparator>, true> sorter{ { p_comparator } };
 	sorter.sort(order.ptr(), size);
 
-	if (unlikely(r_array.ptr() != elements_ptr)) {
-		// It was modified, so the elements can't be reused.
-		Vector<Variant> sorted;
-		sorted.resize(size);
-		Variant *sorted_ptr = sorted.ptrw();
-		for (int64_t i = 0; i < size; i++) {
-			sorted_ptr[i] = *order[i];
-		}
-		r_array = sorted;
-		return;
+	if (unlikely(r_array.size() < size)) {
+		return; // Elements were removed while comparing them, so there's no order for the remaining ones.
 	}
 
 	elements = Vector<Variant>();

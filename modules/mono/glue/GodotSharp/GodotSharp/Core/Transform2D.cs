@@ -178,6 +178,7 @@ namespace Godot
         /// <seealso cref="BasisXformInv(Vector2)"/>
         /// <param name="v">A vector to transform.</param>
         /// <returns>The transformed vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 BasisXform(Vector2 v)
         {
             return new Vector2(Tdotx(v), Tdoty(v));
@@ -194,6 +195,7 @@ namespace Godot
         /// <seealso cref="BasisXform(Vector2)"/>
         /// <param name="v">A vector to inversely transform.</param>
         /// <returns>The inversely transformed vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector2 BasisXformInv(Vector2 v)
         {
             return new Vector2(X.Dot(v), Y.Dot(v));
@@ -323,11 +325,13 @@ namespace Godot
             return copy;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private readonly real_t Tdotx(Vector2 with)
         {
             return (this[0, 0] * with[0]) + (this[1, 0] * with[1]);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private readonly real_t Tdoty(Vector2 with)
         {
             return (this[0, 1] * with[0]) + (this[1, 1] * with[1]);
@@ -390,6 +394,7 @@ namespace Godot
         /// <param name="xAxis">The X vector, or column index 0.</param>
         /// <param name="yAxis">The Y vector, or column index 1.</param>
         /// <param name="originPos">The origin vector, or column index 2.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Transform2D(Vector2 xAxis, Vector2 yAxis, Vector2 originPos)
         {
             X = xAxis;
@@ -407,6 +412,7 @@ namespace Godot
         /// <param name="yy">The Y component of the Y column vector, accessed via <c>t.Y.Y</c> or <c>[1][1]</c>.</param>
         /// <param name="ox">The X component of the origin vector, accessed via <c>t.Origin.X</c> or <c>[2][0]</c>.</param>
         /// <param name="oy">The Y component of the origin vector, accessed via <c>t.Origin.Y</c> or <c>[2][1]</c>.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Transform2D(real_t xx, real_t xy, real_t yx, real_t yy, real_t ox, real_t oy)
         {
             X = new Vector2(xx, xy);
@@ -480,6 +486,7 @@ namespace Godot
         /// <param name="transform">The transformation to apply.</param>
         /// <param name="vector">A Vector2 to transform.</param>
         /// <returns>The transformed Vector2.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator *(Transform2D transform, Vector2 vector)
         {
             return new Vector2(transform.Tdotx(vector), transform.Tdoty(vector)) + transform.Origin;
@@ -495,6 +502,7 @@ namespace Godot
         /// <param name="vector">A Vector2 to inversely transform.</param>
         /// <param name="transform">The transformation to apply.</param>
         /// <returns>The inversely transformed Vector2.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector2 operator *(Vector2 vector, Transform2D transform)
         {
             Vector2 vInv = vector - transform.Origin;
@@ -507,6 +515,7 @@ namespace Godot
         /// <param name="transform">The transformation to apply.</param>
         /// <param name="rect">A Rect2 to transform.</param>
         /// <returns>The transformed Rect2.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Rect2 operator *(Transform2D transform, Rect2 rect)
         {
             Vector2 pos = transform * rect.Position;

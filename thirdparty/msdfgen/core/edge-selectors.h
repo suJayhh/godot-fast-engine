@@ -46,15 +46,21 @@ public:
         double absDistance;
         double aDomainDistance, bDomainDistance;
         double aPerpendicularDistance, bPerpendicularDistance;
+        // Only depend on the edge and its neighbors, set by the first call of addEdge
+        Point2 aPoint, bPoint;
+        Vector2 aDir, bDir;
+        Vector2 aDomainDir, bDomainDir;
+        bool initialized;
 
         EdgeCache();
+        void initialize(const EdgeSegment *prevEdge, const EdgeSegment *edge, const EdgeSegment *nextEdge);
     };
 
     static bool getPerpendicularDistance(double &distance, const Vector2 &ep, const Vector2 &edgeDir);
 
     PerpendicularDistanceSelectorBase();
     void reset(double delta);
-    bool isEdgeRelevant(const EdgeCache &cache, const EdgeSegment *edge, const Point2 &p) const;
+    bool isEdgeRelevant(const EdgeCache &cache, double delta) const;
     void addEdgeTrueDistance(const EdgeSegment *edge, const SignedDistance &distance, double param);
     void addEdgePerpendicularDistance(double distance);
     void merge(const PerpendicularDistanceSelectorBase &other);

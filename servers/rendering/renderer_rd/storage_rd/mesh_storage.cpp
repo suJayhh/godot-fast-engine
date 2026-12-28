@@ -443,6 +443,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	s->aabb = new_surface.aabb;
 	s->bone_aabbs = new_surface.bone_aabbs; //only really useful for returning them.
 	s->mesh_to_skeleton_xform = p_surface.mesh_to_skeleton_xform;
+	s->bone_bounds.create(s->bone_aabbs, s->mesh_to_skeleton_xform);
 
 	s->uv_scale = new_surface.uv_scale;
 
@@ -730,80 +731,12 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 		const Mesh::Surface &surface = *mesh->surfaces[i];
 		if ((surface.format & RSE::ARRAY_FORMAT_BONES) && surface.bone_aabbs.size()) {
 			int bs = surface.bone_aabbs.size();
-			const AABB *skbones = surface.bone_aabbs.ptr();
 
 			int sbs = skeleton->size;
 			ERR_CONTINUE(bs > sbs);
 			const float *baseptr = skeleton->data.ptr();
 
-			bool found_bone_aabb = false;
-
-			if (skeleton->use_2d) {
-				for (int j = 0; j < bs; j++) {
-					if (skbones[j].size == Vector3(-1, -1, -1)) {
-						continue; //bone is unused
-					}
-
-					const float *dataptr = baseptr + j * 8;
-
-					Transform3D mtx;
-
-					mtx.basis.rows[0][0] = dataptr[0];
-					mtx.basis.rows[0][1] = dataptr[1];
-					mtx.origin.x = dataptr[3];
-
-					mtx.basis.rows[1][0] = dataptr[4];
-					mtx.basis.rows[1][1] = dataptr[5];
-					mtx.origin.y = dataptr[7];
-
-					// Transform bounds to skeleton's space before applying animation data.
-					AABB baabb = surface.mesh_to_skeleton_xform.xform(skbones[j]);
-					baabb = mtx.xform(baabb);
-
-					if (!found_bone_aabb) {
-						laabb = baabb;
-						found_bone_aabb = true;
-					} else {
-						laabb.merge_with(baabb);
-					}
-				}
-			} else {
-				for (int j = 0; j < bs; j++) {
-					if (skbones[j].size == Vector3(-1, -1, -1)) {
-						continue; //bone is unused
-					}
-
-					const float *dataptr = baseptr + j * 12;
-
-					Transform3D mtx;
-
-					mtx.basis.rows[0][0] = dataptr[0];
-					mtx.basis.rows[0][1] = dataptr[1];
-					mtx.basis.rows[0][2] = dataptr[2];
-					mtx.origin.x = dataptr[3];
-					mtx.basis.rows[1][0] = dataptr[4];
-					mtx.basis.rows[1][1] = dataptr[5];
-					mtx.basis.rows[1][2] = dataptr[6];
-					mtx.origin.y = dataptr[7];
-					mtx.basis.rows[2][0] = dataptr[8];
-					mtx.basis.rows[2][1] = dataptr[9];
-					mtx.basis.rows[2][2] = dataptr[10];
-					mtx.origin.z = dataptr[11];
-
-					// Transform bounds to skeleton's space before applying animation data.
-					AABB baabb = surface.mesh_to_skeleton_xform.xform(skbones[j]);
-					baabb = mtx.xform(baabb);
-
-					if (!found_bone_aabb) {
-						laabb = baabb;
-						found_bone_aabb = true;
-					} else {
-						laabb.merge_with(baabb);
-					}
-				}
-			}
-
-			if (found_bone_aabb) {
+			if (surface.bone_bounds.get_animated_aabb(baseptr, skeleton->use_2d, laabb)) {
 				// Transform skeleton bounds back to mesh's space if any animated AABB applied.
 				laabb = surface.mesh_to_skeleton_xform.affine_inverse().xform(laabb);
 			}

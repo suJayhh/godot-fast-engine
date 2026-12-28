@@ -166,7 +166,8 @@ bool GodotPhysicsDirectSpaceState3D::intersect_ray(const RayParameters &p_parame
 	for (int n = 0; n < amount; n++) {
 		const int i = n == 0 ? first : (n <= first ? n - 1 : n);
 
-		if (ignore_far && min_projections[i] > min_d && space->intersection_query_results[i]->are_shape_aabbs_up_to_date()) {
+		// The nodes of soft bodies can be outside of their bounding box, as they are also moved after it's updated.
+		if (ignore_far && min_projections[i] > min_d && space->intersection_query_results[i]->are_shape_aabbs_up_to_date() && space->intersection_query_results[i]->get_type() != GodotCollisionObject3D::TYPE_SOFT_BODY) {
 			continue;
 		}
 

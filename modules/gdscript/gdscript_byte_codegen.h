@@ -36,6 +36,7 @@
 #include "gdscript_utility_functions.h"
 
 #include "core/templates/rb_map.h"
+#include "core/variant/variant_internal.h"
 
 class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	struct StackSlot {
@@ -117,7 +118,40 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	List<int> temp_stack;
 #endif
 
-	HashMap<Variant, int> constant_map;
+	// Containers with different element types can have equal contents, but they aren't interchangeable.
+	struct ConstantComparator {
+		static bool compare(const Variant &p_lhs, const Variant &p_rhs) {
+			if (!HashMapComparatorDefault<Variant>::compare(p_lhs, p_rhs)) {
+				return false;
+			}
+			switch (p_lhs.get_type()) {
+				case Variant::ARRAY:
+					return VariantInternal::get_array(&p_lhs)->is_same_typed(*VariantInternal::get_array(&p_rhs));
+				case Variant::DICTIONARY:
+					return VariantInternal::get_dictionary(&p_lhs)->is_same_typed(*VariantInternal::get_dictionary(&p_rhs));
+				default:
+					return true;
+			}
+		}
+	};
+
+	HashMap<Variant, int, HashMapHasherDefault, ConstantComparator> constant_map;
+
+	// Values that weren't written in the script, like default arguments of engine methods. Methods may tell containers apart by
+	// identity and can modify them, and the sign of zero matters, so don't replace them with another constant that is just equal.
+	struct ExactConstantComparator {
+		static bool compare(const Variant &p_lhs, const Variant &p_rhs) {
+			switch (p_lhs.get_type()) {
+				case Variant::ARRAY:
+				case Variant::DICTIONARY:
+					return p_lhs.identity_compare(p_rhs);
+				default:
+					return HashMapComparatorDefault<Variant>::compare(p_lhs, p_rhs) && p_lhs.stringify() == p_rhs.stringify();
+			}
+		}
+	};
+
+	HashMap<Variant, int, HashMapHasherDefault, ExactConstantComparator> exact_constant_map;
 	RBMap<StringName, int> name_map;
 #ifdef TOOLS_ENABLED
 	Vector<StringName> named_globals;
@@ -252,8 +286,18 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 		if (constant_map.has(p_constant)) {
 			return constant_map[p_constant];
 		}
-		int pos = constant_map.size();
+		int pos = constant_map.size() + exact_constant_map.size();
 		constant_map[p_constant] = pos;
+		return pos;
+	}
+
+	int get_exact_constant_pos(const Variant &p_constant) {
+		const int *existing = exact_constant_map.getptr(p_constant);
+		if (existing) {
+			return *existing;
+		}
+		int pos = constant_map.size() + exact_constant_map.size();
+		exact_constant_map[p_constant] = pos;
 		return pos;
 	}
 
@@ -495,6 +539,7 @@ public:
 	virtual uint32_t add_local(const StringName &p_name, const GDScriptDataType &p_type) override;
 	virtual uint32_t add_local_constant(const StringName &p_name, const Variant &p_constant) override;
 	virtual uint32_t add_or_get_constant(const Variant &p_constant) override;
+	virtual uint32_t add_or_get_exact_constant(const Variant &p_constant) override;
 	virtual uint32_t add_or_get_name(const StringName &p_name) override;
 	virtual uint32_t add_temporary(const GDScriptDataType &p_type) override;
 	virtual bool can_next_temporary_hold_object(const GDScriptDataType &p_type) const override;

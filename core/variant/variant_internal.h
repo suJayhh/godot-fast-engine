@@ -401,6 +401,22 @@ public:
 		obj_data.obj = o;
 	}
 
+	// For variants without a value. Only `RefCounted` objects have to be counted, so the others are just stored.
+	_FORCE_INLINE_ static void init_object(Variant *v, Object *o) {
+		if (likely(o && !o->is_ref_counted())) {
+			object_assign_without_ref_unsafe(v, o);
+		} else {
+			memnew_placement(v, Variant(o));
+		}
+	}
+
+	// Same as the destructor, for variants which most likely contain an object that isn't a `RefCounted`.
+	_FORCE_INLINE_ static void destroy_object(Variant *v) {
+		if (unlikely(v->type != Variant::OBJECT || v->_get_obj().id.is_ref_counted())) {
+			v->~Variant();
+		}
+	}
+
 	_FORCE_INLINE_ static void object_reset_data(Variant *v) {
 		v->_get_obj() = Variant::ObjData();
 	}

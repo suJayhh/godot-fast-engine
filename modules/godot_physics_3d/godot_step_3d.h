@@ -45,6 +45,10 @@ class GodotStep3D {
 	LocalVector<LocalVector<GodotConstraint3D *>> constraint_islands;
 	LocalVector<GodotConstraint3D *> all_constraints;
 
+	// Set when any of the constraints has to be pre-solved without threads.
+	SafeFlag has_thread_unsafe_constraints;
+	LocalVector<bool> is_island_pre_solved;
+
 	LocalVector<GodotSoftBody3D *> soft_bodies;
 
 	PhysicsGroupTask predict_soft_bodies_task;
@@ -57,6 +61,7 @@ class GodotStep3D {
 	void _predict_soft_body_motion(uint32_t p_soft_body_index, void *p_userdata = nullptr);
 	void _solve_soft_body_constraints(uint32_t p_soft_body_index, void *p_userdata = nullptr);
 	void _setup_constraint(uint32_t p_constraint_index, void *p_userdata = nullptr);
+	bool _can_pre_solve_island_on_thread(const LocalVector<GodotConstraint3D *> &p_constraint_island) const;
 	void _pre_solve_island(LocalVector<GodotConstraint3D *> &p_constraint_island) const;
 	void _solve_island(uint32_t p_island_index, void *p_userdata = nullptr);
 	void _check_suspend(const LocalVector<GodotBody3D *> &p_body_island) const;

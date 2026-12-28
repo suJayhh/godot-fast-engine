@@ -59,6 +59,10 @@ uint32_t GDScriptByteCodeGenerator::add_or_get_constant(const Variant &p_constan
 	return get_constant_pos(p_constant);
 }
 
+uint32_t GDScriptByteCodeGenerator::add_or_get_exact_constant(const Variant &p_constant) {
+	return get_exact_constant_pos(p_constant);
+}
+
 uint32_t GDScriptByteCodeGenerator::add_or_get_name(const StringName &p_name) {
 	return get_name_map_pos(p_name);
 }
@@ -203,11 +207,23 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 		}
 	}
 
-	if (constant_map.size()) {
-		function->_constant_count = constant_map.size();
-		function->constants.resize(constant_map.size());
+	if (constant_map.size() || exact_constant_map.size()) {
+		function->_constant_count = constant_map.size() + exact_constant_map.size();
+		function->constants.resize(function->_constant_count);
 		function->_constants_ptr = function->constants.ptrw();
 		for (const KeyValue<Variant, int> &K : constant_map) {
+			constexpr int MAX_NAME_LENGTH = 32;
+			const String *string = K.key.get_type() == Variant::STRING ? VariantInternal::get_string(&K.key) : nullptr;
+			if (string && !string->is_empty() && string->length() <= MAX_NAME_LENGTH) {
+				// Likely a key of a dictionary, which can be used in many places.
+				const StringName constant_name = *string;
+				function->constants.write[K.value] = constant_name.get_string();
+				function->constant_names.push_back(constant_name);
+			} else {
+				function->constants.write[K.value] = K.key;
+			}
+		}
+		for (const KeyValue<Variant, int> &K : exact_constant_map) {
 			function->constants.write[K.value] = K.key;
 		}
 		for (const KeyValue<StringName, int> &K : local_constants) {
@@ -496,7 +512,7 @@ GDScriptByteCodeGenerator::Address GDScriptByteCodeGenerator::convert_argument(c
 		for (const KeyValue<Variant, int> &K : constant_map) {
 			if (K.value == int(p_argument.address)) {
 				const double value = K.key;
-				return Address(Address::CONSTANT, get_constant_pos(value), type);
+				return Address(Address::CONSTANT, get_exact_constant_pos(value), type);
 			}
 		}
 	}
@@ -1391,12 +1407,10 @@ void GDScriptByteCodeGenerator::write_call(const Address &p_target, const Addres
 		append(p_arguments[i]);
 	}
 	append(p_base);
-	CallTarget ct = get_call_target(p_target);
-	append(ct.target);
+	append(p_target); // `OPCODE_CALL` doesn't use it.
 	append(p_arguments.size());
 	append(p_function_name);
 	append(inline_cache_count++);
-	ct.cleanup();
 }
 
 void GDScriptByteCodeGenerator::write_super_call(const Address &p_target, const StringName &p_function_name, const Vector<Address> &p_arguments) {
@@ -1408,6 +1422,7 @@ void GDScriptByteCodeGenerator::write_super_call(const Address &p_target, const 
 	append(ct.target);
 	append(p_arguments.size());
 	append(p_function_name);
+	append(inline_cache_count++);
 	ct.cleanup();
 }
 
@@ -1581,7 +1596,7 @@ void GDScriptByteCodeGenerator::write_call_builtin_type(const Address &p_target,
 				GDScriptDataType type;
 				type.kind = GDScriptDataType::BUILTIN;
 				type.builtin_type = value.get_type();
-				p_arguments.push_back(Address(Address::CONSTANT, get_constant_pos(value), type));
+				p_arguments.push_back(Address(Address::CONSTANT, get_exact_constant_pos(value), type));
 			}
 		}
 	}
@@ -1726,12 +1741,10 @@ void GDScriptByteCodeGenerator::write_call_method_bind(const Address &p_target, 
 	for (int i = 0; i < p_arguments.size(); i++) {
 		append(p_arguments[i]);
 	}
-	CallTarget ct = get_call_target(p_target);
 	append(p_base);
-	append(ct.target);
+	append(p_target); // `OPCODE_CALL_METHOD_BIND` doesn't use it.
 	append(p_arguments.size());
 	append(p_method);
-	ct.cleanup();
 }
 
 void GDScriptByteCodeGenerator::write_call_method_bind_validated(const Address &p_target, const Address &p_base, MethodBind *p_method, const Vector<Address> &p_arguments) {
@@ -1746,7 +1759,15 @@ void GDScriptByteCodeGenerator::write_call_method_bind_validated(const Address &
 		return_type = return_info.type;
 	}
 
-	CallTarget ct = get_call_target(p_target, return_type);
+	// The target of a method which doesn't return anything is only set to null, if there's one.
+	// This isn't a conditional expression because MSVC would copy the result, which isn't allowed.
+	const auto get_target = [&]() -> CallTarget {
+		if (has_return) {
+			return get_call_target(p_target, return_type);
+		}
+		return CallTarget(p_target, false, this);
+	};
+	CallTarget ct = get_target();
 
 	if (has_return) {
 		Variant::Type temp_type = temporaries[ct.target.address].type;
@@ -1775,12 +1796,10 @@ void GDScriptByteCodeGenerator::write_call_self(const Address &p_target, const S
 		append(p_arguments[i]);
 	}
 	append(GDScriptFunction::ADDR_SELF);
-	CallTarget ct = get_call_target(p_target);
-	append(ct.target);
+	append(p_target); // `OPCODE_CALL` doesn't use it.
 	append(p_arguments.size());
 	append(p_function_name);
 	append(inline_cache_count++);
-	ct.cleanup();
 }
 
 void GDScriptByteCodeGenerator::write_call_self_async(const Address &p_target, const StringName &p_function_name, const Vector<Address> &p_arguments) {
@@ -1803,12 +1822,10 @@ void GDScriptByteCodeGenerator::write_call_script_function(const Address &p_targ
 		append(p_arguments[i]);
 	}
 	append(p_base);
-	CallTarget ct = get_call_target(p_target);
-	append(ct.target);
+	append(p_target); // `OPCODE_CALL` doesn't use it.
 	append(p_arguments.size());
 	append(p_function_name);
 	append(inline_cache_count++);
-	ct.cleanup();
 }
 
 void GDScriptByteCodeGenerator::write_lambda(const Address &p_target, GDScriptFunction *p_function, const Vector<Address> &p_captures, bool p_use_self) {

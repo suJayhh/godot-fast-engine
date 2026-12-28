@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 #nullable enable
@@ -370,6 +371,7 @@ namespace Godot
         /// </summary>
         /// <param name="position">The position.</param>
         /// <param name="size">The size.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Rect2(Vector2 position, Vector2 size)
         {
             _position = position;
@@ -382,6 +384,7 @@ namespace Godot
         /// <param name="position">The position.</param>
         /// <param name="width">The width.</param>
         /// <param name="height">The height.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Rect2(Vector2 position, real_t width, real_t height)
         {
             _position = position;
@@ -394,6 +397,7 @@ namespace Godot
         /// <param name="x">The position's X coordinate.</param>
         /// <param name="y">The position's Y coordinate.</param>
         /// <param name="size">The size.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Rect2(real_t x, real_t y, Vector2 size)
         {
             _position = new Vector2(x, y);
@@ -407,6 +411,7 @@ namespace Godot
         /// <param name="y">The position's Y coordinate.</param>
         /// <param name="width">The width.</param>
         /// <param name="height">The height.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Rect2(real_t x, real_t y, real_t width, real_t height)
         {
             _position = new Vector2(x, y);

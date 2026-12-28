@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 #nullable enable
@@ -98,6 +99,7 @@ namespace Godot
         /// <summary>
         /// Helper method for deconstruction into a tuple.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly void Deconstruct(out int x, out int y, out int z)
         {
             x = X;
@@ -109,6 +111,7 @@ namespace Godot
         /// Returns a new vector with all components in absolute values (i.e. positive).
         /// </summary>
         /// <returns>A vector with <see cref="Mathf.Abs(int)"/> called on each component.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3I Abs()
         {
             return new Vector3I(Mathf.Abs(X), Mathf.Abs(Y), Mathf.Abs(Z));
@@ -122,6 +125,7 @@ namespace Godot
         /// <param name="min">The vector with minimum allowed values.</param>
         /// <param name="max">The vector with maximum allowed values.</param>
         /// <returns>The vector with all components clamped.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3I Clamp(Vector3I min, Vector3I max)
         {
             return new Vector3I
@@ -140,6 +144,7 @@ namespace Godot
         /// <param name="min">The minimum allowed value.</param>
         /// <param name="max">The maximum allowed value.</param>
         /// <returns>The vector with all components clamped.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3I Clamp(int min, int max)
         {
             return new Vector3I
@@ -157,6 +162,7 @@ namespace Godot
         /// </summary>
         /// <param name="to">The other vector to use.</param>
         /// <returns>The squared distance between the two vectors.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly int DistanceSquaredTo(Vector3I to)
         {
             return (to - this).LengthSquared();
@@ -168,6 +174,7 @@ namespace Godot
         /// <seealso cref="DistanceSquaredTo(Vector3I)"/>
         /// <param name="to">The other vector to use.</param>
         /// <returns>The distance between the two vectors.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t DistanceTo(Vector3I to)
         {
             return (to - this).Length();
@@ -178,6 +185,7 @@ namespace Godot
         /// </summary>
         /// <seealso cref="LengthSquared"/>
         /// <returns>The length of this vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly real_t Length()
         {
             int x2 = X * X;
@@ -193,6 +201,7 @@ namespace Godot
         /// you need to compare vectors or need the squared length for some formula.
         /// </summary>
         /// <returns>The squared length of this vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly int LengthSquared()
         {
             int x2 = X * X;
@@ -209,6 +218,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other vector to use.</param>
         /// <returns>The resulting maximum vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3I Max(Vector3I with)
         {
             return new Vector3I
@@ -226,6 +236,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other value to use.</param>
         /// <returns>The resulting maximum vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3I Max(int with)
         {
             return new Vector3I
@@ -243,6 +254,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other vector to use.</param>
         /// <returns>The resulting minimum vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3I Min(Vector3I with)
         {
             return new Vector3I
@@ -260,6 +272,7 @@ namespace Godot
         /// </summary>
         /// <param name="with">The other value to use.</param>
         /// <returns>The resulting minimum vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3I Min(int with)
         {
             return new Vector3I
@@ -296,6 +309,7 @@ namespace Godot
         /// by calling <see cref="Mathf.Sign(int)"/> on each component.
         /// </summary>
         /// <returns>A vector with all components as either <c>1</c>, <c>-1</c>, or <c>0</c>.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Vector3I Sign()
         {
             Vector3I v = this;
@@ -412,6 +426,7 @@ namespace Godot
         /// <param name="x">The vector's X component.</param>
         /// <param name="y">The vector's Y component.</param>
         /// <param name="z">The vector's Z component.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Vector3I(int x, int y, int z)
         {
             X = x;
@@ -426,6 +441,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>The added vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator +(Vector3I left, Vector3I right)
         {
             left.X += right.X;
@@ -441,6 +457,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>The subtracted vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator -(Vector3I left, Vector3I right)
         {
             left.X -= right.X;
@@ -457,6 +474,7 @@ namespace Godot
         /// </summary>
         /// <param name="vec">The vector to negate/flip.</param>
         /// <returns>The negated/flipped vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator -(Vector3I vec)
         {
             vec.X = -vec.X;
@@ -472,6 +490,7 @@ namespace Godot
         /// <param name="vec">The vector to multiply.</param>
         /// <param name="scale">The scale to multiply by.</param>
         /// <returns>The multiplied vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator *(Vector3I vec, int scale)
         {
             vec.X *= scale;
@@ -487,6 +506,7 @@ namespace Godot
         /// <param name="scale">The scale to multiply by.</param>
         /// <param name="vec">The vector to multiply.</param>
         /// <returns>The multiplied vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator *(int scale, Vector3I vec)
         {
             vec.X *= scale;
@@ -502,6 +522,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>The multiplied vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator *(Vector3I left, Vector3I right)
         {
             left.X *= right.X;
@@ -517,6 +538,7 @@ namespace Godot
         /// <param name="vec">The dividend vector.</param>
         /// <param name="divisor">The divisor value.</param>
         /// <returns>The divided vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator /(Vector3I vec, int divisor)
         {
             vec.X /= divisor;
@@ -532,6 +554,7 @@ namespace Godot
         /// <param name="vec">The dividend vector.</param>
         /// <param name="divisorv">The divisor vector.</param>
         /// <returns>The divided vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator /(Vector3I vec, Vector3I divisorv)
         {
             vec.X /= divisorv.X;
@@ -556,6 +579,7 @@ namespace Godot
         /// <param name="vec">The dividend vector.</param>
         /// <param name="divisor">The divisor value.</param>
         /// <returns>The remainder vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator %(Vector3I vec, int divisor)
         {
             vec.X %= divisor;
@@ -580,6 +604,7 @@ namespace Godot
         /// <param name="vec">The dividend vector.</param>
         /// <param name="divisorv">The divisor vector.</param>
         /// <returns>The remainder vector.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Vector3I operator %(Vector3I vec, Vector3I divisorv)
         {
             vec.X %= divisorv.X;
@@ -594,6 +619,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>Whether or not the vectors are equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator ==(Vector3I left, Vector3I right)
         {
             return left.Equals(right);
@@ -605,6 +631,7 @@ namespace Godot
         /// <param name="left">The left vector.</param>
         /// <param name="right">The right vector.</param>
         /// <returns>Whether or not the vectors are not equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator !=(Vector3I left, Vector3I right)
         {
             return !left.Equals(right);
@@ -710,6 +737,7 @@ namespace Godot
         /// Converts this <see cref="Vector3I"/> to a <see cref="Vector3"/>.
         /// </summary>
         /// <param name="value">The vector to convert.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static implicit operator Vector3(Vector3I value)
         {
             return new Vector3(value.X, value.Y, value.Z);
@@ -722,6 +750,7 @@ namespace Godot
         /// <see cref="Vector3.Floor"/> or <see cref="Vector3.Round"/> to this conversion operator instead.
         /// </summary>
         /// <param name="value">The vector to convert.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static explicit operator Vector3I(Vector3 value)
         {
             return new Vector3I((int)value.X, (int)value.Y, (int)value.Z);
@@ -743,6 +772,7 @@ namespace Godot
         /// </summary>
         /// <param name="other">The other vector.</param>
         /// <returns>Whether or not the vectors are equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool Equals(Vector3I other)
         {
             return X == other.X && Y == other.Y && Z == other.Z;

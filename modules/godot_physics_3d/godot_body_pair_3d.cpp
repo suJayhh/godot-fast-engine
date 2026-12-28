@@ -263,6 +263,9 @@ real_t combine_friction(GodotBody3D *A, GodotBody3D *B) {
 }
 
 bool GodotBodyPair3D::setup(real_t p_step) {
+	// Static bodies don't connect islands, so contacts from several of them could be added at the same time.
+	set_pre_solve_on_thread(!(A->get_mode() == PhysicsServer3D::BODY_MODE_STATIC && A->can_report_contacts()) && !(B->get_mode() == PhysicsServer3D::BODY_MODE_STATIC && B->can_report_contacts()));
+
 	check_ccd = false;
 
 	if (!A->interacts_with(B) || A->has_exception(B->get_self()) || B->has_exception(A->get_self())) {
@@ -486,7 +489,8 @@ void GodotBodyPair3D::solve(real_t p_step) {
 		return;
 	}
 
-	const real_t max_bias_av = MAX_BIAS_ROTATION / p_step;
+	// There's no limit if the time goes backwards.
+	const real_t max_bias_av = p_step > 0.0 ? MAX_BIAS_ROTATION / p_step : Math::INF;
 
 	Basis zero_basis;
 	zero_basis.set_zero();

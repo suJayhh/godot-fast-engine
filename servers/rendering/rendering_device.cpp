@@ -7300,6 +7300,10 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
 		// If the staging buffer can't fit the transfer, we recreate the buffer.
 		const uint32_t expected_buffer_size_minimum = 16 * 1024;
 		uint32_t expected_buffer_size = MAX(transfer_worker->max_transfer_size, expected_buffer_size_minimum);
+
+		// Grow until all the transfers of a frame fit, so that they don't have to wait for each other.
+		const uint32_t shared_buffer_size_maximum = 8 * 1024 * 1024;
+		expected_buffer_size = MAX(expected_buffer_size, MIN(required_size, shared_buffer_size_maximum));
 		if (expected_buffer_size > transfer_worker->staging_buffer_size_allocated) {
 			if (transfer_worker->staging_buffer.id != 0) {
 				driver->buffer_free(transfer_worker->staging_buffer);

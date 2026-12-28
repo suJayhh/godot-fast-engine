@@ -168,6 +168,7 @@ public:
 		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_GUARDED_ARITHMETIC)
 		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_GUARDED_ARITHMETIC)
 		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_GUARDED_COMPARISON)
+		GDSCRIPT_OBJECT_EQUALITY_OPERATORS(LIST_GUARDED_COMPARISON)
 #undef LIST_GUARDED_ARITHMETIC
 #undef LIST_GUARDED_COMPARISON
 #define LIST_PACKED_ARRAY(m_name, ...) GDSCRIPT_FAST_PACKED_ARRAY_OPCODES(LIST_OPCODE, m_name)
@@ -380,6 +381,7 @@ public:
 				NATIVE_METHOD, // Method (maybe a setter or getter) of the native class.
 				MEMBER_CALLABLE, // Reading a function, which gives a callable.
 				MEMBER_SIGNAL, // Reading a signal.
+				STATIC_VARIABLE, // Static variable of the class which can be accessed directly.
 			};
 
 			const Entry *next = nullptr;
@@ -392,6 +394,7 @@ public:
 			GDScriptFunction *function = nullptr;
 			MethodBind *method = nullptr;
 			StringName callable_method; // The one that the callable has. Only for calling callables.
+			GDScript *static_owner = nullptr; // The class with the static variable, which can be a base class.
 		};
 
 		// Method of a type which isn't an object, called with arguments that don't need to be converted.
@@ -443,6 +446,10 @@ public:
 		// For calling something of the class itself, which is a static function or a method like `new()`.
 		_FORCE_INLINE_ const Entry *find_class_call(const GDScript *p_script) const;
 		void add_class_call(const GDScript *p_script, const StringName &p_name);
+		// For accessing a static variable of the class itself. Use `find_class_call()` to find it.
+		bool add_static_variable(const GDScript *p_script, const StringName &p_name, bool p_set);
+		// For calling a function of the base class. The script has to be the one with the call. Use `find_class_call()` to find it.
+		void add_super_call(const GDScript *p_script, const StringName &p_name);
 		void add_get_native(const Object *p_object, const StringName &p_name);
 		void add_set_native(const Object *p_object, const StringName &p_name);
 		_FORCE_INLINE_ const BuiltinMethod *find_builtin_method(Variant::Type p_type, const Variant **p_args, int p_argcount) const;
@@ -490,6 +497,7 @@ private:
 	Vector<int> code;
 	Vector<int> default_arguments;
 	Vector<Variant> constants;
+	Vector<StringName> constant_names; // The strings in the constants share the memory of these names. It allows comparing them faster.
 	HashMap<StringName, Variant> constant_map;
 	Vector<StringName> global_names;
 	Vector<Variant::ValidatedOperatorEvaluator> operator_funcs;
@@ -582,6 +590,9 @@ private:
 
 	String _get_call_error(const String &p_where, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
 	String _get_callable_call_error(const String &p_where, const Callable &p_callable, const Variant **p_argptrs, int p_argcount, const Variant &p_ret, const Callable::CallError &p_err) const;
+	// These return false if the object isn't a class, or there's no static variable with that name which can be accessed directly.
+	static bool _get_static_variable(const Object *p_object, const StringName &p_name, InlineCache &p_cache, Variant *r_dst);
+	static bool _set_static_variable(const Object *p_object, const StringName &p_name, InlineCache &p_cache, const Variant *p_value);
 	static void _call_bound(const CallableCustomBind *p_bind, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
 	static void _call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err);
 	Variant _get_default_variant_for_data_type(const GDScriptDataType &p_data_type);
@@ -618,6 +629,8 @@ public:
 	Variant get_constant(int p_idx) const;
 	StringName get_global_name(int p_idx) const;
 
+	// The returned value is written where it's needed, instead of moving it there. It has to be null initially.
+	void call_to(Variant &r_ret, GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state = nullptr);
 	Variant call(GDScriptInstance *p_instance, const Variant **p_args, int p_argcount, Callable::CallError &r_err, CallState *p_state = nullptr);
 	void debug_get_stack_member_state(int p_line, List<Pair<StringName, int>> *r_stackvars) const;
 

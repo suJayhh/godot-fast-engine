@@ -45,13 +45,18 @@ class GodotStep2D {
 	LocalVector<LocalVector<GodotConstraint2D *>> constraint_islands;
 	LocalVector<GodotConstraint2D *> all_constraints;
 
+	// Set when any of the constraints has to be pre-solved without threads.
+	SafeFlag has_thread_unsafe_constraints;
+	LocalVector<bool> is_island_pre_solved;
+
 	PhysicsGroupTask setup_task;
 	PhysicsGroupTask solve_task;
 
 	void _populate_island(GodotBody2D *p_body, LocalVector<GodotBody2D *> &p_body_island, LocalVector<GodotConstraint2D *> &p_constraint_island);
 	void _setup_constraint(uint32_t p_constraint_index, void *p_userdata = nullptr);
+	bool _can_pre_solve_island_on_thread(const LocalVector<GodotConstraint2D *> &p_constraint_island) const;
 	void _pre_solve_island(LocalVector<GodotConstraint2D *> &p_constraint_island) const;
-	void _solve_island(uint32_t p_island_index, void *p_userdata = nullptr) const;
+	void _solve_island(uint32_t p_island_index, void *p_userdata = nullptr);
 	void _check_suspend(LocalVector<GodotBody2D *> &p_body_island) const;
 
 public:

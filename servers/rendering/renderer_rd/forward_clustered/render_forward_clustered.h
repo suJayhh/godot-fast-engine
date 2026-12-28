@@ -177,6 +177,7 @@ private:
 
 	void _update_render_base_uniform_set();
 	RID _setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
+	void _get_render_pass_uniforms(LocalVector<RD::Uniform> &r_uniforms, RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas);
 	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false);
 
 	struct BestFitNormal {
@@ -401,6 +402,7 @@ private:
 
 		LocalVector<RID> uniform_buffers;
 		LocalVector<RID> implementation_uniform_buffers;
+		LocalVector<UBO> implementation_uniform_buffers_data; // What the buffers contain.
 		uint32_t used_uniform_buffer_count = 0;
 
 		LightmapData lightmaps[MAX_LIGHTMAPS];
@@ -421,6 +423,7 @@ private:
 		uint32_t voxelgis_used = 0;
 
 		bool used_screen_texture = false;
+		bool used_screen_texture_mipmaps = false;
 		bool used_normal_texture = false;
 		bool used_depth_texture = false;
 		bool used_sss = false;
@@ -445,6 +448,16 @@ private:
 		};
 
 		LocalVector<ShadowPass> shadow_passes;
+
+		struct ShadowUniformSets {
+			RID instance_buffer;
+			LocalVector<RID> uniform_sets; // For each uniform buffer index.
+		};
+
+		// The uniform sets of the shadow passes, and what they were created with.
+		RID shadow_uniform_sets_shader;
+		LocalVector<RD::Uniform> shadow_uniforms;
+		LocalVector<ShadowUniformSets> shadow_uniform_sets;
 
 		void grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append);
 	} scene_state;
@@ -509,6 +522,7 @@ private:
 			FLAG_USES_PARTICLE_TRAILS = 65536,
 			FLAG_USES_MOTION_VECTOR = 131072,
 			FLAG_USES_STENCIL = 262144,
+			FLAG_USES_SCREEN_TEXTURE_MIPMAPS = 524288,
 		};
 
 		union {
@@ -548,6 +562,9 @@ private:
 		uint32_t color_pass_inclusion_mask = 0;
 
 		void *surface = nullptr;
+		GeometryInstanceSurfaceDataCache *next = nullptr;
+		GeometryInstanceForwardClustered *owner = nullptr;
+
 		RID material_uniform_set;
 		SceneShaderForwardClustered::ShaderData *shader = nullptr;
 		SceneShaderForwardClustered::MaterialData *material = nullptr;
@@ -556,17 +573,22 @@ private:
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;
 
-		GeometryInstanceSurfaceDataCache *next = nullptr;
-		GeometryInstanceForwardClustered *owner = nullptr;
 		SelfList<GeometryInstanceSurfaceDataCache> compilation_dirty_element;
 		SelfList<GeometryInstanceSurfaceDataCache> compilation_all_element;
 
 		GeometryInstanceSurfaceDataCache() :
 				compilation_dirty_element(this), compilation_all_element(this) {}
 
+		// Requests the part that's used for filling the render lists.
+		_FORCE_INLINE_ void prefetch_info() const {
+			prefetch_read(this);
+			prefetch_read(&owner);
+		}
+
 		_FORCE_INLINE_ void prefetch_for_draw() const {
 			prefetch_read(this);
 			prefetch_read(&owner);
+			prefetch_read(&shader_shadow);
 		}
 
 		// The shadow passes don't use anything that's specific to the color pass, and most of the materials share the same one.

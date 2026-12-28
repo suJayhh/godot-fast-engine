@@ -741,6 +741,7 @@ public:
 		//aabb stuff
 		bool update_aabb;
 		bool update_base_aabb = true; // Also set when the AABB can change because of something other than the transform.
+		bool base_has_bone_weights = false;
 		uint64_t skeleton_aabb_update_count = 0;
 		bool update_dependencies;
 
@@ -1464,6 +1465,7 @@ public:
 	void render_empty_scene(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_scenario, RID p_shadow_atlas, float p_window_output_max_value);
 
 	void render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, Ref<XRInterface> &p_xr_interface, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info = nullptr);
+	void _prefetch_dirty_instances() const;
 	void update_dirty_instances() const;
 
 	void render_particle_colliders();

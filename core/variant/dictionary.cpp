@@ -647,13 +647,28 @@ Dictionary Dictionary::recursive_duplicate(bool p_deep, ResourceDeepDuplicateMod
 		return n;
 	}
 
-	n.reserve(_p->variant_map.size());
+	if (_p->variant_map.is_empty()) {
+		return n;
+	}
+
+	// Leave enough space, so that the elements don't have to be moved while adding them.
+	n.reserve(uint32_t(_p->variant_map.size() / _p->variant_map.MAX_OCCUPANCY) + 1);
 	if (p_deep) {
 		bool is_call_chain_end = recursion_count == 0;
 
 		recursion_count++;
 		for (const KeyValue<Variant, Variant> &E : _p->variant_map) {
-			n[E.key.recursive_duplicate(true, p_deep_subresources_mode, recursion_count)] = E.value.recursive_duplicate(true, p_deep_subresources_mode, recursion_count);
+			// Keys which can't change are still unique, so there's no need to look for them.
+			if (likely(!Variant::is_type_shared(E.key.get_type()))) {
+				if (!Variant::is_type_shared(E.value.get_type())) {
+					n._p->variant_map.insert_new(E.key, E.value);
+				} else {
+					const Variant value = E.value.recursive_duplicate(true, p_deep_subresources_mode, recursion_count);
+					n._p->variant_map.insert_new(E.key, value);
+				}
+			} else {
+				n[E.key.recursive_duplicate(true, p_deep_subresources_mode, recursion_count)] = E.value.recursive_duplicate(true, p_deep_subresources_mode, recursion_count);
+			}
 		}
 
 		// Variant::recursive_duplicate() may have created a remap cache by now.
@@ -662,7 +677,11 @@ Dictionary Dictionary::recursive_duplicate(bool p_deep, ResourceDeepDuplicateMod
 		}
 	} else {
 		for (const KeyValue<Variant, Variant> &E : _p->variant_map) {
-			n[E.key] = E.value;
+			if (likely(!Variant::is_type_shared(E.key.get_type()))) {
+				n._p->variant_map.insert_new(E.key, E.value);
+			} else {
+				n[E.key] = E.value;
+			}
 		}
 	}
 

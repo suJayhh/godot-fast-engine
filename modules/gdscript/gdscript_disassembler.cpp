@@ -120,6 +120,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(CASE_ARITHMETIC)
 			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(CASE_ARITHMETIC)
 			GDSCRIPT_FAST_COMPARISON_OPERATORS(CASE_COMPARISON)
+			GDSCRIPT_OBJECT_EQUALITY_OPERATORS(CASE_COMPARISON)
 #undef CASE_OPCODE
 #undef CASE_ARITHMETIC
 #undef CASE_COMPARISON
@@ -1095,7 +1096,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				}
 				text += ")";
 
-				incr = 4 + argc;
+				incr = 5 + argc;
 			} break;
 			case OPCODE_AWAIT: {
 				text += "await ";

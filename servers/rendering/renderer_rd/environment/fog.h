@@ -143,7 +143,6 @@ private:
 			VOLUMETRIC_FOG_PROCESS_SHADER_DENSITY_WITH_SDFGI,
 			VOLUMETRIC_FOG_PROCESS_SHADER_FILTER,
 			VOLUMETRIC_FOG_PROCESS_SHADER_FOG,
-			VOLUMETRIC_FOG_PROCESS_SHADER_COPY,
 			VOLUMETRIC_FOG_PROCESS_SHADER_MAX,
 		};
 
@@ -310,20 +309,21 @@ public:
 		float length;
 		float spread;
 
-		RID light_density_map;
-		RID prev_light_density_map;
+		// One is written in each frame, and read as the history in the next one if temporal reprojection is used.
+		RID light_density_maps[2];
+		uint32_t light_density_map_index = 0;
 		RID fog_map;
 		RID density_map;
 		RID light_map;
 		RID emissive_map;
 
 		RID fog_uniform_set;
-		RID copy_uniform_set;
 
 		struct {
-			RID process_uniform_set_density;
-			RID process_uniform_set;
-			RID process_uniform_set2;
+			// By the index of the light density map.
+			RID process_uniform_set_density[2]; // Reads the history from the other light density map.
+			RID process_uniform_set[2]; // Light density map to fog map.
+			RID process_uniform_set2[2]; // Fog map to light density map.
 		} gi_dependent_sets;
 
 		RID sdfgi_uniform_set;

@@ -39,6 +39,7 @@ class GodotConstraint2D {
 	int _body_count;
 	uint64_t island_step = 0;
 	bool disabled_collisions_between_bodies = true;
+	bool pre_solve_on_thread = false;
 
 	RID self;
 
@@ -67,6 +68,11 @@ public:
 		prefetch_read((const uint8_t *)this + 64);
 		prefetch_read((const uint8_t *)this + 128);
 	}
+
+	// Whether `pre_solve()` only changes the constraint and bodies that can't be part of another island.
+	// This can change in `setup()`.
+	_FORCE_INLINE_ void set_pre_solve_on_thread(bool p_enabled) { pre_solve_on_thread = p_enabled; }
+	_FORCE_INLINE_ bool can_pre_solve_on_thread() const { return pre_solve_on_thread; }
 
 	virtual bool setup(real_t p_step) = 0;
 	virtual bool pre_solve(real_t p_step) = 0;

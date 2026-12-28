@@ -823,9 +823,38 @@ PackedStringArray FileAccess::get_extended_attributes_list(const String &p_file)
 	return fa->_get_extended_attributes_list(p_file);
 }
 
+// Characters of short strings, if all of them are ASCII ones, so that they can be stored at once and without allocating memory.
+struct ShortASCIIString {
+	static constexpr int MAX_LENGTH = 511;
+
+	uint8_t data[MAX_LENGTH + 1]; // Leaves space for a line break.
+	int length = -1; // Negative if the string can't be used.
+
+	explicit ShortASCIIString(const String &p_string) {
+		const int string_length = p_string.length();
+		if (string_length > MAX_LENGTH) {
+			return;
+		}
+		const char32_t *src = p_string.ptr();
+		char32_t all_bits = 0;
+		for (int i = 0; i < string_length; i++) {
+			all_bits |= src[i];
+			data[i] = uint8_t(src[i]);
+		}
+		if (all_bits < 0x80) {
+			length = string_length;
+		}
+	}
+};
+
 bool FileAccess::store_string(const String &p_string) {
 	if (p_string.length() == 0) {
 		return true;
+	}
+
+	const ShortASCIIString ascii(p_string);
+	if (likely(ascii.length > 0)) {
+		return store_buffer(ascii.data, ascii.length);
 	}
 
 	CharString cs = p_string.utf8();
@@ -848,6 +877,12 @@ String FileAccess::get_pascal_string() {
 }
 
 bool FileAccess::store_line(const String &p_line) {
+	ShortASCIIString ascii(p_line);
+	if (likely(ascii.length >= 0)) {
+		ascii.data[ascii.length] = '\n';
+		return store_buffer(ascii.data, ascii.length + 1);
+	}
+
 	return store_string(p_line) && store_8('\n');
 }
 

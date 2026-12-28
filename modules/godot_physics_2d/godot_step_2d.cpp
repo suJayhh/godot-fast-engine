@@ -85,6 +85,19 @@ void GodotStep2D::_populate_island(GodotBody2D *p_body, LocalVector<GodotBody2D 
 void GodotStep2D::_setup_constraint(uint32_t p_constraint_index, void *p_userdata) {
 	GodotConstraint2D *constraint = all_constraints[p_constraint_index];
 	constraint->setup(delta);
+
+	if (!constraint->can_pre_solve_on_thread() && !has_thread_unsafe_constraints.is_set()) {
+		has_thread_unsafe_constraints.set();
+	}
+}
+
+bool GodotStep2D::_can_pre_solve_island_on_thread(const LocalVector<GodotConstraint2D *> &p_constraint_island) const {
+	for (const GodotConstraint2D *constraint : p_constraint_island) {
+		if (!constraint->can_pre_solve_on_thread()) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void GodotStep2D::_pre_solve_island(LocalVector<GodotConstraint2D *> &p_constraint_island) const {
@@ -100,8 +113,12 @@ void GodotStep2D::_pre_solve_island(LocalVector<GodotConstraint2D *> &p_constrai
 	p_constraint_island.resize(valid_constraint_count);
 }
 
-void GodotStep2D::_solve_island(uint32_t p_island_index, void *p_userdata) const {
-	const LocalVector<GodotConstraint2D *> &constraint_island = constraint_islands[p_island_index];
+void GodotStep2D::_solve_island(uint32_t p_island_index, void *p_userdata) {
+	LocalVector<GodotConstraint2D *> &constraint_island = constraint_islands[p_island_index];
+	if (!is_island_pre_solved[p_island_index]) {
+		_pre_solve_island(constraint_island);
+	}
+
 	const uint32_t constraint_count = constraint_island.size();
 
 	for (int i = 0; i < iterations; i++) {
@@ -253,6 +270,7 @@ void GodotStep2D::step(GodotSpace2D *p_space, real_t p_delta) {
 	/* SETUP CONSTRAINTS / PROCESS COLLISIONS */
 
 	uint32_t total_constraint_count = all_constraints.size();
+	has_thread_unsafe_constraints.clear();
 	setup_task.run(this, &GodotStep2D::_setup_constraint, total_constraint_count, SNAME("Physics2DConstraintSetup"));
 
 	{ //profile
@@ -263,9 +281,17 @@ void GodotStep2D::step(GodotSpace2D *p_space, real_t p_delta) {
 
 	/* PRE-SOLVE CONSTRAINT ISLANDS */
 
-	// WARNING: This doesn't run on threads, because it involves thread-unsafe processing.
+	// WARNING: This doesn't run on threads for the islands with constraints that involve thread-unsafe processing.
+	// The others are pre-solved right before solving them, which gives the same results because they don't share anything that changes.
+	is_island_pre_solved.resize(island_count);
+	const bool use_threads = island_count > 1 && !p_space->is_debugging_contacts();
+	const bool check_islands = has_thread_unsafe_constraints.is_set();
 	for (uint32_t island_index = 0; island_index < island_count; ++island_index) {
-		_pre_solve_island(constraint_islands[island_index]);
+		const bool can_use_thread = use_threads && (!check_islands || _can_pre_solve_island_on_thread(constraint_islands[island_index]));
+		if (!can_use_thread) {
+			_pre_solve_island(constraint_islands[island_index]);
+		}
+		is_island_pre_solved[island_index] = !can_use_thread;
 	}
 
 	/* SOLVE CONSTRAINT ISLANDS */

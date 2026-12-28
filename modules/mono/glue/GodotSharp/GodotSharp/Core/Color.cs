@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Godot.NativeInterop;
 
@@ -334,6 +335,7 @@ namespace Godot
         /// <param name="min">The color with minimum allowed values.</param>
         /// <param name="max">The color with maximum allowed values.</param>
         /// <returns>The color with all components clamped.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Color Clamp(Color? min = null, Color? max = null)
         {
             Color minimum = min ?? new Color(0, 0, 0, 0);
@@ -398,6 +400,7 @@ namespace Godot
         /// <param name="to">The destination color for interpolation.</param>
         /// <param name="weight">A value on the range of 0.0 to 1.0, representing the amount of interpolation.</param>
         /// <returns>The resulting color of the interpolation.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly Color Lerp(Color to, real_t weight)
         {
             return new Color
@@ -586,6 +589,7 @@ namespace Godot
 		/// A value of 0 means that the color is fully transparent.
 		/// A value of 1 means that the color is fully opaque.
 		/// </param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Color(float r, float g, float b, float a = 1.0f)
         {
             R = r;
@@ -1069,6 +1073,7 @@ namespace Godot
         /// <param name="left">The left color.</param>
         /// <param name="right">The right color.</param>
         /// <returns>The added color.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color operator +(Color left, Color right)
         {
             left.R += right.R;
@@ -1085,6 +1090,7 @@ namespace Godot
         /// <param name="left">The left color.</param>
         /// <param name="right">The right color.</param>
         /// <returns>The subtracted color.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color operator -(Color left, Color right)
         {
             left.R -= right.R;
@@ -1101,6 +1107,7 @@ namespace Godot
         /// </summary>
         /// <param name="color">The color to invert.</param>
         /// <returns>The inverted color.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color operator -(Color color)
         {
             return Colors.White - color;
@@ -1113,6 +1120,7 @@ namespace Godot
         /// <param name="color">The color to multiply.</param>
         /// <param name="scale">The value to multiply by.</param>
         /// <returns>The multiplied color.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color operator *(Color color, float scale)
         {
             color.R *= scale;
@@ -1129,6 +1137,7 @@ namespace Godot
         /// <param name="scale">The value to multiply by.</param>
         /// <param name="color">The color to multiply.</param>
         /// <returns>The multiplied color.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color operator *(float scale, Color color)
         {
             color.R *= scale;
@@ -1145,6 +1154,7 @@ namespace Godot
         /// <param name="left">The left color.</param>
         /// <param name="right">The right color.</param>
         /// <returns>The multiplied color.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color operator *(Color left, Color right)
         {
             left.R *= right.R;
@@ -1161,6 +1171,7 @@ namespace Godot
         /// <param name="color">The dividend vector.</param>
         /// <param name="scale">The divisor value.</param>
         /// <returns>The divided color.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color operator /(Color color, float scale)
         {
             color.R /= scale;
@@ -1177,6 +1188,7 @@ namespace Godot
         /// <param name="left">The dividend color.</param>
         /// <param name="right">The divisor color.</param>
         /// <returns>The divided color.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Color operator /(Color left, Color right)
         {
             left.R /= right.R;
@@ -1194,6 +1206,7 @@ namespace Godot
         /// <param name="left">The left color.</param>
         /// <param name="right">The right color.</param>
         /// <returns>Whether or not the colors are equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator ==(Color left, Color right)
         {
             return left.Equals(right);
@@ -1207,6 +1220,7 @@ namespace Godot
         /// <param name="left">The left color.</param>
         /// <param name="right">The right color.</param>
         /// <returns>Whether or not the colors are equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool operator !=(Color left, Color right)
         {
             return !left.Equals(right);
@@ -1345,6 +1359,7 @@ namespace Godot
         /// </summary>
         /// <param name="other">The other color.</param>
         /// <returns>Whether or not the colors are equal.</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool Equals(Color other)
         {
             return R == other.R && G == other.G && B == other.B && A == other.A;

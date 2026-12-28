@@ -8,7 +8,7 @@ readability.
 ## accesskit
 
 - Upstream: https://github.com/AccessKit/accesskit-c
-- Version: 0.21.2 (72460cd52d1b24492393cdf54a6f19d2fd63e258, 2026)
+- Version: 0.22.3 (826d672661f9453c8b269ab3946dbcbae6300555, 2026)
 - License: MIT
 
 Files extracted from upstream source:
@@ -756,6 +756,10 @@ Files extracted from upstream source:
 - `include/` and `src/`, except `readme.md`, `*.wprp` and `etw.man` files
 - `LICENSE`
 
+Patches:
+
+- `0001-refuse-impossible-sizes.patch`
+
 
 ## mingw-std-threads
 
@@ -921,6 +925,7 @@ Files extracted from the upstream source:
 Patches:
 
 - `0001-remove-unused-save-features.patch` ([GH-113965](https://github.com/godotengine/godot/issues/113965))
+- `0002-cache-edge-directions.patch` (computes the directions of each edge once per row)
 
 
 ## openxr

@@ -113,6 +113,13 @@
 	GDSCRIPT_FAST_EQUALITY_OPERATORS_FOR(X, STRING_NAME, STRING_NAME) \
 	X(NOT_BOOL, OP_NOT, BOOL, NIL, !l)
 
+// Comparisons of objects with other objects or with null, in any order. Whether there's an object is only known when running,
+// so there are only guarded versions of these.
+// Parameters: name, operator, whether the result is true if both are the same.
+#define GDSCRIPT_OBJECT_EQUALITY_OPERATORS(X) \
+	X(EQUAL_OBJECT, OP_EQUAL, true) \
+	X(NOT_EQUAL_OBJECT, OP_NOT_EQUAL, false)
+
 // clang-format on
 
 // Packed arrays, whose elements can be accessed directly when both the array and the index have a known type.

@@ -34,6 +34,7 @@ TEST_FORCE_LINK(test_file_access)
 
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "tests/test_tools.h"
 #include "tests/test_utils.h"
 
 namespace TestFileAccess {
@@ -295,6 +296,18 @@ TEST_CASE("[FileAccess] Cursor positioning") {
 		f->seek_end(-len - 10); // seeking to a position below 0; ignored.
 		CHECK(f->get_position() == 5);
 	}
+}
+
+TEST_CASE("[FileAccess] Unknown UIDs are reported") {
+	ERR_PRINT_OFF;
+	ErrorDetector ed;
+	CHECK_FALSE(FileAccess::exists("uid://bunknownfile"));
+	CHECK(ed.has_error);
+
+	ed.clear();
+	CHECK_FALSE(FileAccess::exists("res://unknown_file"));
+	CHECK_FALSE(ed.has_error);
+	ERR_PRINT_ON;
 }
 
 } // namespace TestFileAccess

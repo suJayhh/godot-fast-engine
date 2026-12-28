@@ -31,7 +31,115 @@
 #include "mesh_storage.h"
 
 #include "core/config/engine.h"
+#include "core/math/simd_config.h"
 #include "core/math/transform_interpolator.h"
+
+void MeshBoneBounds::create(const Vector<AABB> &p_bone_aabbs, const Transform3D &p_mesh_to_skeleton_xform) {
+	bones.clear();
+	for (int i = 0; i < p_bone_aabbs.size(); i++) {
+		const AABB &bone_aabb = p_bone_aabbs[i];
+		if (bone_aabb.size == Vector3(-1, -1, -1)) {
+			continue; // Bone is unused.
+		}
+
+		// Transform bounds to skeleton's space before applying animation data.
+		const AABB aabb = p_mesh_to_skeleton_xform.xform(bone_aabb);
+		Bone bone;
+		bone.index = i;
+		bone.min = aabb.position;
+		bone.max = aabb.position + aabb.size;
+		bones.push_back(bone);
+	}
+}
+
+bool MeshBoneBounds::get_animated_aabb(const float *p_skeleton_data, bool p_use_2d, AABB &r_aabb) const {
+	if (bones.is_empty()) {
+		return false;
+	}
+
+#ifdef MATH_SSE2
+	if (!p_use_2d) {
+		// Does the same operations as the code below in the same order, so the result is exactly the same.
+		__m128 position = _mm_setzero_ps();
+		__m128 size = _mm_setzero_ps();
+		for (uint32_t i = 0; i < bones.size(); i++) {
+			const Bone &bone = bones[i];
+			const float *data = p_skeleton_data + bone.index * 12;
+			__m128 x = _mm_loadu_ps(data);
+			__m128 y = _mm_loadu_ps(data + 4);
+			__m128 z = _mm_loadu_ps(data + 8);
+			__m128 origin = _mm_setzero_ps();
+			_MM_TRANSPOSE4_PS(x, y, z, origin);
+
+			const __m128 x1 = _mm_mul_ps(x, _mm_set1_ps(bone.min.x));
+			const __m128 x2 = _mm_mul_ps(x, _mm_set1_ps(bone.max.x));
+			const __m128 y1 = _mm_mul_ps(y, _mm_set1_ps(bone.min.y));
+			const __m128 y2 = _mm_mul_ps(y, _mm_set1_ps(bone.max.y));
+			const __m128 z1 = _mm_mul_ps(z, _mm_set1_ps(bone.min.z));
+			const __m128 z2 = _mm_mul_ps(z, _mm_set1_ps(bone.max.z));
+			const __m128 bone_position = _mm_add_ps(_mm_add_ps(_mm_add_ps(origin, _mm_min_ps(x1, x2)), _mm_min_ps(y1, y2)), _mm_min_ps(z1, z2));
+			const __m128 bone_end = _mm_add_ps(_mm_add_ps(_mm_add_ps(origin, _mm_max_ps(x2, x1)), _mm_max_ps(y2, y1)), _mm_max_ps(z2, z1));
+			const __m128 bone_size = _mm_sub_ps(bone_end, bone_position);
+
+			if (i == 0) {
+				position = bone_position;
+				size = bone_size;
+			} else {
+				const __m128 end = _mm_max_ps(_mm_add_ps(size, position), _mm_add_ps(bone_size, bone_position));
+				position = _mm_min_ps(position, bone_position);
+				size = _mm_sub_ps(end, position);
+			}
+		}
+
+		float values[4];
+		_mm_storeu_ps(values, position);
+		r_aabb.position = Vector3(values[0], values[1], values[2]);
+		_mm_storeu_ps(values, size);
+		r_aabb.size = Vector3(values[0], values[1], values[2]);
+		return true;
+	}
+#endif
+
+	for (uint32_t i = 0; i < bones.size(); i++) {
+		const Bone &bone = bones[i];
+		Transform3D xform;
+		if (p_use_2d) {
+			const float *data = p_skeleton_data + bone.index * 8;
+			for (int j = 0; j < 2; j++) {
+				xform.basis.rows[j][0] = data[j * 4 + 0];
+				xform.basis.rows[j][1] = data[j * 4 + 1];
+				xform.origin[j] = data[j * 4 + 3];
+			}
+		} else {
+			const float *data = p_skeleton_data + bone.index * 12;
+			for (int j = 0; j < 3; j++) {
+				xform.basis.rows[j][0] = data[j * 4 + 0];
+				xform.basis.rows[j][1] = data[j * 4 + 1];
+				xform.basis.rows[j][2] = data[j * 4 + 2];
+				xform.origin[j] = data[j * 4 + 3];
+			}
+		}
+
+		Vector3 begin = xform.origin;
+		Vector3 end = xform.origin;
+		for (int j = 0; j < 3; j++) {
+			for (int k = 0; k < 3; k++) {
+				const real_t a = xform.basis.rows[j][k] * bone.min[k];
+				const real_t b = xform.basis.rows[j][k] * bone.max[k];
+				begin[j] += a < b ? a : b;
+				end[j] += a < b ? b : a;
+			}
+		}
+
+		const AABB bone_aabb(begin, end - begin);
+		if (i == 0) {
+			r_aabb = bone_aabb;
+		} else {
+			r_aabb.merge_with(bone_aabb);
+		}
+	}
+	return true;
+}
 
 RID RendererMeshStorage::multimesh_allocate() {
 	return _multimesh_allocate();

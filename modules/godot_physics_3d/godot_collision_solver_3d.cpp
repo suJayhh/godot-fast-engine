@@ -282,6 +282,7 @@ bool GodotCollisionSolver3D::solve_soft_body(const GodotShape3D *p_shape_A, cons
 
 struct _ConcaveCollisionInfo {
 	bool separation_only = false;
+	real_t small_face_limit = 0.0; // Faces can't be long if the sum of two of their squared edges is smaller than this.
 	GodotCollisionSolver3D::SeparationCache *cache = nullptr;
 	const Transform3D *transform_A = nullptr;
 	const GodotShape3D *shape_A = nullptr;
@@ -352,6 +353,19 @@ bool GodotCollisionSolver3D::solve_concave(const GodotShape3D *p_shape_A, const 
 
 		local_aabb.position[i] = smin;
 		local_aabb.size[i] = smax - smin;
+	}
+
+	const PhysicsServer3D::ShapeType type_A = p_shape_A->get_type();
+	if (p_shape_B->get_type() == PhysicsServer3D::SHAPE_HEIGHTMAP && (type_A == PhysicsServer3D::SHAPE_SPHERE || type_A == PhysicsServer3D::SHAPE_CAPSULE) &&
+			p_transform_A.basis.is_orthonormal() && p_transform_B.basis.is_orthonormal()) {
+		// The direction to the closest point of a face is always tested for these shapes, so they can't collide with
+		// the faces that are outside their AABB. The tolerance is much larger than the precision of these tests.
+		const Vector3 largest_position = p_transform_A.origin.abs().max(p_transform_B.origin.abs());
+		const real_t tolerance = 0.05 + 0.00005 * largest_position[largest_position.max_axis_index()];
+		const AABB skip_aabb = local_aabb.grow(p_margin_B + tolerance);
+
+		static_cast<const GodotHeightMapShape3D *>(p_shape_B)->cull_with_skipping(local_aabb, skip_aabb, concave_callback, &cinfo, false);
+		return cinfo.collided;
 	}
 
 	concave_B->cull(local_aabb, concave_callback, &cinfo, false);
@@ -434,7 +448,41 @@ bool GodotCollisionSolver3D::solve_static(const GodotShape3D *p_shape_A, const T
 	}
 }
 
+// The distance to very large shapes and to long and thin faces isn't precise, so these can be seen as colliding from further away.
+// These have to use the same calculation as for the distance, to stop at the same position.
+static constexpr real_t LONG_FACE_LENGTH = 30;
+static constexpr real_t LARGE_SHAPE_LENGTH = 500;
+
+static _FORCE_INLINE_ bool _is_shape_large(const GodotShape3D *p_shape, const Transform3D &p_transform) {
+	const Basis &basis = p_transform.basis;
+	const real_t max_scale_squared = basis.rows[0].length_squared() + basis.rows[1].length_squared() + basis.rows[2].length_squared();
+	const GodotMotionShape3D *motion_shape = p_shape->as_motion_shape();
+	const Vector3 size = motion_shape ? motion_shape->shape->get_aabb().size : p_shape->get_aabb().size;
+	return !(size.length_squared() * max_scale_squared < LARGE_SHAPE_LENGTH * LARGE_SHAPE_LENGTH);
+}
+
+static _NO_INLINE_ bool _is_face_imprecise(const GodotFaceShape3D *p_face, const Transform3D &p_transform) {
+	const Vector3 edge_1 = p_transform.basis.xform(p_face->vertex[1] - p_face->vertex[0]);
+	const Vector3 edge_2 = p_transform.basis.xform(p_face->vertex[2] - p_face->vertex[0]);
+	const real_t length_squared = MAX(edge_1.length_squared(), MAX(edge_2.length_squared(), edge_1.distance_squared_to(edge_2)));
+	if (length_squared < LONG_FACE_LENGTH * LONG_FACE_LENGTH) {
+		return false;
+	}
+	if (length_squared > LARGE_SHAPE_LENGTH * LARGE_SHAPE_LENGTH) {
+		return true;
+	}
+	// The cross product is the length multiplied by the width. This is also true for NaN vertices, which height maps use for holes.
+	constexpr real_t MIN_ASPECT_RATIO = 0.05;
+	return !(edge_1.cross(edge_2).length_squared() >= length_squared * length_squared * (MIN_ASPECT_RATIO * MIN_ASPECT_RATIO));
+}
+
 static _FORCE_INLINE_ bool _is_face_separated(const _ConcaveCollisionInfo &p_info, const GodotFaceShape3D *p_face, int p_index) {
+	const real_t edges_squared = p_face->vertex[0].distance_squared_to(p_face->vertex[1]) + p_face->vertex[0].distance_squared_to(p_face->vertex[2]);
+	if (unlikely(!(edges_squared < p_info.small_face_limit)) && _is_face_imprecise(p_face, *p_info.transform_B)) {
+		Vector3 close_A, close_B;
+		return gjk_epa_calculate_distance(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B, close_A, close_B);
+	}
+
 	GodotCollisionSolver3D::SeparationCache *cache = p_info.cache;
 	if (!cache) {
 		return gjk_epa_is_face_separated(p_info.shape_A, *p_info.transform_A, p_face, *p_info.transform_B);
@@ -596,6 +644,9 @@ bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, cons
 		cinfo.aabb_tests = 0;
 		cinfo.tested = false;
 		cinfo.separation_only = separation_only;
+		// The third edge can't be longer than the other two together, and the basis can't scale by more than the length of all of its values.
+		const Basis &basis_B = p_transform_B.basis;
+		cinfo.small_face_limit = LONG_FACE_LENGTH * LONG_FACE_LENGTH * (real_t)0.49 / (basis_B.rows[0].length_squared() + basis_B.rows[1].length_squared() + basis_B.rows[2].length_squared());
 		cinfo.cache = r_cache;
 
 		if (separation_only && r_cache && r_cache->collided_face >= 0) {
@@ -652,6 +703,10 @@ bool GodotCollisionSolver3D::_solve_distance(const GodotShape3D *p_shape_A, cons
 		return !cinfo.collided;
 	} else {
 		if (separation_only) {
+			if (unlikely(_is_shape_large(p_shape_A, p_transform_A) || _is_shape_large(p_shape_B, p_transform_B))) {
+				Vector3 close_A, close_B;
+				return gjk_epa_calculate_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, close_A, close_B);
+			}
 			return gjk_epa_are_separated(p_shape_A, p_transform_A, p_shape_B, p_transform_B, r_cache ? r_cache->get_direction(0) : nullptr);
 		}
 		return gjk_epa_calculate_distance(p_shape_A, p_transform_A, p_shape_B, p_transform_B, *r_point_A, *r_point_B); //should pass sepaxis..

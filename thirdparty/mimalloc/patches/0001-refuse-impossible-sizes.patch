@@ -1,0 +1,14 @@
+diff --git a/thirdparty/mimalloc/src/prim/unix/prim.c b/thirdparty/mimalloc/src/prim/unix/prim.c
+index a3a9c37b..f0251dc4 100644
+--- a/thirdparty/mimalloc/src/prim/unix/prim.c
++++ b/thirdparty/mimalloc/src/prim/unix/prim.c
+@@ -669,7 +669,8 @@ static void* unix_mmap(void* addr, size_t size, size_t try_alignment, int protec
+   #if defined(MAP_EXCL)
+   if (addr != NULL) { flags |= MAP_FIXED | MAP_EXCL; }  // BSD: ASLR randomizes a hint, so request exactly `addr` (failing if it is in use)
+   #endif
+-  if (_mi_os_has_overcommit()) {
++  // Without `MAP_NORESERVE`, the system refuses sizes that it can't ever provide, instead of killing the process once the memory is used.
++  if (_mi_os_has_overcommit() && size <= MI_GiB) {
+     flags |= MAP_NORESERVE;
+   }
+   #if defined(PROT_MAX)

@@ -338,14 +338,15 @@ bool TransformInterpolator::_basis_is_orthogonal_any_scale(const Basis &p_basis)
 }
 
 bool TransformInterpolator::_basis_is_orthogonal(const Basis &p_basis, real_t p_epsilon) {
-	Basis identity;
-	Basis m = p_basis * p_basis.transposed();
+	// The product of the matrix and its transpose should be the identity. It's symmetric, so it's enough to check these.
+	const Vector3 &x = p_basis.rows[0];
+	const Vector3 &y = p_basis.rows[1];
+	const Vector3 &z = p_basis.rows[2];
 
 	// Less stringent tests than the standard Godot slerp.
-	if (!_vec3_is_equal_approx(m[0], identity[0], p_epsilon) || !_vec3_is_equal_approx(m[1], identity[1], p_epsilon) || !_vec3_is_equal_approx(m[2], identity[2], p_epsilon)) {
-		return false;
-	}
-	return true;
+	return Math::is_equal_approx(x.dot(x), 1, p_epsilon) && Math::is_equal_approx(x.dot(y), 0, p_epsilon) && Math::is_equal_approx(x.dot(z), 0, p_epsilon) &&
+			Math::is_equal_approx(y.dot(y), 1, p_epsilon) && Math::is_equal_approx(y.dot(z), 0, p_epsilon) &&
+			Math::is_equal_approx(z.dot(z), 1, p_epsilon);
 }
 
 real_t TransformInterpolator::checksum_transform_3d(const Transform3D &p_transform) {
@@ -358,6 +359,12 @@ real_t TransformInterpolator::checksum_transform_3d(const Transform3D &p_transfo
 }
 
 TransformInterpolator::Method TransformInterpolator::find_method(const Basis &p_a, const Basis &p_b) {
+	// Lots of nodes move without rotating.
+	const bool equal = p_a == p_b;
+	if (equal && p_a == Basis()) {
+		return INTERP_LERP;
+	}
+
 	bool needed_normalize = false;
 
 	Quaternion q0;
@@ -367,9 +374,13 @@ TransformInterpolator::Method TransformInterpolator::find_method(const Basis &p_
 	}
 
 	Quaternion q1;
-	method = _test_basis(p_b, needed_normalize, q1);
-	if (method == INTERP_LERP) {
-		return method;
+	if (equal) {
+		q1 = q0;
+	} else {
+		method = _test_basis(p_b, needed_normalize, q1);
+		if (method == INTERP_LERP) {
+			return method;
+		}
 	}
 
 	// Are they close together?

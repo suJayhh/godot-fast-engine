@@ -3905,7 +3905,8 @@ Transform2D Node::get_accessibility_transform() const {
 }
 
 void Node::queue_accessibility_update() {
-	if (is_inside_tree() && !is_part_of_edited_scene()) {
+	// The changes are never processed if it isn't supported, so they would only pile up.
+	if (is_inside_tree() && data.tree->is_accessibility_supported() && !is_part_of_edited_scene()) {
 		data.tree->_accessibility_notify_change(this);
 	}
 }

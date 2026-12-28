@@ -110,6 +110,7 @@ struct Mesh {
 		AABB aabb;
 
 		Vector<AABB> bone_aabbs;
+		MeshBoneBounds bone_bounds;
 
 		// Transform used in runtime bone AABBs compute.
 		// As bone AABBs are saved in Mesh space, but bones animation is in Skeleton space.
@@ -326,6 +327,10 @@ public:
 	virtual void mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) override;
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
+	virtual bool mesh_has_bone_weights(RID p_mesh) const override {
+		const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+		return mesh != nullptr && mesh->has_bone_weights;
+	}
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) override;
 	virtual String mesh_get_path(RID p_mesh) const override;
