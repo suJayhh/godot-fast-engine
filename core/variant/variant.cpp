@@ -2043,7 +2043,7 @@ Object *Variant::get_validated_object_with_check(bool &r_previously_freed) const
 			r_previously_freed = false;
 			return _get_obj().obj;
 		}
-		Object *instance = ObjectDB::get_instance(_get_obj().id);
+		Object *instance = ObjectDB::get_instance(_get_obj().id) ? _get_obj().obj : nullptr; // See `get_validated_object()`.
 		r_previously_freed = !instance && _get_obj().id != ObjectID();
 		return instance;
 	} else {
@@ -2057,7 +2057,9 @@ Object *Variant::get_validated_object() const {
 		if (_get_obj().id.is_ref_counted()) {
 			return _get_obj().obj; // It's kept alive by this very reference.
 		}
-		return ObjectDB::get_instance(_get_obj().id);
+		// It's the same object, but its address is already known. Using it lets the CPU load the object at the same time as
+		// it's checking whether it still exists.
+		return ObjectDB::get_instance(_get_obj().id) ? _get_obj().obj : nullptr;
 	} else {
 		return nullptr;
 	}

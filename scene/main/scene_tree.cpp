@@ -303,6 +303,12 @@ void SceneTree::flush_transform_notifications() {
 			prefetch_read((const uint8_t *)nx + 64);
 			prefetch_read((const uint8_t *)nx + 128);
 			prefetch_read((const uint8_t *)nx + 192);
+			// Also the beginning of the next node, assuming that it has the same class as this one, which is usually the case.
+			// Its actual address isn't used because it would have to be loaded first.
+			const uintptr_t next_node = (uintptr_t)node + ((uintptr_t)nx - (uintptr_t)n);
+			prefetch_read((const void *)next_node);
+			prefetch_read((const void *)(next_node + 256));
+			prefetch_read((const void *)(next_node + 320));
 		}
 		xform_change_list.remove(n);
 		n = nx;

@@ -206,6 +206,16 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 			function->temporary_slots.push_back(Pair(stack_index, temporaries[i].type));
 		}
 	}
+	function->_temporary_slots_count = function->temporary_slots.size();
+	if (function->temporary_slots.size() <= std_size(function->_few_temporary_slots)) {
+		for (uint32_t i = 0; i < function->temporary_slots.size(); i++) {
+			function->_few_temporary_slots[i] = function->temporary_slots[i];
+		}
+		function->temporary_slots.reset();
+		function->_temporary_slots_ptr = function->_few_temporary_slots;
+	} else {
+		function->_temporary_slots_ptr = function->temporary_slots.ptr();
+	}
 
 	if (constant_map.size() || exact_constant_map.size()) {
 		function->_constant_count = constant_map.size() + exact_constant_map.size();
@@ -433,10 +443,7 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 		function->_lambdas_count = 0;
 	}
 
-	if (inline_cache_count) {
-		function->_inline_caches_ptr = memnew_arr(GDScriptFunction::InlineCache, inline_cache_count);
-		function->_inline_caches_count = inline_cache_count;
-	}
+	function->_inline_caches_count = inline_cache_count;
 
 	for (const StringName &global_name : function->global_names) {
 		const_cast<StringName &>(global_name).make_immortal(); // These get copied quite often.
@@ -453,12 +460,23 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 			function->argument_fast_types[i] = Variant::NIL;
 		}
 	}
+	if (function->argument_fast_types.size() <= std_size(function->_few_argument_fast_types)) {
+		for (uint32_t i = 0; i < function->argument_fast_types.size(); i++) {
+			function->_few_argument_fast_types[i] = function->argument_fast_types[i];
+		}
+		function->argument_fast_types.reset();
+		function->_argument_fast_types_ptr = function->_few_argument_fast_types;
+	} else {
+		function->_argument_fast_types_ptr = function->argument_fast_types.ptr();
+	}
 
 	if (GDScriptLanguage::get_singleton()->should_track_locals()) {
 		function->stack_debug = stack_debug;
 	}
 	function->_stack_size = GDScriptFunction::FIXED_ADDRESSES_MAX + max_locals + temporaries.size();
 	function->_instruction_args_size = instr_args_max;
+
+	function->_move_data_together();
 
 #ifdef DEBUG_ENABLED
 	function->operator_names = operator_names;
