@@ -531,9 +531,11 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 		RD::get_singleton()->free_rid(s.skin_buffer);
 	}
 	Mesh::Surface::VersionElement *element = s.versions.load(std::memory_order_relaxed);
-	while (element) {
+	for (uint32_t i = 0; element; i++) {
 		Mesh::Surface::VersionElement *next = element->next.load(std::memory_order_relaxed);
-		memdelete(element);
+		if (i >= Mesh::Surface::MAX_LOCAL_VERSIONS) { // The first ones are part of the surface.
+			memdelete(element);
+		}
 		element = next;
 	}
 

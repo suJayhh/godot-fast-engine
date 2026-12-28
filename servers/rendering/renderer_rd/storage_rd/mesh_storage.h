@@ -124,6 +124,11 @@ private:
 			RID index_array;
 			uint32_t index_count = 0;
 
+			// Few materials need more than these, so there's nothing to look for in other parts of the memory when drawing.
+			static constexpr uint32_t MAX_LOCAL_VERSIONS = 3;
+			uint32_t local_version_count = 0;
+			VersionElement local_versions[MAX_LOCAL_VERSIONS];
+
 			struct LOD {
 				float edge_length = 0.0;
 				uint32_t index_count = 0;
@@ -513,6 +518,8 @@ public:
 		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
 		prefetch_read(&s->versions);
 		prefetch_read(&s->index_array);
+		prefetch_read(&s->local_versions[1]);
+		prefetch_read(&s->local_versions[2]);
 	}
 
 	_FORCE_INLINE_ RID mesh_surface_get_index_array(void *p_surface, uint32_t p_lod) const {
@@ -552,7 +559,12 @@ public:
 			// Another thread may have added it in the meantime.
 			element = _mesh_surface_find_version(next, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
 			if (!element) {
-				Mesh::Surface::VersionElement *new_element = memnew(Mesh::Surface::VersionElement);
+				Mesh::Surface::VersionElement *new_element = nullptr;
+				if (s->local_version_count < Mesh::Surface::MAX_LOCAL_VERSIONS) {
+					new_element = &s->local_versions[s->local_version_count++];
+				} else {
+					new_element = memnew(Mesh::Surface::VersionElement);
+				}
 				_mesh_surface_generate_version_for_input_mask(new_element->version, s, p_input_mask, p_input_motion_vectors, p_point_size_emulated);
 				next->store(new_element, std::memory_order_release);
 				element = new_element;
