@@ -10,6 +10,8 @@ namespace Godot.SourceGenerators
     [Generator]
     public class ScriptMethodsGenerator : ISourceGenerator
     {
+        private const int MinMethodCountForLookup = 16;
+
         public void Initialize(GeneratorInitializationContext context)
         {
         }
@@ -203,6 +205,29 @@ namespace Godot.SourceGenerators
 
             source.Append("#pragma warning restore CS0109\n");
 
+            // Classes with lots of methods find them with a lookup, instead of comparing the name with each of them
+
+            bool useMethodLookup = distinctMethodNames.Length >= MinMethodCountForLookup &&
+                context.Compilation.GetTypeByMetadataName(GodotClasses.StringNameLookup) != null;
+
+            var methodsByName = godotClassMethods.ToLookup(m => m.Method.Name);
+
+            if (useMethodLookup)
+            {
+                source.Append("    private static class GodotMethodLookup\n    {\n");
+                source.Append("        internal static readonly global::Godot.Bridge.StringNameLookup Names = new(new global::Godot.StringName[] {\n");
+
+                foreach (string methodName in distinctMethodNames)
+                {
+                    source.Append("            MethodName.@");
+                    source.Append(methodName);
+                    source.Append(",\n");
+                }
+
+                source.Append("        });\n");
+                source.Append("    }\n");
+            }
+
             // Generate InvokeGodotClassMethod
 
             if (godotClassMethods.Length > 0)
@@ -212,9 +237,32 @@ namespace Godot.SourceGenerators
                 source.Append("    protected override bool InvokeGodotClassMethod(in godot_string_name method, ");
                 source.Append("NativeVariantPtrArgs args, out godot_variant ret)\n    {\n");
 
-                foreach (var method in godotClassMethods)
+                if (useMethodLookup)
                 {
-                    GenerateMethodInvoker(method, source);
+                    source.Append("        switch (GodotMethodLookup.Names.IndexOf(method)) {\n");
+
+                    for (int i = 0; i < distinctMethodNames.Length; i++)
+                    {
+                        source.Append("        case ");
+                        source.Append(i);
+                        source.Append(":\n");
+
+                        foreach (var method in methodsByName[distinctMethodNames[i]])
+                        {
+                            GenerateMethodInvoker(method, source);
+                        }
+
+                        source.Append("        break;\n");
+                    }
+
+                    source.Append("        }\n");
+                }
+                else
+                {
+                    foreach (var method in godotClassMethods)
+                    {
+                        GenerateMethodInvoker(method, source);
+                    }
                 }
 
                 source.Append("        return base.InvokeGodotClassMethod(method, args, out ret);\n");
@@ -253,9 +301,17 @@ namespace Godot.SourceGenerators
                 source.Append("    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n");
                 source.Append("    protected override bool HasGodotClassMethod(in godot_string_name method)\n    {\n");
 
-                foreach (string methodName in distinctMethodNames)
+                if (useMethodLookup)
                 {
-                    GenerateHasMethodEntry(methodName, source);
+                    source.Append("        if (GodotMethodLookup.Names.IndexOf(method) >= 0) {\n");
+                    source.Append("           return true;\n        }\n");
+                }
+                else
+                {
+                    foreach (string methodName in distinctMethodNames)
+                    {
+                        GenerateHasMethodEntry(methodName, source);
+                    }
                 }
 
                 source.Append("        return base.HasGodotClassMethod(method);\n");
