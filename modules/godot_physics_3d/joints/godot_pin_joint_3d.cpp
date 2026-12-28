@@ -57,6 +57,9 @@ bool GodotPinJoint3D::setup(real_t p_step) {
 		return false;
 	}
 
+	const Basis world_to_A = A->get_principal_inertia_axes().transposed();
+	const Basis world_to_B = B->get_principal_inertia_axes().transposed();
+
 	m_appliedImpulse = real_t(0.);
 
 	Vector3 normal(0, 0, 0);
@@ -66,8 +69,8 @@ bool GodotPinJoint3D::setup(real_t p_step) {
 		memnew_placement(
 				&m_jac[i],
 				GodotJacobianEntry3D(
-						A->get_principal_inertia_axes().transposed(),
-						B->get_principal_inertia_axes().transposed(),
+						world_to_A,
+						world_to_B,
 						A->get_transform().xform(m_pivotInA) - A->get_transform().origin - A->get_center_of_mass(),
 						B->get_transform().xform(m_pivotInB) - B->get_transform().origin - B->get_center_of_mass(),
 						normal,

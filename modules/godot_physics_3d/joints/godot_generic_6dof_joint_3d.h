@@ -190,10 +190,10 @@ protected:
 	void operator=(GodotGeneric6DOFJoint3D const &) = delete;
 
 	void buildLinearJacobian(
-			GodotJacobianEntry3D &jacLinear, const Vector3 &normalWorld,
+			GodotJacobianEntry3D &jacLinear, const Basis &world_to_A, const Basis &world_to_B, const Vector3 &normalWorld,
 			const Vector3 &pivotAInW, const Vector3 &pivotBInW);
 
-	void buildAngularJacobian(GodotJacobianEntry3D &jacAngular, const Vector3 &jointAxisW);
+	void buildAngularJacobian(GodotJacobianEntry3D &jacAngular, const Basis &world_to_A, const Basis &world_to_B, const Vector3 &jointAxisW);
 
 	//! calcs the euler angles between the two bodies.
 	void calculateAngleInfo();

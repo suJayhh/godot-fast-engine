@@ -114,6 +114,9 @@ bool GodotHingeJoint3D::setup(real_t p_step) {
 		return false;
 	}
 
+	const Basis world_to_A = A->get_principal_inertia_axes().transposed();
+	const Basis world_to_B = B->get_principal_inertia_axes().transposed();
+
 	m_appliedImpulse = real_t(0.);
 
 	if (!m_angularOnly) {
@@ -134,8 +137,8 @@ bool GodotHingeJoint3D::setup(real_t p_step) {
 			memnew_placement(
 					&m_jac[i],
 					GodotJacobianEntry3D(
-							A->get_principal_inertia_axes().transposed(),
-							B->get_principal_inertia_axes().transposed(),
+							world_to_A,
+							world_to_B,
 							pivotAInW - A->get_transform().origin - A->get_center_of_mass(),
 							pivotBInW - B->get_transform().origin - B->get_center_of_mass(),
 							normal[i],
@@ -163,8 +166,8 @@ bool GodotHingeJoint3D::setup(real_t p_step) {
 			&m_jacAng[0],
 			GodotJacobianEntry3D(
 					jointAxis0,
-					A->get_principal_inertia_axes().transposed(),
-					B->get_principal_inertia_axes().transposed(),
+					world_to_A,
+					world_to_B,
 					A->get_inv_inertia(),
 					B->get_inv_inertia()));
 
@@ -172,8 +175,8 @@ bool GodotHingeJoint3D::setup(real_t p_step) {
 			&m_jacAng[1],
 			GodotJacobianEntry3D(
 					jointAxis1,
-					A->get_principal_inertia_axes().transposed(),
-					B->get_principal_inertia_axes().transposed(),
+					world_to_A,
+					world_to_B,
 					A->get_inv_inertia(),
 					B->get_inv_inertia()));
 
@@ -181,8 +184,8 @@ bool GodotHingeJoint3D::setup(real_t p_step) {
 			&m_jacAng[2],
 			GodotJacobianEntry3D(
 					hingeAxisWorld,
-					A->get_principal_inertia_axes().transposed(),
-					B->get_principal_inertia_axes().transposed(),
+					world_to_A,
+					world_to_B,
 					A->get_inv_inertia(),
 					B->get_inv_inertia()));
 

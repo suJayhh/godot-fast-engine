@@ -88,6 +88,8 @@ bool GodotSliderJoint3D::setup(real_t p_step) {
 	m_projPivotInW = m_realPivotAInW + m_sliderAxis.dot(m_delta) * m_sliderAxis;
 	m_relPosA = m_projPivotInW - A->get_transform().origin;
 	m_relPosB = m_realPivotBInW - B->get_transform().origin;
+	const Basis world_to_A = A->get_principal_inertia_axes().transposed();
+	const Basis world_to_B = B->get_principal_inertia_axes().transposed();
 	Vector3 normalWorld;
 	int i;
 	//linear part
@@ -96,8 +98,8 @@ bool GodotSliderJoint3D::setup(real_t p_step) {
 		memnew_placement(
 				&m_jacLin[i],
 				GodotJacobianEntry3D(
-						A->get_principal_inertia_axes().transposed(),
-						B->get_principal_inertia_axes().transposed(),
+						world_to_A,
+						world_to_B,
 						m_relPosA - A->get_center_of_mass(),
 						m_relPosB - B->get_center_of_mass(),
 						normalWorld,
@@ -116,8 +118,8 @@ bool GodotSliderJoint3D::setup(real_t p_step) {
 				&m_jacAng[i],
 				GodotJacobianEntry3D(
 						normalWorld,
-						A->get_principal_inertia_axes().transposed(),
-						B->get_principal_inertia_axes().transposed(),
+						world_to_A,
+						world_to_B,
 						A->get_inv_inertia(),
 						B->get_inv_inertia()));
 	}

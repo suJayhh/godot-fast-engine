@@ -277,13 +277,13 @@ void GodotGeneric6DOFJoint3D::calculateTransforms() {
 }
 
 void GodotGeneric6DOFJoint3D::buildLinearJacobian(
-		GodotJacobianEntry3D &jacLinear, const Vector3 &normalWorld,
+		GodotJacobianEntry3D &jacLinear, const Basis &world_to_A, const Basis &world_to_B, const Vector3 &normalWorld,
 		const Vector3 &pivotAInW, const Vector3 &pivotBInW) {
 	memnew_placement(
 			&jacLinear,
 			GodotJacobianEntry3D(
-					A->get_principal_inertia_axes().transposed(),
-					B->get_principal_inertia_axes().transposed(),
+					world_to_A,
+					world_to_B,
 					pivotAInW - A->get_transform().origin - A->get_center_of_mass(),
 					pivotBInW - B->get_transform().origin - B->get_center_of_mass(),
 					normalWorld,
@@ -294,13 +294,13 @@ void GodotGeneric6DOFJoint3D::buildLinearJacobian(
 }
 
 void GodotGeneric6DOFJoint3D::buildAngularJacobian(
-		GodotJacobianEntry3D &jacAngular, const Vector3 &jointAxisW) {
+		GodotJacobianEntry3D &jacAngular, const Basis &world_to_A, const Basis &world_to_B, const Vector3 &jointAxisW) {
 	memnew_placement(
 			&jacAngular,
 			GodotJacobianEntry3D(
 					jointAxisW,
-					A->get_principal_inertia_axes().transposed(),
-					B->get_principal_inertia_axes().transposed(),
+					world_to_A,
+					world_to_B,
 					A->get_inv_inertia(),
 					B->get_inv_inertia()));
 }
@@ -340,6 +340,9 @@ bool GodotGeneric6DOFJoint3D::setup(real_t p_timestep) {
 	//    Vector3 rel_pos1 = pivotAInW - A->get_transform().origin;
 	//    Vector3 rel_pos2 = pivotBInW - B->get_transform().origin;
 
+	const Basis world_to_A = A->get_principal_inertia_axes().transposed();
+	const Basis world_to_B = B->get_principal_inertia_axes().transposed();
+
 	Vector3 normalWorld;
 	//linear part
 	for (i = 0; i < 3; i++) {
@@ -351,7 +354,7 @@ bool GodotGeneric6DOFJoint3D::setup(real_t p_timestep) {
 			}
 
 			buildLinearJacobian(
-					m_jacLinear[i], normalWorld,
+					m_jacLinear[i], world_to_A, world_to_B, normalWorld,
 					pivotAInW, pivotBInW);
 		}
 	}
@@ -362,7 +365,7 @@ bool GodotGeneric6DOFJoint3D::setup(real_t p_timestep) {
 		if (m_angularLimits[i].m_enableLimit && testAngularLimitMotor(i)) {
 			normalWorld = getAxis(i);
 			// Create angular atom
-			buildAngularJacobian(m_jacAng[i], normalWorld);
+			buildAngularJacobian(m_jacAng[i], world_to_A, world_to_B, normalWorld);
 		}
 	}
 
