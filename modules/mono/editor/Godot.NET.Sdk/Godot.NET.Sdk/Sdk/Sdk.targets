@@ -1,5 +1,28 @@
 <Project>
+  <!--
+  Compile the assemblies of exported desktop games ahead of time, so methods don't have to be compiled
+  the first time they are called, which causes hitches. Projects can set PublishReadyToRun to false to disable this.
+  -->
+  <PropertyGroup Condition=" '$(Configuration)' == 'ExportRelease' and '$(SelfContained)' == 'true' and '$(RuntimeIdentifier)' != '' and '$(PublishAot)' != 'true' ">
+    <PublishReadyToRun Condition=" '$(PublishReadyToRun)' == '' and ('$(GodotTargetPlatform)' == 'windows' or '$(GodotTargetPlatform)' == 'linuxbsd' or '$(GodotTargetPlatform)' == 'macos') ">true</PublishReadyToRun>
+  </PropertyGroup>
+
   <Import Sdk="Microsoft.NET.Sdk" Project="Sdk.targets" Condition="'$(GodotSdkImportsMicrosoftNetSdk)' == 'true'" />
+
+  <!--
+  Exported games always contain the .NET libraries that they were compiled with. When the compiler knows this,
+  it can also compile the generic types and methods of .NET for the types of the game, and inline methods of
+  other assemblies. The runtime refuses to load the result with other versions of the assemblies.
+  -->
+  <Target Name="_GodotPrepareReadyToRunCompilation"
+          AfterTargets="_PrepareForReadyToRunCompilation"
+          Condition=" '$(PublishReadyToRun)' == 'true' and '$(SelfContained)' == 'true' and '$(PublishReadyToRunComposite)' != 'true' and '$(PublishReadyToRunUseCrossgen2)' == 'true' and '@(_ReadyToRunAssembliesToReference)' != '' ">
+    <PropertyGroup>
+      <PublishReadyToRunCrossgen2ExtraArgs>$(PublishReadyToRunCrossgen2ExtraArgs);--inputbubble;--compilebubblegenerics;@(_ReadyToRunAssembliesToReference->'--inputbubbleref:"%(FullPath)"')</PublishReadyToRunCrossgen2ExtraArgs>
+    </PropertyGroup>
+    <!-- Images are only compiled again when their own assembly changes, but these depend on the other assemblies too. -->
+    <Delete Files="@(_ReadyToRunCompileList->'%(OutputR2RImage)')" />
+  </Target>
 
   <PropertyGroup>
     <!--
