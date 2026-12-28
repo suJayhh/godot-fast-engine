@@ -58,6 +58,7 @@ void LineBuilder::build() {
 	const float hw_sq = hw * hw;
 	const float sharp_limit_sq = sharp_limit * sharp_limit;
 	const int point_count = points.size();
+	const Vector2 *points_ptr = points.ptr();
 	const bool wrap_around = closed && point_count > 2;
 
 	_interpolate_color = gradient != nullptr;
@@ -66,10 +67,20 @@ void LineBuilder::build() {
 			texture_mode == Line2D::LINE_TEXTURE_TILE ||
 			texture_mode == Line2D::LINE_TEXTURE_STRETCH;
 
+	// Enough for the segments and sharp or beveled joints.
+	vertices.reserve(point_count * 3 + 4);
+	indices.reserve(point_count * 9 + 6);
+	if (_interpolate_color) {
+		colors.reserve(point_count * 3 + 4);
+	}
+	if (texture_mode != Line2D::LINE_TEXTURE_NONE) {
+		uvs.reserve(point_count * 3 + 4);
+	}
+
 	// Initial values
 
-	Vector2 pos0 = points[0];
-	Vector2 pos1 = points[1];
+	Vector2 pos0 = points_ptr[0];
+	Vector2 pos1 = points_ptr[1];
 	Vector2 f0 = (pos1 - pos0).normalized();
 	Vector2 u0 = f0.orthogonal();
 	Vector2 pos_up0 = pos0;
@@ -92,10 +103,10 @@ void LineBuilder::build() {
 	if (distance_required) {
 		// Calculate the total distance.
 		for (int i = 1; i < point_count; ++i) {
-			total_distance += points[i].distance_to(points[i - 1]);
+			total_distance += points_ptr[i].distance_to(points_ptr[i - 1]);
 		}
 		if (wrap_around) {
-			total_distance += points[point_count - 1].distance_to(pos0);
+			total_distance += points_ptr[point_count - 1].distance_to(pos0);
 		} else {
 			// Adjust the total distance.
 			// The line's outer length may be a little higher due to the end caps.
@@ -177,8 +188,8 @@ void LineBuilder::build() {
 
 	// For each additional segment
 	for (int i = first_point; i <= segments_count; ++i) {
-		pos1 = points[(i == -1) ? point_count - 1 : i % point_count]; // First point.
-		Vector2 pos2 = points[(i + 1) % point_count]; // Second point.
+		pos1 = points_ptr[(i == -1) ? point_count - 1 : i % point_count]; // First point.
+		Vector2 pos2 = points_ptr[(i + 1) % point_count]; // Second point.
 
 		Vector2 f1 = (pos2 - pos1).normalized();
 		Vector2 u1 = f1.orthogonal();
@@ -384,7 +395,7 @@ void LineBuilder::build() {
 
 	// Draw the last (or only) segment, with its end cap logic.
 	if (!wrap_around) {
-		pos1 = points[point_count - 1];
+		pos1 = points_ptr[point_count - 1];
 
 		if (distance_required) {
 			current_distance1 += pos0.distance_to(pos1);
