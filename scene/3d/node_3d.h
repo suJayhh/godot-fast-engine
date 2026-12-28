@@ -149,6 +149,18 @@ private:
 		bool fti_is_identity_xform : 1;
 		bool fti_processed : 1;
 
+		// Where the node is in each of the lists of `SceneTreeFTI`, so it can be removed without looking for it.
+		// These are only meaningful while the node is there.
+		enum FTIList {
+			FTI_LIST_TICK_XFORM_0, // There are two of these, see `SceneTreeFTI::Data::mirror`.
+			FTI_LIST_TICK_XFORM_1,
+			FTI_LIST_FRAME_XFORM,
+			FTI_LIST_FRAME_XFORM_FORCED,
+			FTI_LIST_REQUEST_RESET,
+			FTI_LIST_MAX,
+		};
+		uint32_t fti_list_indices[FTI_LIST_MAX] = {};
+
 		RID visibility_parent;
 
 		Node3D *parent = nullptr;
