@@ -36,6 +36,8 @@
 #include "core/string/print_string.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/list.h"
+#include "core/templates/local_vector.h"
+#include "core/templates/safe_refcount.h"
 
 // Godot's packed file magic header ("GDPC" in ASCII).
 #define PACK_HEADER_MAGIC 0x43504447
@@ -87,28 +89,53 @@ private:
 		HashSet<String> files;
 	};
 
-	struct PathMD5 {
-		uint64_t a = 0;
-		uint64_t b = 0;
+	// Identifies a path instead of the path itself. It has enough bits to not be the same for two different ones.
+	struct PathHash {
+		uint64_t a = 0x9e3779b97f4a7c15;
+		uint64_t b = 0xc2b2ae3d27d4eb4f;
 
-		bool operator==(const PathMD5 &p_val) const {
+		bool operator==(const PathHash &p_val) const {
 			return (a == p_val.a) && (b == p_val.b);
 		}
-		static uint32_t hash(const PathMD5 &p_val) {
-			uint32_t h = hash_murmur3_one_32(p_val.a);
-			return hash_fmix32(hash_murmur3_one_32(p_val.b, h));
+		static uint32_t hash(const PathHash &p_val) {
+			return uint32_t(p_val.a ^ (p_val.a >> 32));
 		}
 
-		PathMD5() {}
+		PathHash() {}
 
-		explicit PathMD5(const Vector<uint8_t> &p_buf) {
-			a = *((uint64_t *)&p_buf[0]);
-			b = *((uint64_t *)&p_buf[8]);
+		PathHash(const char32_t *p_path, int p_length) {
+			int i = 0;
+			for (; i + 1 < p_length; i += 2) {
+				add(uint64_t(p_path[i]) | (uint64_t(p_path[i + 1]) << 32));
+			}
+			if (i < p_length) {
+				add(p_path[i]);
+			}
+			add(p_length);
+			a = hash_fmix64(a);
+			b = hash_fmix64(b);
+		}
+
+	private:
+		static _FORCE_INLINE_ uint64_t hash_fmix64(uint64_t p_hash) {
+			p_hash ^= p_hash >> 33;
+			p_hash *= 0xff51afd7ed558ccd;
+			p_hash ^= p_hash >> 33;
+			p_hash *= 0xc4ceb9fe1a85ec53;
+			p_hash ^= p_hash >> 33;
+			return p_hash;
+		}
+
+		_FORCE_INLINE_ void add(uint64_t p_value) {
+			a = (a ^ p_value) * 0x87c37b91114253d5;
+			a ^= a >> 32;
+			b = (b + p_value) * 0x4cf5ad432745937f;
+			b ^= b >> 29;
 		}
 	};
 
-	HashMap<PathMD5, PackedFile, PathMD5> files;
-	HashMap<PathMD5, Vector<PackedFile>, PathMD5> delta_patches;
+	HashMap<PathHash, PackedFile, PathHash> files;
+	HashMap<PathHash, Vector<PackedFile>, PathHash> delta_patches;
 
 	Vector<PackSource *> sources;
 
@@ -116,17 +143,18 @@ private:
 
 	static inline PackedData *singleton = nullptr;
 	bool disabled = false;
+	static inline SafeNumeric<uint32_t> version{ 0 }; // Changes when a pack is added.
 
 	void _free_packed_dirs(PackedDir *p_dir);
 	void _get_file_paths(PackedDir *p_dir, const String &p_parent_dir, HashSet<String> &r_paths) const;
 
-	_FORCE_INLINE_ PathMD5 _get_simplified_path(const String &p_path) {
-		String simplified_path = p_path;
-		if (simplified_path.begins_with("uid://")) {
-			simplified_path = ResourceUID::uid_to_path(simplified_path);
+	static PathHash _hash_path(const String &p_path);
+
+	static _FORCE_INLINE_ PathHash _hash_path_or_uid(const String &p_path) {
+		if (p_path.begins_with("uid://")) {
+			return _hash_path(ResourceUID::uid_to_path(p_path));
 		}
-		simplified_path = simplified_path.simplify_path().trim_prefix("res://");
-		return PathMD5(simplified_path.md5_buffer());
+		return _hash_path(p_path);
 	}
 
 public:
@@ -189,6 +217,17 @@ class FileAccessPack : public FileAccess {
 	uint64_t off;
 
 	Ref<FileAccess> f;
+
+	// Opening a pack is slow in some platforms, and it has to be done for each of the files in it.
+	// Hence, the packs of the files that are closed are kept open by the thread for the next ones, but only while it's loading a resource.
+	static constexpr uint32_t MAX_UNUSED_PACKS = 4;
+	static thread_local LocalVector<Ref<FileAccess>> unused_packs;
+	static thread_local uint32_t unused_packs_version;
+	static thread_local bool reusing_packs;
+
+	static Ref<FileAccess> _open_pack(const String &p_path, Error *r_error);
+	void _close_pack();
+
 	virtual Error open_internal(const String &p_path, int p_mode_flags) override;
 	virtual uint64_t _get_modified_time(const String &p_file) override { return 0; }
 	virtual uint64_t _get_access_time(const String &p_file) override { return 0; }
@@ -215,6 +254,7 @@ public:
 	virtual bool eof_reached() const override;
 
 	virtual uint64_t get_buffer(uint8_t *p_dst, uint64_t p_length) const override;
+	virtual uint64_t get_line_bytes(uint8_t *p_dst, uint64_t p_length) const override;
 
 	virtual void set_big_endian(bool p_big_endian) override;
 
@@ -228,11 +268,19 @@ public:
 
 	virtual void close() override;
 
+	static void start_reusing_packs();
+	static void stop_reusing_packs();
+
 	FileAccessPack(const String &p_path, const PackedData::PackedFile &p_file, const Vector<uint8_t> &p_decryption_key = Vector<uint8_t>());
+	~FileAccessPack();
 };
 
 int64_t PackedData::get_size(const String &p_path) {
-	HashMap<PathMD5, PackedFile, PathMD5>::Iterator E = files.find(_get_simplified_path(p_path));
+	if (files.is_empty()) {
+		return -1; // File not found.
+	}
+
+	HashMap<PathHash, PackedFile, PathHash>::Iterator E = files.find(_hash_path_or_uid(p_path));
 	if (!E) {
 		return -1; // File not found.
 	}
@@ -243,7 +291,11 @@ int64_t PackedData::get_size(const String &p_path) {
 }
 
 Ref<FileAccess> PackedData::try_open_path(const String &p_path, const Vector<uint8_t> &p_decryption_key) {
-	HashMap<PathMD5, PackedFile, PathMD5>::Iterator E = files.find(_get_simplified_path(p_path));
+	if (files.is_empty()) {
+		return nullptr; // Not found.
+	}
+
+	HashMap<PathHash, PackedFile, PathHash>::Iterator E = files.find(_hash_path_or_uid(p_path));
 	if (!E) {
 		return nullptr; // Not found.
 	}
@@ -252,7 +304,7 @@ Ref<FileAccess> PackedData::try_open_path(const String &p_path, const Vector<uin
 }
 
 bool PackedData::has_path(const String &p_path) {
-	return files.has(_get_simplified_path(p_path));
+	return !files.is_empty() && files.has(_hash_path_or_uid(p_path));
 }
 
 bool PackedData::has_directory(const String &p_path) {

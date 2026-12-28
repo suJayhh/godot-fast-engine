@@ -718,6 +718,7 @@ Patches:
 - `0003-x86-sha-extensions.patch` (uses the SHA extensions of x86-64 processors for SHA-1 and SHA-256, if they have them)
 - `0004-x86-adx-bignum.patch` (uses the ADX and BMI2 extensions of x86-64 processors for large integers, if they have them)
 - `0005-faster-md5.patch`
+- `0006-aesni-several-blocks.patch` (uses the AES instructions of x86-64 processors for several blocks at once)
 
 
 ## metal-cpp

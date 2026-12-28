@@ -684,11 +684,19 @@ struct Basisx4 {
 
 #endif // MATH_SSE2
 
+class ShapeProjectorBase {
+public:
+	// Whether `project_range_x4()` only uses some of the points of the shape. The real range is never smaller, except for rounding errors.
+	static constexpr bool is_partial() { return false; }
+	// Size of the values that are used when projecting a partial shape, the rounding errors are relative to it.
+	static constexpr real_t get_value_size() { return 0.0; }
+};
+
 // Projects a shape on many axes. These give the same results as `project_range()`,
 // but without a virtual call and without repeating the work that doesn't depend on the axis.
 // Some of them can also project the shape on 4 axes at once, with `project_range_x4()`.
 template <typename Shape>
-class ShapeProjector {
+class ShapeProjector : public ShapeProjectorBase {
 	const Shape *shape = nullptr;
 	const Transform3D *transform = nullptr;
 
@@ -708,7 +716,7 @@ public:
 };
 
 template <>
-class ShapeProjector<GodotSphereShape3D> {
+class ShapeProjector<GodotSphereShape3D> : public ShapeProjectorBase {
 	const real_t radius;
 	const Transform3D *transform = nullptr;
 
@@ -737,7 +745,7 @@ public:
 };
 
 template <>
-class ShapeProjector<GodotBoxShape3D> {
+class ShapeProjector<GodotBoxShape3D> : public ShapeProjectorBase {
 	const Vector3 half_extents;
 	const Transform3D *transform = nullptr;
 
@@ -768,7 +776,7 @@ public:
 };
 
 template <>
-class ShapeProjector<GodotCylinderShape3D> {
+class ShapeProjector<GodotCylinderShape3D> : public ShapeProjectorBase {
 	const real_t radius;
 	const real_t height;
 	const Vector3 cylinder_axis;
@@ -830,7 +838,7 @@ public:
 };
 
 template <>
-class ShapeProjector<GodotCapsuleShape3D> {
+class ShapeProjector<GodotCapsuleShape3D> : public ShapeProjectorBase {
 	const real_t radius;
 	const real_t half_height;
 	const Transform3D *transform = nullptr;
@@ -866,7 +874,7 @@ public:
 };
 
 template <>
-class ShapeProjector<GodotFaceShape3D> {
+class ShapeProjector<GodotFaceShape3D> : public ShapeProjectorBase {
 	Vector3 vertices[3];
 
 public:
@@ -898,62 +906,145 @@ public:
 };
 
 template <>
-class ShapeProjector<GodotConvexPolygonShape3D> {
+class ShapeProjector<GodotConvexPolygonShape3D> : public ShapeProjectorBase {
 	// Most of the shapes have few vertices. These are kept for each axis, to be able to project several at once.
-	static constexpr uint32_t MAX_VERTICES = 64;
+	static constexpr uint32_t MAX_VERTICES = 80;
+	static constexpr uint32_t MAX_BOUND_VERTICES = 28;
+	// Smaller shapes are faster when always using all of the vertices.
+	static constexpr uint32_t MIN_PARTIAL_VERTICES = 24;
+
+	template <uint32_t Size>
+	struct Vertices {
+		// Always a multiple of 4, the last vertex is repeated.
+		uint32_t count = 0;
+		alignas(16) real_t x[Size];
+		alignas(16) real_t y[Size];
+		alignas(16) real_t z[Size];
+
+		// Returns `false` when any of the values is too large or not finite, the result would depend on the order when there are NaN values.
+		_FORCE_INLINE_ bool transform(const Vector3 *p_vertices, const int *p_indices, uint32_t p_count, const Transform3D &p_transform) {
+			const auto get_vertex = [&](uint32_t p_index) -> const Vector3 & {
+				return p_vertices[p_indices ? uint32_t(p_indices[p_index]) : p_index];
+			};
+
+			bool is_finite = true;
+			count = (p_count + 3) & ~3u;
+			uint32_t first = 0;
+
+#ifdef MATH_SSE2
+			const Basisx4 basis(p_transform.basis);
+			const Vector3x4 origin(p_transform.origin);
+			const __m128 sign_mask = _mm_set1_ps(-0.0f);
+			const __m128 limit = _mm_set1_ps(1e15f);
+			__m128 is_valid = _mm_cmpeq_ps(limit, limit);
+			for (; first + 4 <= p_count; first += 4) {
+				const Vector3x4 vertex = basis.xform(Vector3x4(get_vertex(first), get_vertex(first + 1), get_vertex(first + 2), get_vertex(first + 3))) + origin;
+				_mm_store_ps(x + first, vertex.x);
+				_mm_store_ps(y + first, vertex.y);
+				_mm_store_ps(z + first, vertex.z);
+				is_valid = _mm_and_ps(is_valid, _mm_cmplt_ps(_mm_andnot_ps(sign_mask, vertex.x), limit));
+				is_valid = _mm_and_ps(is_valid, _mm_cmplt_ps(_mm_andnot_ps(sign_mask, vertex.y), limit));
+				is_valid = _mm_and_ps(is_valid, _mm_cmplt_ps(_mm_andnot_ps(sign_mask, vertex.z), limit));
+			}
+			is_finite = _mm_movemask_ps(is_valid) == 0xF;
+#endif
+
+			for (uint32_t i = first; i < count; i++) {
+				const Vector3 vertex = p_transform.xform(get_vertex(MIN(i, p_count - 1)));
+				x[i] = vertex.x;
+				y[i] = vertex.y;
+				z[i] = vertex.z;
+				is_finite = is_finite && Math::abs(vertex.x) < 1e15f && Math::abs(vertex.y) < 1e15f && Math::abs(vertex.z) < 1e15f;
+			}
+			return is_finite;
+		}
+
+#ifdef MATH_SSE2
+		// Projects the vertices on one of the axes, the results still have to be merged.
+		template <int Index>
+		_FORCE_INLINE_ void project(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+			const Vector3x4 normal(
+					_mm_shuffle_ps(p_normals.x, p_normals.x, _MM_SHUFFLE(Index, Index, Index, Index)),
+					_mm_shuffle_ps(p_normals.y, p_normals.y, _MM_SHUFFLE(Index, Index, Index, Index)),
+					_mm_shuffle_ps(p_normals.z, p_normals.z, _MM_SHUFFLE(Index, Index, Index, Index)));
+			__m128 min = _mm_set1_ps(Math::INF);
+			__m128 max = _mm_set1_ps(-Math::INF);
+			for (uint32_t i = 0; i < count; i += 4) {
+				const __m128 distance = normal.dot(Vector3x4(_mm_load_ps(x + i), _mm_load_ps(y + i), _mm_load_ps(z + i)));
+				min = _mm_min_ps(min, distance);
+				max = _mm_max_ps(max, distance);
+			}
+			r_min = min;
+			r_max = max;
+		}
+
+		_FORCE_INLINE_ void project_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
+			__m128 min[4];
+			__m128 max[4];
+			project<0>(p_normals, min[0], max[0]);
+			project<1>(p_normals, min[1], max[1]);
+			project<2>(p_normals, min[2], max[2]);
+			project<3>(p_normals, min[3], max[3]);
+			_MM_TRANSPOSE4_PS(min[0], min[1], min[2], min[3]);
+			_MM_TRANSPOSE4_PS(max[0], max[1], max[2], max[3]);
+			r_min = _mm_min_ps(_mm_min_ps(min[0], min[1]), _mm_min_ps(min[2], min[3]));
+			r_max = _mm_max_ps(_mm_max_ps(max[0], max[1]), _mm_max_ps(max[2], max[3]));
+		}
+#endif
+	};
 
 	const GodotConvexPolygonShape3D *shape = nullptr;
 	const Transform3D *transform = nullptr;
-	// Always a multiple of 4, the last vertex is repeated. It's 0 if these can't be used.
-	mutable uint32_t vertex_count = 0;
 	mutable bool initialized = false;
-	alignas(16) mutable real_t vertices_x[MAX_VERTICES];
-	alignas(16) mutable real_t vertices_y[MAX_VERTICES];
-	alignas(16) mutable real_t vertices_z[MAX_VERTICES];
-
+	mutable Vertices<MAX_VERTICES> vertices; // Empty if these can't be used.
 #ifdef MATH_SSE2
-	// Projects the vertices on one of the axes, the results still have to be merged.
-	template <int Index>
-	_FORCE_INLINE_ void _project_vertices(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
-		const Vector3x4 normal(
-				_mm_shuffle_ps(p_normals.x, p_normals.x, _MM_SHUFFLE(Index, Index, Index, Index)),
-				_mm_shuffle_ps(p_normals.y, p_normals.y, _MM_SHUFFLE(Index, Index, Index, Index)),
-				_mm_shuffle_ps(p_normals.z, p_normals.z, _MM_SHUFFLE(Index, Index, Index, Index)));
-		__m128 min = _mm_set1_ps(Math::INF);
-		__m128 max = _mm_set1_ps(-Math::INF);
-		for (uint32_t i = 0; i < vertex_count; i += 4) {
-			const __m128 distance = normal.dot(Vector3x4(_mm_load_ps(vertices_x + i), _mm_load_ps(vertices_y + i), _mm_load_ps(vertices_z + i)));
-			min = _mm_min_ps(min, distance);
-			max = _mm_max_ps(max, distance);
-		}
-		r_min = min;
-		r_max = max;
-	}
+	mutable bool initialized_x4 = false;
+	mutable bool partial = false;
+	mutable real_t value_size = 0.0;
+	mutable Vertices<MAX_BOUND_VERTICES> bound_vertices; // Some of the vertices, which are enough for most of the axes.
 #endif
+
+	_FORCE_INLINE_ bool _is_large() const {
+		// Large meshes are faster with the original method, which doesn't check all of the vertices.
+		return shape->mesh.vertices.size() > 3 * shape->extreme_vertices.size() || shape->mesh.vertices.size() > MAX_VERTICES;
+	}
 
 	_NO_INLINE_ void _initialize() const {
 		initialized = true;
 
-		const Vector<Vector3>::Size count = shape->mesh.vertices.size();
-		// Large meshes are faster with the original method, which doesn't check all of the vertices.
-		if (count == 0 || count > MAX_VERTICES || count > 3 * shape->extreme_vertices.size()) {
+		const uint32_t count = shape->mesh.vertices.size();
+		if (count > 0 && !_is_large() && unlikely(!vertices.transform(shape->mesh.vertices.ptr(), nullptr, count, *transform))) {
+			vertices.count = 0;
+		}
+	}
+
+#ifdef MATH_SSE2
+	_NO_INLINE_ void _initialize_x4() const {
+		if (!initialized) {
+			_initialize();
+		}
+		initialized_x4 = true;
+
+		const uint32_t count = shape->mesh.vertices.size();
+		const bool is_large = _is_large();
+		if (count < MIN_PARTIAL_VERTICES || (!is_large && vertices.count == 0)) {
+			return;
+		}
+		const LocalVector<int> &indices = is_large ? shape->extreme_vertices : shape->corner_vertices;
+		if (indices.size() > MAX_BOUND_VERTICES) {
 			return;
 		}
 
-		bool is_finite = true;
-		vertex_count = (count + 3) & ~3u;
-		for (uint32_t i = 0; i < vertex_count; i++) {
-			const Vector3 vertex = transform->xform(shape->mesh.vertices[MIN(i, uint32_t(count) - 1)]);
-			vertices_x[i] = vertex.x;
-			vertices_y[i] = vertex.y;
-			vertices_z[i] = vertex.z;
-			// The result would depend on the order when there are NaN values, it's also `false` for NaN.
-			is_finite = is_finite && Math::abs(vertex.x) < 1e15f && Math::abs(vertex.y) < 1e15f && Math::abs(vertex.z) < 1e15f;
+		const bool is_finite = bound_vertices.transform(shape->mesh.vertices.ptr(), indices.ptr(), indices.size(), *transform);
+		// The other vertices can't be much further away than these.
+		const Vector3 origin_abs = transform->origin.abs();
+		for (uint32_t i = 0; i < bound_vertices.count; i++) {
+			value_size = MAX(value_size, Math::abs(bound_vertices.x[i]) + Math::abs(bound_vertices.y[i]) + Math::abs(bound_vertices.z[i]));
 		}
-		if (unlikely(!is_finite)) {
-			vertex_count = 0;
-		}
+		value_size = (value_size + origin_abs.x + origin_abs.y + origin_abs.z) * 4;
+		partial = is_finite && value_size < 1e15f;
 	}
+#endif
 
 public:
 	_FORCE_INLINE_ void project_range(const Vector3 &p_normal, real_t &r_min, real_t &r_max) const {
@@ -961,7 +1052,7 @@ public:
 			_initialize();
 		}
 
-		if (unlikely(vertex_count == 0)) {
+		if (unlikely(vertices.count == 0)) {
 			shape->GodotConvexPolygonShape3D::project_range(p_normal, *transform, r_min, r_max);
 			return;
 		}
@@ -969,7 +1060,7 @@ public:
 #ifdef MATH_SSE2
 		__m128 min;
 		__m128 max;
-		_project_vertices<0>(Vector3x4(p_normal), min, max);
+		vertices.project<0>(Vector3x4(p_normal), min, max);
 		min = _mm_min_ps(min, _mm_movehl_ps(min, min));
 		max = _mm_max_ps(max, _mm_movehl_ps(max, max));
 		r_min = _mm_cvtss_f32(_mm_min_ss(min, _mm_shuffle_ps(min, min, _MM_SHUFFLE(1, 1, 1, 1))));
@@ -977,8 +1068,8 @@ public:
 #else
 		r_min = Math::INF;
 		r_max = -Math::INF;
-		for (uint32_t i = 0; i < vertex_count; i++) {
-			const real_t distance = p_normal.dot(Vector3(vertices_x[i], vertices_y[i], vertices_z[i]));
+		for (uint32_t i = 0; i < vertices.count; i++) {
+			const real_t distance = p_normal.dot(Vector3(vertices.x[i], vertices.y[i], vertices.z[i]));
 			r_min = MIN(r_min, distance);
 			r_max = MAX(r_max, distance);
 		}
@@ -987,23 +1078,21 @@ public:
 
 #ifdef MATH_SSE2
 	_FORCE_INLINE_ bool can_project_x4() const {
-		if (unlikely(!initialized)) {
-			_initialize();
+		if (unlikely(!initialized_x4)) {
+			_initialize_x4();
 		}
-		return vertex_count > 0;
+		return vertices.count > 0 || partial;
 	}
 
+	_FORCE_INLINE_ bool is_partial() const { return partial; }
+	_FORCE_INLINE_ real_t get_value_size() const { return value_size; }
+
 	_FORCE_INLINE_ void project_range_x4(const Vector3x4 &p_normals, __m128 &r_min, __m128 &r_max) const {
-		__m128 min[4];
-		__m128 max[4];
-		_project_vertices<0>(p_normals, min[0], max[0]);
-		_project_vertices<1>(p_normals, min[1], max[1]);
-		_project_vertices<2>(p_normals, min[2], max[2]);
-		_project_vertices<3>(p_normals, min[3], max[3]);
-		_MM_TRANSPOSE4_PS(min[0], min[1], min[2], min[3]);
-		_MM_TRANSPOSE4_PS(max[0], max[1], max[2], max[3]);
-		r_min = _mm_min_ps(_mm_min_ps(min[0], min[1]), _mm_min_ps(min[2], min[3]));
-		r_max = _mm_max_ps(_mm_max_ps(max[0], max[1]), _mm_max_ps(max[2], max[3]));
+		if (partial) {
+			bound_vertices.project_x4(p_normals, r_min, r_max);
+		} else {
+			vertices.project_x4(p_normals, r_min, r_max);
+		}
 	}
 #endif
 
@@ -1110,9 +1199,38 @@ public:
 		return projector_A.can_project_x4() && projector_B.can_project_x4();
 	}
 
-	// Tests 4 axes at once, doing the same operations as `test_axis()` for each of them.
-	// Returns `false` if any of them separates the shapes. Otherwise, `add_tested_axes()` has to be used with the results.
-	_FORCE_INLINE_ bool test_axes(const Vector3x4 &p_axes, TestedAxes &r_tested) const {
+	// The ranges were projected with only some of the points of the shapes, so the real overlap can't be smaller.
+	// If it's already too large to be the smallest one, then the axis can't change the result.
+	// The real ranges are calculated for the others. Returns a mask with the axes that aren't needed.
+	_FORCE_INLINE_ int _complete_ranges(const Vector3x4 &p_axes, __m128 &r_min_A, __m128 &r_max_A, __m128 &r_min_B, __m128 &r_max_B) const {
+		const __m128 sign_mask = _mm_set1_ps(-0.0f);
+		// Much larger than what the rounding errors can be.
+		const __m128 value_size = _mm_add_ps(_mm_set1_ps(projector_A.get_value_size() + projector_B.get_value_size() + Math::abs(margin_A) + Math::abs(margin_B)),
+				_mm_add_ps(_mm_add_ps(_mm_andnot_ps(sign_mask, r_min_A), _mm_andnot_ps(sign_mask, r_max_A)), _mm_add_ps(_mm_andnot_ps(sign_mask, r_min_B), _mm_andnot_ps(sign_mask, r_max_B))));
+		const __m128 error = _mm_mul_ps(value_size, _mm_set1_ps(1e-5f));
+
+		__m128 overlap = _mm_min_ps(_mm_sub_ps(r_max_A, r_min_B), _mm_sub_ps(r_max_B, r_min_A));
+		if (withMargin) {
+			overlap = _mm_add_ps(overlap, _mm_set1_ps(margin_A + margin_B));
+		}
+		const int unneeded_mask = _mm_movemask_ps(_mm_cmpgt_ps(_mm_sub_ps(overlap, error), _mm_set1_ps(best_depth)));
+		for (int i = 0; i < 4; i++) {
+			if (unneeded_mask & (1 << i)) {
+				continue;
+			}
+			const Vector3 axis = p_axes.get(i);
+			if (projector_A.is_partial()) {
+				projector_A.project_range(axis, ((real_t *)&r_min_A)[i], ((real_t *)&r_max_A)[i]);
+			}
+			if (projector_B.is_partial()) {
+				projector_B.project_range(axis, ((real_t *)&r_min_B)[i], ((real_t *)&r_max_B)[i]);
+			}
+		}
+		return unneeded_mask;
+	}
+
+	template <bool isPartial>
+	_FORCE_INLINE_ bool _test_axes(const Vector3x4 &p_axes, TestedAxes &r_tested) const {
 		const __m128 zero = _mm_setzero_ps();
 		const __m128 sign_mask = _mm_set1_ps(-0.0f);
 
@@ -1124,6 +1242,16 @@ public:
 		__m128 min_A, max_A, min_B, max_B;
 		projector_A.project_range_x4(r_tested.axes, min_A, max_A);
 		projector_B.project_range_x4(r_tested.axes, min_B, max_B);
+
+		int unneeded_mask = 0;
+		if (isPartial) {
+			unneeded_mask = _complete_ranges(r_tested.axes, min_A, max_A, min_B, max_B);
+			if (unneeded_mask == 0xF) {
+				r_tested.depths = _mm_set1_ps(Math::INF);
+				r_tested.is_flipped = zero;
+				return true;
+			}
+		}
 
 		if (withMargin) {
 			min_A = _mm_sub_ps(min_A, _mm_set1_ps(margin_A));
@@ -1138,7 +1266,7 @@ public:
 		min_B = _mm_sub_ps(_mm_sub_ps(min_B, half_size_A), center_A);
 		max_B = _mm_sub_ps(_mm_add_ps(max_B, half_size_A), center_A);
 
-		if (_mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(min_B, zero), _mm_cmplt_ps(max_B, zero)))) {
+		if (_mm_movemask_ps(_mm_or_ps(_mm_cmpgt_ps(min_B, zero), _mm_cmplt_ps(max_B, zero))) & ~unneeded_mask) {
 			return false;
 		}
 
@@ -1146,7 +1274,27 @@ public:
 		const __m128 use_max = _mm_cmplt_ps(max_B, min_B);
 		r_tested.depths = _mm_or_ps(_mm_and_ps(use_max, max_B), _mm_andnot_ps(use_max, min_B));
 		r_tested.is_flipped = _mm_cmpeq_ps(_mm_and_ps(use_max, _mm_set1_ps(1.0f)), zero);
+		if (isPartial && unneeded_mask) {
+			for (int i = 0; i < 4; i++) {
+				if (unneeded_mask & (1 << i)) {
+					((real_t *)&r_tested.depths)[i] = Math::INF;
+				}
+			}
+		}
 		return true;
+	}
+
+	_NO_INLINE_ bool _test_axes_partial(const Vector3x4 &p_axes, TestedAxes &r_tested) const {
+		return _test_axes<true>(p_axes, r_tested);
+	}
+
+	// Tests 4 axes at once, doing the same operations as `test_axis()` for each of them.
+	// Returns `false` if any of them separates the shapes. Otherwise, `add_tested_axes()` has to be used with the results.
+	_FORCE_INLINE_ bool test_axes(const Vector3x4 &p_axes, TestedAxes &r_tested) const {
+		if (projector_A.is_partial() || projector_B.is_partial()) {
+			return _test_axes_partial(p_axes, r_tested);
+		}
+		return _test_axes<false>(p_axes, r_tested);
 	}
 
 	// The order is the first axis of each of the groups, then the second one of each of them, and so on.
@@ -2843,6 +2991,10 @@ static bool _test_convex_polygons_axes(Separator &r_separator, const Geometry3D:
 		edges.normals_b = basis_b.xform(Vector3x4(normals_b[0], normals_b[1], normals_b[2], normals_b[3])).normalized();
 	}
 
+	// The axes that have to be tested, collected to test 4 of them at once.
+	Vector3 edge_axes[4];
+	int edge_axis_count = 0;
+
 	const __m128 zero = _mm_setzero_ps();
 	for (int i = 0; i < edge_count_A; i++) {
 		const Vector3 e1 = p_transform_a.xform(vertices_A[edges_A[i].vertex_b]) - p_transform_a.xform(vertices_A[edges_A[i].vertex_a]);
@@ -2862,10 +3014,22 @@ static bool _test_convex_polygons_axes(Separator &r_separator, const Geometry3D:
 				continue;
 			}
 			for (int j = 0; j < 4; j++) {
-				if ((face_mask & (1 << j)) && !r_separator.test_axis(e1.cross(edges.directions.get(j)).normalized())) {
-					return false;
+				if (face_mask & (1 << j)) {
+					edge_axes[edge_axis_count++] = e1.cross(edges.directions.get(j));
+					if (edge_axis_count == 4) {
+						edge_axis_count = 0;
+						if (!r_separator.test_axes(Vector3x4(edge_axes[0], edge_axes[1], edge_axes[2], edge_axes[3]).normalized(), tested)) {
+							return false;
+						}
+						r_separator.add_tested_axes(&tested, 1);
+					}
 				}
 			}
+		}
+	}
+	for (int i = 0; i < edge_axis_count; i++) {
+		if (!r_separator.test_axis(edge_axes[i].normalized())) {
+			return false;
 		}
 	}
 

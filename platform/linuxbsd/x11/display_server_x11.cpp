@@ -592,6 +592,7 @@ void DisplayServerX11::_mouse_update_mode() {
 			center.x = window.size.width / 2;
 			center.y = window.size.height / 2;
 
+			queried_mouse_pos_valid.clear();
 			XWarpPointer(x11_display, None, window.x11_window,
 					0, 0, 0, 0, (int)center.x, (int)center.y);
 
@@ -653,22 +654,36 @@ void DisplayServerX11::warp_mouse(const Point2i &p_position) {
 			window_id = DisplayServerEnums::MAIN_WINDOW_ID;
 		}
 
+		queried_mouse_pos_valid.clear();
 		XWarpPointer(x11_display, None, windows[window_id].x11_window,
 				0, 0, 0, 0, (int)p_position.x, (int)p_position.y);
 	}
 }
 
 Point2i DisplayServerX11::mouse_get_position() const {
+	// Asking the server is slow, so it's only done once until the next events are processed.
+	const bool is_main_thread = Thread::is_main_thread();
+	if (is_main_thread && queried_mouse_pos_valid.is_set()) {
+		return queried_mouse_pos;
+	}
+
+	Point2i position;
 	int number_of_screens = XScreenCount(x11_display);
 	for (int i = 0; i < number_of_screens; i++) {
 		Window root, child;
 		int root_x, root_y, win_x, win_y;
 		unsigned int mask;
 		if (XQueryPointer(x11_display, XRootWindow(x11_display, i), &root, &child, &root_x, &root_y, &win_x, &win_y, &mask)) {
-			return Vector2i(root_x, root_y);
+			position = Point2i(root_x, root_y);
+			break;
 		}
 	}
-	return Vector2i();
+
+	if (is_main_thread) {
+		queried_mouse_pos = position;
+		queried_mouse_pos_valid.set();
+	}
+	return position;
 }
 
 BitField<MouseButtonMask> DisplayServerX11::mouse_get_button_state() const {
@@ -4910,6 +4925,8 @@ void DisplayServerX11::process_events() {
 	++frame;
 #endif
 
+	queried_mouse_pos_valid.clear();
+
 	bool ignore_events = mouse_process_popups();
 
 	if (app_focused) {
@@ -5746,6 +5763,7 @@ void DisplayServerX11::process_events() {
 	XFlush(x11_display);
 
 	if (do_mouse_warp) {
+		queried_mouse_pos_valid.clear();
 		XWarpPointer(x11_display, None, windows[DisplayServerEnums::MAIN_WINDOW_ID].x11_window,
 				0, 0, 0, 0, (int)windows[DisplayServerEnums::MAIN_WINDOW_ID].size.width / 2, (int)windows[DisplayServerEnums::MAIN_WINDOW_ID].size.height / 2);
 

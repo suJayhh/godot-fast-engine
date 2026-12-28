@@ -32,6 +32,7 @@
 
 #include "core/math/math_funcs.h"
 #include "core/math/vector4i.h"
+#include "core/string/number_text.h"
 #include "core/string/ustring.h"
 
 Vector4::Axis Vector4::min_axis_index() const {
@@ -225,7 +226,8 @@ Vector4 Vector4::clampf(real_t p_min, real_t p_max) const {
 }
 
 Vector4::operator String() const {
-	return "(" + String::num_real(x, true) + ", " + String::num_real(y, true) + ", " + String::num_real(z, true) + ", " + String::num_real(w, true) + ")";
+	NumberText text;
+	return text.add("(").add_real(x, true).add(", ").add_real(y, true).add(", ").add_real(z, true).add(", ").add_real(w, true).add(")");
 }
 
 static_assert(sizeof(Vector4) == 4 * sizeof(real_t));

@@ -1104,6 +1104,13 @@ int mbedtls_aes_crypt_cbc(mbedtls_aes_context *ctx,
     }
 #endif
 
+#if defined(MBEDTLS_AESNI_HAVE_BLOCKS)
+    if (mode == MBEDTLS_AES_DECRYPT && mbedtls_aesni_has_support(MBEDTLS_AESNI_AES)) {
+        mbedtls_aesni_cbc_decrypt_blocks(ctx, length / 16, iv, input, output);
+        return 0;
+    }
+#endif
+
     const unsigned char *ivp = iv;
 
     if (mode == MBEDTLS_AES_DECRYPT) {
@@ -1314,6 +1321,16 @@ int mbedtls_aes_crypt_cfb128(mbedtls_aes_context *ctx,
     if (mode == MBEDTLS_AES_DECRYPT) {
         while (length--) {
             if (n == 0) {
+#if defined(MBEDTLS_AESNI_HAVE_BLOCKS)
+                if (length >= 15 && mbedtls_aesni_has_support(MBEDTLS_AESNI_AES)) {
+                    const size_t blocks = (length + 1) / 16;
+                    mbedtls_aesni_cfb128_decrypt_blocks(ctx, blocks, iv, input, output);
+                    input += blocks * 16;
+                    output += blocks * 16;
+                    length = length + 1 - blocks * 16;
+                    continue;
+                }
+#endif
                 ret = mbedtls_aes_crypt_ecb(ctx, MBEDTLS_AES_ENCRYPT, iv, iv);
                 if (ret != 0) {
                     goto exit;
@@ -1332,6 +1349,16 @@ int mbedtls_aes_crypt_cfb128(mbedtls_aes_context *ctx,
                 ret = mbedtls_aes_crypt_ecb(ctx, MBEDTLS_AES_ENCRYPT, iv, iv);
                 if (ret != 0) {
                     goto exit;
+                }
+
+                if (length >= 15) {
+                    /* A full block. */
+                    mbedtls_xor(iv, iv, input, 16);
+                    memcpy(output, iv, 16);
+                    input += 16;
+                    output += 16;
+                    length -= 15;
+                    continue;
                 }
             }
 
@@ -1453,6 +1480,14 @@ int mbedtls_aes_crypt_ctr(mbedtls_aes_context *ctx,
     for (size_t i = 0; i < length;) {
         size_t n = 16;
         if (offset == 0) {
+#if defined(MBEDTLS_AESNI_HAVE_BLOCKS)
+            /* The last block has to be in `stream_block` afterwards. */
+            if (length - i > 16 && mbedtls_aesni_has_support(MBEDTLS_AESNI_AES)) {
+                const size_t blocks = (length - i - 1) / 16;
+                mbedtls_aesni_ctr_blocks(ctx, blocks, nonce_counter, &input[i], &output[i]);
+                i += blocks * 16;
+            }
+#endif
             ret = mbedtls_aes_crypt_ecb(ctx, MBEDTLS_AES_ENCRYPT, nonce_counter, stream_block);
             if (ret != 0) {
                 goto exit;

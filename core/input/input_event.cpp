@@ -562,8 +562,8 @@ Ref<InputEventKey> InputEventKey::create_reference(Key p_keycode, bool p_physica
 }
 
 bool InputEventKey::action_match(const Ref<InputEvent> &p_event, bool p_exact_match, float p_deadzone, bool *r_pressed, float *r_strength, float *r_raw_strength) const {
-	Ref<InputEventKey> key = p_event;
-	if (key.is_null()) {
+	const InputEventKey *key = Object::cast_to<InputEventKey>(*p_event);
+	if (!key) {
 		return false;
 	}
 
@@ -579,6 +579,9 @@ bool InputEventKey::action_match(const Ref<InputEvent> &p_event, bool p_exact_ma
 		}
 	} else {
 		match = false;
+	}
+	if (!match) {
+		return false;
 	}
 
 	Key action_mask = (Key)(int64_t)get_modifiers_mask();
@@ -606,8 +609,8 @@ bool InputEventKey::action_match(const Ref<InputEvent> &p_event, bool p_exact_ma
 }
 
 bool InputEventKey::is_match(const Ref<InputEvent> &p_event, bool p_exact_match) const {
-	Ref<InputEventKey> key = p_event;
-	if (key.is_null()) {
+	const InputEventKey *key = Object::cast_to<InputEventKey>(*p_event);
+	if (!key) {
 		return false;
 	}
 
@@ -778,8 +781,8 @@ RequiredResult<InputEvent> InputEventMouseButton::xformed_by(const Transform2D &
 }
 
 bool InputEventMouseButton::action_match(const Ref<InputEvent> &p_event, bool p_exact_match, float p_deadzone, bool *r_pressed, float *r_strength, float *r_raw_strength) const {
-	Ref<InputEventMouseButton> mb = p_event;
-	if (mb.is_null()) {
+	const InputEventMouseButton *mb = Object::cast_to<InputEventMouseButton>(*p_event);
+	if (!mb) {
 		return false;
 	}
 
@@ -810,8 +813,8 @@ bool InputEventMouseButton::action_match(const Ref<InputEvent> &p_event, bool p_
 }
 
 bool InputEventMouseButton::is_match(const Ref<InputEvent> &p_event, bool p_exact_match) const {
-	Ref<InputEventMouseButton> mb = p_event;
-	if (mb.is_null()) {
+	const InputEventMouseButton *mb = Object::cast_to<InputEventMouseButton>(*p_event);
+	if (!mb) {
 		return false;
 	}
 
@@ -1131,8 +1134,8 @@ float InputEventJoypadMotion::get_axis_value() const {
 }
 
 bool InputEventJoypadMotion::action_match(const Ref<InputEvent> &p_event, bool p_exact_match, float p_deadzone, bool *r_pressed, float *r_strength, float *r_raw_strength) const {
-	Ref<InputEventJoypadMotion> jm = p_event;
-	if (jm.is_null()) {
+	const InputEventJoypadMotion *jm = Object::cast_to<InputEventJoypadMotion>(*p_event);
+	if (!jm) {
 		return false;
 	}
 
@@ -1171,8 +1174,8 @@ bool InputEventJoypadMotion::action_match(const Ref<InputEvent> &p_event, bool p
 }
 
 bool InputEventJoypadMotion::is_match(const Ref<InputEvent> &p_event, bool p_exact_match) const {
-	Ref<InputEventJoypadMotion> jm = p_event;
-	if (jm.is_null()) {
+	const InputEventJoypadMotion *jm = Object::cast_to<InputEventJoypadMotion>(*p_event);
+	if (!jm) {
 		return false;
 	}
 
@@ -1248,8 +1251,8 @@ float InputEventJoypadButton::get_pressure() const {
 }
 
 bool InputEventJoypadButton::action_match(const Ref<InputEvent> &p_event, bool p_exact_match, float p_deadzone, bool *r_pressed, float *r_strength, float *r_raw_strength) const {
-	Ref<InputEventJoypadButton> jb = p_event;
-	if (jb.is_null()) {
+	const InputEventJoypadButton *jb = Object::cast_to<InputEventJoypadButton>(*p_event);
+	if (!jb) {
 		return false;
 	}
 
@@ -1272,8 +1275,8 @@ bool InputEventJoypadButton::action_match(const Ref<InputEvent> &p_event, bool p
 }
 
 bool InputEventJoypadButton::is_match(const Ref<InputEvent> &p_event, bool p_exact_match) const {
-	Ref<InputEventJoypadButton> button = p_event;
-	if (button.is_null()) {
+	const InputEventJoypadButton *button = Object::cast_to<InputEventJoypadButton>(*p_event);
+	if (!button) {
 		return false;
 	}
 
@@ -1634,8 +1637,8 @@ bool InputEventAction::is_action(const StringName &p_action) const {
 }
 
 bool InputEventAction::action_match(const Ref<InputEvent> &p_event, bool p_exact_match, float p_deadzone, bool *r_pressed, float *r_strength, float *r_raw_strength) const {
-	Ref<InputEventAction> act = p_event;
-	if (act.is_null()) {
+	const InputEventAction *act = Object::cast_to<InputEventAction>(*p_event);
+	if (!act) {
 		return false;
 	}
 

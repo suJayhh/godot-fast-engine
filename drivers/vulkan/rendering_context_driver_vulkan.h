@@ -101,6 +101,7 @@ private:
 	uint32_t instance_api_version = VK_API_VERSION_1_0;
 	HashMap<CharString, bool> requested_instance_extensions;
 	HashSet<CharString> enabled_instance_extension_names;
+	bool debug_utils_enabled = false;
 	TightLocalVector<Device> driver_devices;
 	TightLocalVector<VkPhysicalDevice> physical_devices;
 	TightLocalVector<DeviceQueueFamilies> device_queue_families;

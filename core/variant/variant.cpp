@@ -1079,13 +1079,18 @@ void Variant::ObjData::ref(const ObjData &p_from) {
 
 	ObjData cleanup_ref = *this;
 
-	*this = p_from;
+	// Copied separately, because loading both of them at once has to wait if they were just written separately.
+	Object *const object = p_from.obj;
+	id = p_from.id;
 	if (id.is_ref_counted()) {
-		RefCounted *reference = static_cast<RefCounted *>(obj);
+		obj = object;
+		RefCounted *reference = static_cast<RefCounted *>(object);
 		// Assuming reference is not null because id.is_ref_counted() was true.
 		if (!reference->reference()) {
 			*this = ObjData();
 		}
+	} else {
+		obj = object;
 	}
 
 	cleanup_ref.unref();
@@ -1143,7 +1148,7 @@ void Variant::reference(const Variant &p_variant) {
 
 		// Atomic types.
 		case BOOL: {
-			_data._bool = p_variant._data._bool;
+			_data._int = p_variant._data._int;
 		} break;
 		case INT: {
 			_data._int = p_variant._data._int;
@@ -1308,7 +1313,7 @@ void Variant::zero() {
 		case NIL:
 			break;
 		case BOOL:
-			_data._bool = false;
+			_data._int = 0;
 			break;
 		case INT:
 			_data._int = 0;
@@ -2312,7 +2317,7 @@ Variant::operator IPAddress() const {
 
 Variant::Variant(bool p_bool) :
 		type(BOOL) {
-	_data._bool = p_bool;
+	_set_bool(p_bool);
 }
 
 Variant::Variant(int64_t p_int64) :
@@ -2380,10 +2385,20 @@ Variant::Variant(const ObjectID &p_id) :
 	_data._int = int64_t(p_id);
 }
 
+Variant::Variant(StringName &&p_string) :
+		type(STRING_NAME) {
+	memnew_placement(_data._mem, StringName(std::move(p_string)));
+}
+
 Variant::Variant(const StringName &p_string) :
 		type(STRING_NAME) {
 	memnew_placement(_data._mem, StringName(p_string));
 	static_assert(sizeof(StringName) <= sizeof(_data._mem));
+}
+
+Variant::Variant(String &&p_string) :
+		type(STRING) {
+	memnew_placement(_data._mem, String(std::move(p_string)));
 }
 
 Variant::Variant(const String &p_string) :
@@ -2675,7 +2690,7 @@ void Variant::_assign_internal(const Variant &p_variant) {
 
 		// atomic types
 		case BOOL: {
-			_data._bool = p_variant._data._bool;
+			_data._int = p_variant._data._int;
 		} break;
 		case INT: {
 			_data._int = p_variant._data._int;

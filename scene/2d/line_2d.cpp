@@ -308,10 +308,10 @@ void Line2D::_draw() {
 
 	RS::get_singleton()->canvas_item_add_triangle_array(
 			get_canvas_item(),
-			lb.indices,
-			lb.vertices,
-			lb.colors,
-			lb.uvs, Vector<int>(), Vector<float>(),
+			Vector<int>(lb.indices),
+			Vector<Vector2>(lb.vertices),
+			Vector<Color>(lb.colors),
+			Vector<Vector2>(lb.uvs), Vector<int>(), Vector<float>(),
 			texture_rid);
 
 	// DEBUG: Draw wireframe

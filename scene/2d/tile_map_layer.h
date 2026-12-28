@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/templates/a_hash_map.h"
 #include "scene/resources/2d/tile_set.h"
 #include "servers/rendering/rendering_server_enums.h"
 
@@ -223,6 +224,10 @@ public:
 	SelfList<CellData>::List cells;
 	List<RID> canvas_items;
 	Vector2 canvas_items_position;
+
+	// Index of the first canvas item, the others follow it.
+	int first_draw_index = 0;
+	bool draw_indices_valid = false;
 
 	SelfList<RenderingQuadrant> dirty_quadrant_list_element;
 
@@ -449,12 +454,37 @@ private:
 #endif // DEBUG_ENABLED
 
 	HashMap<Vector2i, Ref<RenderingQuadrant>> rendering_quadrant_map;
+	LocalVector<Ref<RenderingQuadrant>> sorted_rendering_quadrants;
+	bool rendering_quadrants_order_dirty = true;
 	bool _rendering_was_cleaned_up = true;
 	bool _occlusion_was_cleaned_up = true;
 	void _rendering_update(bool p_force_cleanup);
 	void _rendering_notification(int p_what);
 	Color _highlight_color(const Color &p_modulate) const;
-	void _rendering_quadrants_update_cell(CellData &r_cell_data, SelfList<RenderingQuadrant>::List &r_dirty_rendering_quadrant_list);
+
+	// What is needed to draw the cells that use a tile. It's the same for all of them, unless they have their own TileData.
+	struct CellRenderingInfo {
+		TileSetAtlasSource *atlas_source = nullptr;
+		const TileData *tile_data = nullptr; // Null if there isn't such a tile.
+		Ref<Texture2D> texture;
+		Rect2 dest_rect; // Relative to the position of the cell.
+		Rect2 source_rect;
+		bool transpose = false;
+		bool is_drawn = false;
+		bool is_animated = false;
+		bool random_animation_start = false;
+	};
+
+	// Only valid during an update.
+	struct CellRenderingCache {
+		AHashMap<TileMapCell, CellRenderingInfo, TileMapCell> infos;
+		TileMapCell last_cell;
+		const CellRenderingInfo *last_info = nullptr;
+		Ref<RenderingQuadrant> last_quadrant;
+	};
+
+	const CellRenderingInfo &_get_cell_rendering_info(const TileMapCell &p_cell, CellRenderingCache &r_cache) const;
+	void _rendering_quadrants_update_cell(CellData &r_cell_data, SelfList<RenderingQuadrant>::List &r_dirty_rendering_quadrant_list, CellRenderingCache &r_cache);
 	void _rendering_occluders_clear_cell(CellData &r_cell_data);
 	void _rendering_occluders_update_cell(CellData &r_cell_data);
 #ifdef DEBUG_ENABLED

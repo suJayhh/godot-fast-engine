@@ -148,10 +148,16 @@ public:
 			{
 				uint32_t pc = p_points.size();
 				const Vector2 *v2 = p_points.ptr();
-				rect_cache.position = *v2;
+				Vector2 begin = *v2;
+				Vector2 end = *v2;
 				for (uint32_t i = 1; i < pc; i++) {
-					rect_cache.expand_to(v2[i]);
+					const Vector2 point = v2[i];
+					begin.x = point.x < begin.x ? point.x : begin.x;
+					begin.y = point.y < begin.y ? point.y : begin.y;
+					end.x = point.x > end.x ? point.x : end.x;
+					end.y = point.y > end.y ? point.y : end.y;
 				}
+				rect_cache = Rect2(begin, end - begin);
 			}
 			polygon_id = singleton->request_polygon(p_indices, p_points, p_colors, p_uvs, p_bones, p_weights, count);
 		}

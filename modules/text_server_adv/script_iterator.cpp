@@ -51,6 +51,11 @@ inline bool ScriptIterator::is_emoji(UChar32 p_c, UChar32 p_next) {
 	}
 }
 
+// No character outside of these ranges has any of the emoji properties, or changes whether another one is part of an emoji.
+inline bool ScriptIterator::may_be_emoji(UChar32 p_c) {
+	return p_c >= 0x2000 && (p_c < 0x3300 || p_c >= 0xd800);
+}
+
 ScriptIterator::ScriptIterator(const String &p_string, int p_start, int p_length) {
 	struct ParenStackEntry {
 		int pair_index;
@@ -93,7 +98,9 @@ ScriptIterator::ScriptIterator(const String &p_string, int p_start, int p_length
 		for (script_start = script_end; script_end < p_length; script_end++) {
 			UChar32 ch = str[script_end];
 			UChar32 n = (script_end + 1 < p_length) ? str[script_end + 1] : 0;
-			if (is_emoji(ch, n)) {
+			if (!emoji_run && !may_be_emoji(ch) && !may_be_emoji(n)) {
+				// Not a part of an emoji.
+			} else if (is_emoji(ch, n)) {
 				if (!emoji_run) {
 					emoji_run = true;
 					emoji_sp++;
@@ -121,8 +128,9 @@ ScriptIterator::ScriptIterator(const String &p_string, int p_start, int p_length
 				ERR_FAIL_MSG(u_errorName(err));
 			}
 
-			if (u_getIntPropertyValue(ch, UCHAR_BIDI_PAIRED_BRACKET_TYPE) != U_BPT_NONE) {
-				if (u_getIntPropertyValue(ch, UCHAR_BIDI_PAIRED_BRACKET_TYPE) == U_BPT_OPEN) {
+			const int32_t bracket_type = u_getIntPropertyValue(ch, UCHAR_BIDI_PAIRED_BRACKET_TYPE);
+			if (bracket_type != U_BPT_NONE) {
+				if (bracket_type == U_BPT_OPEN) {
 					// If it's an open character, push it onto the stack.
 					paren_sp++;
 					if (unlikely(paren_sp >= paren_size)) {
@@ -159,7 +167,7 @@ ScriptIterator::ScriptIterator(const String &p_string, int p_start, int p_length
 						paren_stack[++start_sp].script_code = script_code;
 					}
 				}
-				if ((u_getIntPropertyValue(ch, UCHAR_BIDI_PAIRED_BRACKET_TYPE) == U_BPT_CLOSE) && paren_sp >= 0) {
+				if (bracket_type == U_BPT_CLOSE && paren_sp >= 0) {
 					// If this character is a close paired character pop the matching open character from the stack.
 					paren_sp -= 1;
 					if (start_sp >= 0) {

@@ -770,7 +770,12 @@ struct VariantIndexedSetGet_String {
 			*oob = true;
 			return;
 		}
-		*value = String::chr((VariantInternalAccessor<String>::get(base))[index]);
+		String result = String::chr((VariantInternalAccessor<String>::get(base))[index]);
+		if (value->get_type() == Variant::STRING) {
+			*VariantInternal::get_string(value) = std::move(result);
+		} else {
+			*value = std::move(result);
+		}
 		*oob = false;
 	}
 	static void ptr_get(const void *base, int64_t index, void *member) {

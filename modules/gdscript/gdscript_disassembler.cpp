@@ -72,9 +72,9 @@ static String _get_variant_string(const Variant &p_variant) {
 }
 
 static String _disassemble_address(const GDScript *p_script, const GDScriptFunction &p_function, int p_address) {
-	int addr = p_address & GDScriptFunction::ADDR_MASK;
+	int addr = GDScriptFunction::get_address_index(p_address);
 
-	switch (p_address >> GDScriptFunction::ADDR_BITS) {
+	switch (GDScriptFunction::get_address_type(p_address)) {
 		case GDScriptFunction::ADDR_TYPE_STACK: {
 			switch (addr) {
 				case GDScriptFunction::ADDR_STACK_SELF:
@@ -113,6 +113,19 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 		Opcode opcode = Opcode(_code_ptr[ip]);
 
 		switch (opcode) {
+			// clang-format off
+#define CASE_OPCODE(m_opcode) case m_opcode:
+#define CASE_ARITHMETIC(m_name, ...) GDSCRIPT_GUARDED_ARITHMETIC_OPCODES(CASE_OPCODE, m_name)
+#define CASE_COMPARISON(m_name, ...) GDSCRIPT_GUARDED_COMPARISON_OPCODES(CASE_OPCODE, m_name)
+			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(CASE_ARITHMETIC)
+			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(CASE_ARITHMETIC)
+			GDSCRIPT_FAST_COMPARISON_OPERATORS(CASE_COMPARISON)
+#undef CASE_OPCODE
+#undef CASE_ARITHMETIC
+#undef CASE_COMPARISON
+			// clang-format on
+			case OPCODE_OPERATOR_GUARDED_ADD_STRING_STRING:
+			case OPCODE_OPERATOR_GUARDED_ADD_STRING_STRING_ASSIGN:
 			case OPCODE_OPERATOR: {
 				constexpr int _pointer_size = sizeof(Variant::ValidatedOperatorEvaluator) / sizeof(*_code_ptr);
 				int operation = _code_ptr[ip + 4];
@@ -127,7 +140,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += " ";
 				text += DADDR(2);
 
-				incr += 7 + _pointer_size;
+				incr += 8 + _pointer_size;
 			} break;
 			case OPCODE_OPERATOR_VALIDATED: {
 				text += "validated operator ";
@@ -148,7 +161,11 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 #define CASE_COMPARISON(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(CASE_OPCODE, m_name)
 			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(CASE_ARITHMETIC)
 			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(CASE_ARITHMETIC)
-			GDSCRIPT_FAST_COMPARISON_OPERATORS(CASE_COMPARISON) {
+			GDSCRIPT_FAST_COMPARISON_OPERATORS(CASE_COMPARISON)
+			case OPCODE_OPERATOR_FAST_ADD_STRING_STRING:
+			case OPCODE_OPERATOR_FAST_ADD_STRING_STRING_ASSIGN:
+			case OPCODE_OPERATOR_FAST_APPEND_STRING:
+			case OPCODE_OPERATOR_FAST_APPEND_STRING_ASSIGN: {
 				// Some of these take care of the next instruction too, but it's still there so it's going to be shown on its own.
 				text += "fast operator ";
 
@@ -183,7 +200,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += DADDR(2);
 				text += " is Array[";
 
-				Ref<Script> script_type = get_constant(_code_ptr[ip + 3] & ADDR_MASK);
+				Ref<Script> script_type = get_constant(get_address_index(_code_ptr[ip + 3]));
 				Variant::Type builtin_type = (Variant::Type)_code_ptr[ip + 4];
 				StringName native_type = get_global_name(_code_ptr[ip + 5]);
 
@@ -208,7 +225,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += DADDR(2);
 				text += " is Dictionary[";
 
-				Ref<Script> key_script_type = get_constant(_code_ptr[ip + 3] & ADDR_MASK);
+				Ref<Script> key_script_type = get_constant(get_address_index(_code_ptr[ip + 3]));
 				Variant::Type key_builtin_type = (Variant::Type)_code_ptr[ip + 5];
 				StringName key_native_type = get_global_name(_code_ptr[ip + 6]);
 
@@ -224,7 +241,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				text += ", ";
 
-				Ref<Script> value_script_type = get_constant(_code_ptr[ip + 4] & ADDR_MASK);
+				Ref<Script> value_script_type = get_constant(get_address_index(_code_ptr[ip + 4]));
 				Variant::Type value_builtin_type = (Variant::Type)_code_ptr[ip + 7];
 				StringName value_native_type = get_global_name(_code_ptr[ip + 8]);
 
@@ -320,6 +337,30 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 #undef CASE_SET
 #undef CASE_SIZE
 				// clang-format on
+			case OPCODE_GET_COMPONENT_REAL:
+			case OPCODE_GET_COMPONENT_INT32: {
+				text += "get component ";
+				text += DADDR(2);
+				text += " = ";
+				text += DADDR(1);
+				text += "[";
+				text += itos(_code_ptr[ip + 3]);
+				text += "]";
+
+				incr += 4;
+			} break;
+			case OPCODE_SET_COMPONENT_REAL:
+			case OPCODE_SET_COMPONENT_INT32: {
+				text += "set component ";
+				text += DADDR(1);
+				text += "[";
+				text += itos(_code_ptr[ip + 3]);
+				text += "] = ";
+				text += DADDR(2);
+
+				incr += 4;
+			} break;
+			case OPCODE_SET_INDEXED_FAST_ARRAY:
 			case OPCODE_SET_INDEXED_VALIDATED: {
 				text += "set indexed validated ";
 				text += DADDR(1);
@@ -352,6 +393,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				incr += 5;
 			} break;
+			case OPCODE_GET_INDEXED_FAST_ARRAY:
 			case OPCODE_GET_INDEXED_VALIDATED: {
 				text += "get indexed validated ";
 				text += DADDR(3);
@@ -371,7 +413,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += "\"] = ";
 				text += DADDR(2);
 
-				incr += 5;
+				incr += 6;
 			} break;
 			case OPCODE_SET_NAMED_VALIDATED: {
 				text += "set_named validated ";
@@ -392,7 +434,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += _global_names_ptr[_code_ptr[ip + 3]];
 				text += "\"]";
 
-				incr += 5;
+				incr += 6;
 			} break;
 			case OPCODE_GET_NAMED_VALIDATED: {
 				text += "get_named validated ";
@@ -429,7 +471,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				if (_code_ptr[ip + 2] == ADDR_CLASS) {
 					gdscript = Ref<GDScript>(_script);
 				} else {
-					gdscript = get_constant(_code_ptr[ip + 2] & ADDR_MASK);
+					gdscript = get_constant(get_address_index(_code_ptr[ip + 2]));
 				}
 
 				text += "set_static_variable script(";
@@ -450,7 +492,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				if (_code_ptr[ip + 2] == ADDR_CLASS) {
 					gdscript = Ref<GDScript>(_script);
 				} else {
-					gdscript = get_constant(_code_ptr[ip + 2] & ADDR_MASK);
+					gdscript = get_constant(get_address_index(_code_ptr[ip + 2]));
 				}
 
 				text += "get_static_variable ";
@@ -540,7 +582,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				incr += 4;
 			} break;
 			case OPCODE_ASSIGN_TYPED_SCRIPT: {
-				Ref<Script> script = get_constant(_code_ptr[ip + 3] & ADDR_MASK);
+				Ref<Script> script = get_constant(get_address_index(_code_ptr[ip + 3]));
 
 				text += "assign typed script (";
 				text += GDScript::debug_get_script_name(script);
@@ -643,7 +685,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				int instr_var_args = _code_ptr[++ip];
 				int argc = _code_ptr[ip + 1 + instr_var_args];
 
-				Ref<Script> script_type = get_constant(_code_ptr[ip + argc + 2] & ADDR_MASK);
+				Ref<Script> script_type = get_constant(get_address_index(_code_ptr[ip + argc + 2]));
 				Variant::Type builtin_type = (Variant::Type)_code_ptr[ip + argc + 4];
 				StringName native_type = get_global_name(_code_ptr[ip + argc + 5]);
 
@@ -698,7 +740,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				int instr_var_args = _code_ptr[++ip];
 				int argc = _code_ptr[ip + 1 + instr_var_args];
 
-				Ref<Script> key_script_type = get_constant(_code_ptr[ip + argc * 2 + 2] & ADDR_MASK);
+				Ref<Script> key_script_type = get_constant(get_address_index(_code_ptr[ip + argc * 2 + 2]));
 				Variant::Type key_builtin_type = (Variant::Type)_code_ptr[ip + argc * 2 + 5];
 				StringName key_native_type = get_global_name(_code_ptr[ip + argc * 2 + 6]);
 
@@ -711,7 +753,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 					key_type_name = Variant::get_type_name(key_builtin_type);
 				}
 
-				Ref<Script> value_script_type = get_constant(_code_ptr[ip + argc * 2 + 3] & ADDR_MASK);
+				Ref<Script> value_script_type = get_constant(get_address_index(_code_ptr[ip + argc * 2 + 3]));
 				Variant::Type value_builtin_type = (Variant::Type)_code_ptr[ip + argc * 2 + 7];
 				StringName value_native_type = get_global_name(_code_ptr[ip + argc * 2 + 8]);
 
@@ -1177,7 +1219,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				incr += 3;
 			} break;
 			case OPCODE_RETURN_TYPED_SCRIPT: {
-				Ref<Script> script = get_constant(_code_ptr[ip + 2] & ADDR_MASK);
+				Ref<Script> script = get_constant(get_address_index(_code_ptr[ip + 2]));
 
 				text += "return typed script (";
 				text += GDScript::debug_get_script_name(script);

@@ -1002,7 +1002,11 @@ void Input::_parse_input_event_impl(const Ref<InputEvent> &p_event, bool p_is_em
 		}
 	}
 
+	const bool is_action_event = p_event->get_type() == InputEventType::ACTION;
 	for (const KeyValue<StringName, InputMap::Action> &E : InputMap::get_singleton()->get_action_map()) {
+		if (!is_action_event && !InputMap::get_singleton()->event_matches_inputs(p_event, E.value)) {
+			continue;
+		}
 		const int event_index = InputMap::get_singleton()->event_get_index(p_event, E.key);
 		if (event_index == -1) {
 			continue;

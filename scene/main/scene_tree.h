@@ -83,7 +83,7 @@ public:
 
 struct SceneTreeGroup {
 	Vector<Node *> nodes;
-	bool changed = false;
+	int sorted_count = 0; // The nodes after these ones aren't in order yet.
 };
 
 class SceneTree : public MainLoop {
@@ -103,6 +103,11 @@ private:
 		Vector<Node *> physics_nodes;
 		bool node_order_dirty = true;
 		bool physics_node_order_dirty = true;
+		// The nodes after these ones aren't in order yet. The rest are, unless nodes that already were in the tree were moved.
+		int sorted_node_count = 0;
+		int sorted_physics_node_count = 0;
+		uint32_t node_order_version = 0;
+		uint32_t physics_node_order_version = 0;
 		bool removed = false;
 		Node *owner = nullptr;
 		uint64_t last_pass = 0;
@@ -120,6 +125,7 @@ private:
 	uint64_t process_last_pass = 1;
 
 	ProcessGroup default_process_group;
+	SafeNumeric<uint32_t> node_order_version; // Changes when nodes that already were in the tree are moved.
 
 	bool node_threading_disabled = false;
 

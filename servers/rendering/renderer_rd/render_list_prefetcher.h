@@ -42,11 +42,12 @@ class RenderListPrefetcher {
 		STEP_INSTANCE,
 		STEP_LOD,
 		STEP_ARRAYS,
+		STEP_TRACKERS,
 		STEP_MAX,
 	};
 
 	// How many draws in advance each step is done.
-	static constexpr uint32_t DISTANCES[STEP_MAX] = { 9, 6, 4, 2 };
+	static constexpr uint32_t DISTANCES[STEP_MAX] = { 9, 6, 4, 2, 1 };
 
 	const RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const Element *const *elements = nullptr;
@@ -56,6 +57,8 @@ class RenderListPrefetcher {
 	bool uses_shadow_surface = false;
 
 	_FORCE_INLINE_ void *_get_mesh_surface(const Element *p_element) const { return uses_shadow_surface ? p_element->surface_shadow : p_element->surface; }
+
+	_FORCE_INLINE_ RID _get_uniform_set(const Element *p_element) const { return uses_shadow_surface ? p_element->material_uniform_set_shadow : p_element->material_uniform_set; }
 
 	template <Step p_step>
 	_FORCE_INLINE_ void _advance(uint64_t p_input_mask) {
@@ -77,11 +80,14 @@ class RenderListPrefetcher {
 			if (const void *mesh_surface = _get_mesh_surface(element)) {
 				mesh_storage->mesh_surface_prefetch_lod(mesh_surface, element_info[index].lod_index);
 			}
+			RD::get_singleton()->uniform_set_prefetch(_get_uniform_set(element));
 		} else if constexpr (p_step == STEP_ARRAYS) {
 			if (void *mesh_surface = _get_mesh_surface(element)) {
 				mesh_storage->mesh_surface_prefetch_arrays(mesh_surface, element_info[index].lod_index, p_input_mask);
 			}
-			RD::get_singleton()->uniform_set_prefetch(uses_shadow_surface ? element->material_uniform_set_shadow : element->material_uniform_set);
+			RD::get_singleton()->uniform_set_prefetch_tracker_list(_get_uniform_set(element));
+		} else if constexpr (p_step == STEP_TRACKERS) {
+			RD::get_singleton()->uniform_set_prefetch_trackers(_get_uniform_set(element));
 		}
 
 		next[p_step] = index + element_info[index].get_draw_element_count();
@@ -102,6 +108,7 @@ public:
 		_advance<STEP_INSTANCE>(p_input_mask);
 		_advance<STEP_LOD>(p_input_mask);
 		_advance<STEP_ARRAYS>(p_input_mask);
+		_advance<STEP_TRACKERS>(p_input_mask);
 	}
 
 	RenderListPrefetcher(const Element *const *p_elements, const ElementInfo *p_element_info, uint32_t p_from_element, uint32_t p_to_element, bool p_uses_shadow_surface) :
@@ -110,5 +117,6 @@ public:
 		_start<STEP_INSTANCE>(p_from_element);
 		_start<STEP_LOD>(p_from_element);
 		_start<STEP_ARRAYS>(p_from_element);
+		_start<STEP_TRACKERS>(p_from_element);
 	}
 };

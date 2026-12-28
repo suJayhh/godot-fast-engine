@@ -335,6 +335,49 @@ private:
 
 	void _assign_internal(const Variant &p_variant);
 
+	static constexpr uint64_t OBJECT_LIKE_MASK = (uint64_t(1) << OBJECT) | (uint64_t(1) << CALLABLE) | (uint64_t(1) << SIGNAL);
+	static constexpr uint64_t RECT_MASK = (uint64_t(1) << RECT2) | (uint64_t(1) << RECT2I);
+	static constexpr uint64_t VECTOR3_MASK = (uint64_t(1) << VECTOR3) | (uint64_t(1) << VECTOR3I);
+	static constexpr uint64_t OTHER_MATH_MASK = (uint64_t(1) << VECTOR2) | (uint64_t(1) << VECTOR4) | (uint64_t(1) << VECTOR4I) | (uint64_t(1) << PLANE) | (uint64_t(1) << QUATERNION) | (uint64_t(1) << COLOR);
+
+	// How the data is made up. All of the types that aren't mentioned above are just a pointer.
+	static constexpr uint64_t DATA_8_BYTES_MASK = ~(OBJECT_LIKE_MASK | RECT_MASK | VECTOR3_MASK | OTHER_MATH_MASK) | SMALL_POD_MASK;
+	static constexpr uint64_t DATA_8_AND_8_BYTES_MASK = OBJECT_LIKE_MASK | (sizeof(real_t) == 4 ? RECT_MASK : 0);
+	static constexpr uint64_t DATA_8_AND_4_BYTES_MASK = sizeof(real_t) == 4 ? VECTOR3_MASK : 0;
+
+	// Takes the value of another variant, assuming that this one doesn't have anything to destroy.
+	// Values are often moved right after they were written. The CPU has to wait until that's done if it's told to read more
+	// bytes at once than what was written at once, so copy the data in the same way as it's usually written.
+	_ALWAYS_INLINE_ void _move_from(Variant &p_variant) {
+		type = p_variant.type;
+		if (likely((DATA_8_BYTES_MASK >> p_variant.type) & 1)) {
+			_data._int = p_variant._data._int;
+		} else if ((DATA_8_AND_8_BYTES_MASK >> p_variant.type) & 1) {
+			uint64_t second_part;
+			memcpy(&second_part, p_variant._data._mem + 8, 8);
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__aarch64__))
+			__asm__("" : "+r"(second_part)); // Otherwise the compiler may join both parts.
+#endif
+			_data._int = p_variant._data._int;
+			memcpy(_data._mem + 8, &second_part, 8);
+		} else if ((DATA_8_AND_4_BYTES_MASK >> p_variant.type) & 1) {
+			_data._int = p_variant._data._int;
+			memcpy(_data._mem + 8, p_variant._data._mem + 8, 4);
+		} else {
+			_data = p_variant._data;
+		}
+		p_variant.type = NIL;
+	}
+
+	// Writes all of the bytes that are read when the value is copied.
+	_ALWAYS_INLINE_ void _set_bool(bool p_value) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+		_data._bool = p_value;
+#else
+		_data._int = p_value;
+#endif
+	}
+
 	_FORCE_INLINE_ void clear() {
 		if (unlikely(_needs_deinit(type))) { // Make it fast for types that don't need deinit.
 			_clear_internal();
@@ -524,7 +567,9 @@ public:
 	Variant(double p_double);
 	Variant(const ObjectID &p_id);
 	Variant(const String &p_string);
+	Variant(String &&p_string);
 	Variant(const StringName &p_string);
+	Variant(StringName &&p_string);
 	Variant(const char *const p_cstring);
 	Variant(const char32_t *p_wstring);
 	Variant(const Vector2 &p_vector2);
@@ -889,9 +934,7 @@ public:
 			return;
 		}
 		clear();
-		type = p_variant.type;
-		_data = p_variant._data;
-		p_variant.type = NIL;
+		_move_from(p_variant);
 	}
 
 	static void register_types();
@@ -906,9 +949,7 @@ public:
 		reference(p_variant);
 	}
 	Variant(Variant &&p_variant) {
-		type = p_variant.type;
-		_data = p_variant._data;
-		p_variant.type = NIL;
+		_move_from(p_variant);
 	}
 	_FORCE_INLINE_ Variant() {}
 	_FORCE_INLINE_ ~Variant() {

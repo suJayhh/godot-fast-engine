@@ -147,6 +147,10 @@ TypedArray<StringName> InputMap::get_actions() {
 List<Ref<InputEvent>>::Element *InputMap::_find_event(Action &p_action, const Ref<InputEvent> &p_event, bool p_exact_match, bool *r_pressed, float *r_strength, float *r_raw_strength, int *r_event_index) const {
 	ERR_FAIL_COND_V(p_event.is_null(), nullptr);
 
+	if (!(p_action.input_types & _get_type_bit(p_event))) {
+		return nullptr;
+	}
+
 	int i = 0;
 	for (List<Ref<InputEvent>>::Element *E = p_action.inputs.front(); E; E = E->next()) {
 		int device = E->get()->get_device();
@@ -222,7 +226,9 @@ void InputMap::action_add_event(const StringName &p_action, RequiredParam<InputE
 		}
 	}
 
-	input_map[p_action].inputs.push_back(p_event);
+	Action &action = input_map[p_action];
+	action.inputs.push_back(p_event);
+	action.input_types |= _get_type_bit(p_event);
 }
 
 bool InputMap::action_has_event(const StringName &p_action, RequiredParam<InputEvent> rp_event) {
@@ -252,7 +258,9 @@ void InputMap::action_erase_events(const StringName &p_action) {
 		Input::get_singleton()->action_release(p_action);
 	}
 
-	input_map[p_action].inputs.clear();
+	Action &action = input_map[p_action];
+	action.inputs.clear();
+	action.input_types = 0;
 }
 
 TypedArray<InputEvent> InputMap::_action_get_events(const StringName &p_action) {
@@ -291,8 +299,8 @@ bool InputMap::event_get_action_status(const Ref<InputEvent> &p_event, const Str
 	HashMap<StringName, Action>::Iterator E = input_map.find(p_action);
 	ERR_FAIL_COND_V_MSG(!E, false, suggest_actions(p_action));
 
-	Ref<InputEventAction> input_event_action = p_event;
-	if (input_event_action.is_valid()) {
+	const InputEventAction *input_event_action = Object::cast_to<InputEventAction>(*p_event);
+	if (input_event_action) {
 		const bool pressed = input_event_action->is_pressed();
 		if (r_pressed != nullptr) {
 			*r_pressed = pressed;
@@ -316,6 +324,21 @@ bool InputMap::event_get_action_status(const Ref<InputEvent> &p_event, const Str
 
 	List<Ref<InputEvent>>::Element *event = _find_event(E->value, p_event, p_exact_match, r_pressed, r_strength, r_raw_strength, r_event_index);
 	return event != nullptr;
+}
+
+bool InputMap::event_matches_inputs(const Ref<InputEvent> &p_event, const Action &p_action) const {
+	if (!(p_action.input_types & _get_type_bit(p_event))) {
+		return false;
+	}
+
+	const int event_device = p_event->get_device();
+	for (const Ref<InputEvent> &input : p_action.inputs) {
+		const int device = input->get_device();
+		if ((device == ALL_DEVICES || device == event_device) && input->action_match(p_event, false, p_action.deadzone, nullptr, nullptr, nullptr)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 const HashMap<StringName, InputMap::Action> &InputMap::get_action_map() const {

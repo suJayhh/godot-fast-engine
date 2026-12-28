@@ -40,19 +40,12 @@ public:
 		Array::operator=(p_array);
 	}
 
-	_FORCE_INLINE_ TypedArray(const Array &p_array) {
-		set_typed(GodotTypeInfo::Internal::get_variant_type<T>(), GodotTypeInfo::Internal::get_object_class_name_or_empty<T>(), Variant());
-		if (is_same_typed(p_array)) {
-			Array::operator=(p_array);
-		} else {
-			assign(p_array);
-		}
-	}
+	_FORCE_INLINE_ TypedArray(const Array &p_array) :
+			Array(p_array, GodotTypeInfo::Internal::get_variant_type<T>(), GodotTypeInfo::Internal::get_object_class_name_or_empty<T>()) {}
 
 	_FORCE_INLINE_ TypedArray(std::initializer_list<Variant> p_init) :
 			TypedArray(Array(p_init)) {}
 
-	_FORCE_INLINE_ TypedArray() {
-		set_typed(GodotTypeInfo::Internal::get_variant_type<T>(), GodotTypeInfo::Internal::get_object_class_name_or_empty<T>(), Variant());
-	}
+	_FORCE_INLINE_ TypedArray() :
+			Array(GodotTypeInfo::Internal::get_variant_type<T>(), GodotTypeInfo::Internal::get_object_class_name_or_empty<T>()) {}
 };

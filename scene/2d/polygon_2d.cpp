@@ -166,8 +166,9 @@ void Polygon2D::_notification(int p_what) {
 
 			{
 				const Vector2 *polyr = polygon.ptr();
+				Vector2 *pointsw = points.ptrw();
 				for (int i = 0; i < len; i++) {
-					points.write[i] = polyr[i] + offset;
+					pointsw[i] = polyr[i] + offset;
 				}
 			}
 
@@ -228,18 +229,11 @@ void Polygon2D::_notification(int p_what) {
 				Size2 tex_size = texture->get_size();
 
 				uvs.resize(len);
+				Vector2 *uvsw = uvs.ptrw();
 
-				if (points.size() == uv.size()) {
-					const Vector2 *uvr = uv.ptr();
-
-					for (int i = 0; i < len; i++) {
-						uvs.write[i] = texmat.xform(uvr[i]) / tex_size;
-					}
-
-				} else {
-					for (int i = 0; i < len; i++) {
-						uvs.write[i] = texmat.xform(points[i]) / tex_size;
-					}
+				const Vector2 *uvr = points.size() == uv.size() ? uv.ptr() : points.ptr();
+				for (int i = 0; i < len; i++) {
+					uvsw[i] = texmat.xform(uvr[i]) / tex_size;
 				}
 			}
 
@@ -309,23 +303,22 @@ void Polygon2D::_notification(int p_what) {
 			}
 
 			Vector<Color> colors;
-			colors.resize(len);
 
 			if (vertex_colors.size() == points.size()) {
-				const Color *color_r = vertex_colors.ptr();
-				for (int i = 0; i < len; i++) {
-					colors.write[i] = color_r[i];
-				}
+				colors = vertex_colors;
 			} else {
-				for (int i = 0; i < len; i++) {
-					colors.write[i] = color;
-				}
+				colors.resize(len);
+				colors.fill(color);
 			}
 
 			Vector<int> index_array;
 
 			if (invert || polygons.is_empty()) {
-				index_array = Geometry2D::triangulate_polygon(points);
+				if (triangulated_indices.is_empty() || triangulated_points != points) {
+					triangulated_indices = Geometry2D::triangulate_polygon(points);
+					triangulated_points = points;
+				}
+				index_array = triangulated_indices;
 			} else {
 				//draw individual polygons
 				for (int i = 0; i < polygons.size(); i++) {

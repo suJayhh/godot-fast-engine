@@ -75,6 +75,6 @@ Vector3 SpringBoneCollisionSphere3D::_collide_sphere(const Vector3 &p_origin, fl
 	return p_origin + diff.normalized() * r;
 }
 
-Vector3 SpringBoneCollisionSphere3D::_collide(const Transform3D &p_center, float p_bone_radius, float p_bone_length, const Vector3 &p_current) const {
-	return _collide_sphere(get_transform_from_skeleton(p_center).origin, radius, inside, p_bone_radius, p_bone_length, p_current);
+Vector3 SpringBoneCollisionSphere3D::_collide(const Transform3D &p_transform, float p_bone_radius, float p_bone_length, const Vector3 &p_current) const {
+	return _collide_sphere(p_transform.origin, radius, inside, p_bone_radius, p_bone_length, p_current);
 }

@@ -394,6 +394,8 @@ private:
 		String tooltip_text;
 		Point2 tooltip_pos;
 		Point2 last_mouse_pos;
+		Control *found_control = nullptr; // The one at `last_mouse_pos`, only valid if it's reusable.
+		bool found_control_reusable = false; // Only while processing an event, as long as nothing else could have run.
 		Point2 drag_accum;
 		bool drag_attempted = false;
 		Variant drag_data; // Only used in root-Viewport and SubViewports, that are not children of a SubViewportContainer.
@@ -440,6 +442,7 @@ private:
 	void _gui_call_notification(Control *p_control, int p_what);
 
 	void _gui_sort_roots();
+	Control *_gui_find_control_under_mouse(const Point2 &p_global);
 	Control *_gui_find_control_at_pos(CanvasItem *p_node, const Point2 &p_global, const Transform2D &p_xform);
 
 	void _gui_input_event(Ref<InputEvent> p_event);

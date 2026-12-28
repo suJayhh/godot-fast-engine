@@ -154,9 +154,25 @@ void TextParagraph::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("hit_test", "coords"), &TextParagraph::hit_test);
 }
 
+void TextParagraph::_ensure_dropcap() const {
+	if (dropcap_rid.is_null()) {
+		dropcap_rid = TS->create_shaped_text(dropcap_direction, dropcap_orientation);
+		TS->shaped_text_set_preserve_invalid(dropcap_rid, dropcap_preserve_invalid);
+		TS->shaped_text_set_preserve_control(dropcap_rid, dropcap_preserve_control);
+	}
+}
+
+Size2 TextParagraph::_get_dropcap_text_size() const {
+	return dropcap_rid.is_valid() ? TS->shaped_text_get_size(dropcap_rid) : Size2();
+}
+
+TextServer::Orientation TextParagraph::_get_dropcap_orientation() const {
+	return dropcap_rid.is_valid() ? TS->shaped_text_get_orientation(dropcap_rid) : dropcap_orientation;
+}
+
 void TextParagraph::_shape_lines() const {
 	// When a shaped text is invalidated by an external source, we want to reshape it.
-	if (!TS->shaped_text_is_ready(rid) || !TS->shaped_text_is_ready(dropcap_rid)) {
+	if (!TS->shaped_text_is_ready(rid) || (dropcap_rid.is_valid() && !TS->shaped_text_is_ready(dropcap_rid))) {
 		lines_dirty = true;
 	}
 
@@ -182,12 +198,12 @@ void TextParagraph::_shape_lines() const {
 		int start = 0;
 		dropcap_lines = 0;
 
-		if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
-			h_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
-			v_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
+		if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
+			h_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
+			v_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
 		} else {
-			h_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
-			v_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
+			h_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
+			v_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
 		}
 
 		Size2i range = TS->shaped_text_get_range(rid);
@@ -312,6 +328,9 @@ RID TextParagraph::get_line_rid(int p_line) const {
 }
 
 RID TextParagraph::get_dropcap_rid() const {
+	_THREAD_SAFE_METHOD_
+
+	_ensure_dropcap();
 	return dropcap_rid;
 }
 
@@ -323,16 +342,21 @@ void TextParagraph::clear() {
 	}
 	lines_rid.clear();
 	TS->shaped_text_clear(rid);
-	TS->shaped_text_clear(dropcap_rid);
+	if (dropcap_rid.is_valid()) {
+		TS->shaped_text_clear(dropcap_rid);
+	}
 }
 
 Ref<TextParagraph> TextParagraph::duplicate() const {
 	Ref<TextParagraph> copy;
 	copy.instantiate();
 	if (dropcap_rid.is_valid()) {
-		TS->free_rid(copy->dropcap_rid);
 		copy->dropcap_rid = TS->shaped_text_duplicate(dropcap_rid);
 	}
+	copy->dropcap_direction = dropcap_direction;
+	copy->dropcap_orientation = dropcap_orientation;
+	copy->dropcap_preserve_invalid = dropcap_preserve_invalid;
+	copy->dropcap_preserve_control = dropcap_preserve_control;
 	copy->dropcap_lines = dropcap_lines;
 	copy->dropcap_margins = dropcap_margins;
 	if (rid.is_valid()) {
@@ -357,7 +381,10 @@ void TextParagraph::set_preserve_invalid(bool p_enabled) {
 	_THREAD_SAFE_METHOD_
 
 	TS->shaped_text_set_preserve_invalid(rid, p_enabled);
-	TS->shaped_text_set_preserve_invalid(dropcap_rid, p_enabled);
+	dropcap_preserve_invalid = p_enabled;
+	if (dropcap_rid.is_valid()) {
+		TS->shaped_text_set_preserve_invalid(dropcap_rid, p_enabled);
+	}
 	lines_dirty = true;
 }
 
@@ -371,7 +398,10 @@ void TextParagraph::set_preserve_control(bool p_enabled) {
 	_THREAD_SAFE_METHOD_
 
 	TS->shaped_text_set_preserve_control(rid, p_enabled);
-	TS->shaped_text_set_preserve_control(dropcap_rid, p_enabled);
+	dropcap_preserve_control = p_enabled;
+	if (dropcap_rid.is_valid()) {
+		TS->shaped_text_set_preserve_control(dropcap_rid, p_enabled);
+	}
 	lines_dirty = true;
 }
 
@@ -385,7 +415,10 @@ void TextParagraph::set_direction(TextServer::Direction p_direction) {
 	_THREAD_SAFE_METHOD_
 
 	TS->shaped_text_set_direction(rid, p_direction);
-	TS->shaped_text_set_direction(dropcap_rid, p_direction);
+	dropcap_direction = TS->shaped_text_get_direction(rid);
+	if (dropcap_rid.is_valid()) {
+		TS->shaped_text_set_direction(dropcap_rid, p_direction);
+	}
 	lines_dirty = true;
 }
 
@@ -420,7 +453,10 @@ void TextParagraph::set_orientation(TextServer::Orientation p_orientation) {
 	_THREAD_SAFE_METHOD_
 
 	TS->shaped_text_set_orientation(rid, p_orientation);
-	TS->shaped_text_set_orientation(dropcap_rid, p_orientation);
+	dropcap_orientation = TS->shaped_text_get_orientation(rid);
+	if (dropcap_rid.is_valid()) {
+		TS->shaped_text_set_orientation(dropcap_rid, p_orientation);
+	}
 	lines_dirty = true;
 }
 
@@ -434,6 +470,7 @@ TextServer::Orientation TextParagraph::get_orientation() const {
 bool TextParagraph::set_dropcap(const String &p_text, const Ref<Font> &p_font, int p_font_size, const Rect2 &p_dropcap_margins, const String &p_language) {
 	_THREAD_SAFE_METHOD_
 	ERR_FAIL_COND_V(p_font.is_null(), false);
+	_ensure_dropcap();
 	TS->shaped_text_clear(dropcap_rid);
 	dropcap_margins = p_dropcap_margins;
 	bool res = TS->shaped_text_add_string(dropcap_rid, p_text, p_font->get_rids(), p_font_size, p_font->get_opentype_features(), p_language);
@@ -444,7 +481,9 @@ bool TextParagraph::set_dropcap(const String &p_text, const Ref<Font> &p_font, i
 void TextParagraph::clear_dropcap() {
 	_THREAD_SAFE_METHOD_
 	dropcap_margins = Rect2();
-	TS->shaped_text_clear(dropcap_rid);
+	if (dropcap_rid.is_valid()) {
+		TS->shaped_text_clear(dropcap_rid);
+	}
 	lines_dirty = true;
 }
 
@@ -592,12 +631,12 @@ Size2 TextParagraph::get_size() const {
 
 	float h_offset = 0.f;
 	float v_offset = 0.f;
-	if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
-		v_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
+	if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
+		h_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
+		v_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
 	} else {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
-		v_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
+		h_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
+		v_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
 	}
 
 	Size2 size;
@@ -625,7 +664,7 @@ Size2 TextParagraph::get_size() const {
 		}
 	}
 	if (h_offset > 0) {
-		if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
+		if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
 			size.y = MAX(size.y, v_offset);
 		} else {
 			size.x = MAX(size.x, v_offset);
@@ -690,10 +729,10 @@ Rect2 TextParagraph::get_line_object_rect(int p_line, Variant p_key) const {
 	Vector2 ofs;
 
 	float h_offset = 0.f;
-	if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
+	if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
+		h_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
 	} else {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
+		h_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
 	}
 
 	for (int i = 0; i <= p_line; i++) {
@@ -702,7 +741,7 @@ Rect2 TextParagraph::get_line_object_rect(int p_line, Variant p_key) const {
 			ofs.x = 0.f;
 			ofs.y += TS->shaped_text_get_ascent(lines_rid[i]);
 			if (i <= dropcap_lines) {
-				if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
+				if (dropcap_rid.is_valid() && TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
 					ofs.x -= h_offset;
 				}
 				l_width -= h_offset;
@@ -711,7 +750,7 @@ Rect2 TextParagraph::get_line_object_rect(int p_line, Variant p_key) const {
 			ofs.y = 0.f;
 			ofs.x += TS->shaped_text_get_ascent(lines_rid[i]);
 			if (i <= dropcap_lines) {
-				if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
+				if (dropcap_rid.is_valid() && TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
 					ofs.y -= h_offset;
 				}
 				l_width -= h_offset;
@@ -831,7 +870,7 @@ float TextParagraph::get_line_underline_thickness(int p_line) const {
 Size2 TextParagraph::get_dropcap_size() const {
 	_THREAD_SAFE_METHOD_
 
-	return TS->shaped_text_get_size(dropcap_rid) + dropcap_margins.size + dropcap_margins.position;
+	return _get_dropcap_text_size() + dropcap_margins.size + dropcap_margins.position;
 }
 
 int TextParagraph::get_dropcap_lines() const {
@@ -844,10 +883,10 @@ void TextParagraph::draw(RID p_canvas, const Vector2 &p_pos, const Color &p_colo
 	_shape_lines();
 	Vector2 ofs = p_pos;
 	float h_offset = 0.f;
-	if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
+	if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
+		h_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
 	} else {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
+		h_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
 	}
 
 	if (h_offset > 0) {
@@ -855,7 +894,7 @@ void TextParagraph::draw(RID p_canvas, const Vector2 &p_pos, const Color &p_colo
 		float l_width = width > 0 ? width : get_size().x;
 		Vector2 dc_off = ofs;
 		if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_RTL) {
-			if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
+			if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
 				dc_off.x += l_width - h_offset;
 			} else {
 				dc_off.y += l_width - h_offset;
@@ -872,7 +911,7 @@ void TextParagraph::draw(RID p_canvas, const Vector2 &p_pos, const Color &p_colo
 			ofs.x = p_pos.x;
 			ofs.y += TS->shaped_text_get_ascent(lines_rid[i]);
 			if (i <= dropcap_lines) {
-				if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
+				if (dropcap_rid.is_valid() && TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
 					ofs.x -= h_offset;
 				}
 				l_width -= h_offset;
@@ -881,7 +920,7 @@ void TextParagraph::draw(RID p_canvas, const Vector2 &p_pos, const Color &p_colo
 			ofs.y = p_pos.y;
 			ofs.x += TS->shaped_text_get_ascent(lines_rid[i]);
 			if (i <= dropcap_lines) {
-				if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
+				if (dropcap_rid.is_valid() && TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
 					ofs.y -= h_offset;
 				}
 				l_width -= h_offset;
@@ -949,10 +988,10 @@ void TextParagraph::draw_outline(RID p_canvas, const Vector2 &p_pos, int p_outli
 	Vector2 ofs = p_pos;
 
 	float h_offset = 0.f;
-	if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
+	if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
+		h_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
 	} else {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
+		h_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
 	}
 
 	if (h_offset > 0) {
@@ -960,7 +999,7 @@ void TextParagraph::draw_outline(RID p_canvas, const Vector2 &p_pos, int p_outli
 		float l_width = width > 0 ? width : get_size().x;
 		Vector2 dc_off = ofs;
 		if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_RTL) {
-			if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
+			if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
 				dc_off.x += l_width - h_offset;
 			} else {
 				dc_off.y += l_width - h_offset;
@@ -975,7 +1014,7 @@ void TextParagraph::draw_outline(RID p_canvas, const Vector2 &p_pos, int p_outli
 			ofs.x = p_pos.x;
 			ofs.y += TS->shaped_text_get_ascent(lines_rid[i]);
 			if (i <= dropcap_lines) {
-				if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
+				if (dropcap_rid.is_valid() && TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
 					ofs.x -= h_offset;
 				}
 				l_width -= h_offset;
@@ -984,7 +1023,7 @@ void TextParagraph::draw_outline(RID p_canvas, const Vector2 &p_pos, int p_outli
 			ofs.y = p_pos.y;
 			ofs.x += TS->shaped_text_get_ascent(lines_rid[i]);
 			if (i <= dropcap_lines) {
-				if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
+				if (dropcap_rid.is_valid() && TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_LTR) {
 					ofs.y -= h_offset;
 				}
 				l_width -= h_offset;
@@ -1084,17 +1123,17 @@ void TextParagraph::draw_dropcap(RID p_canvas, const Vector2 &p_pos, const Color
 
 	Vector2 ofs = p_pos;
 	float h_offset = 0.f;
-	if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
+	if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
+		h_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
 	} else {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
+		h_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
 	}
 
 	if (h_offset > 0) {
 		// Draw dropcap.
 		float l_width = width > 0 ? width : get_size().x;
 		if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_RTL) {
-			if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
+			if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
 				ofs.x += l_width - h_offset;
 			} else {
 				ofs.y += l_width - h_offset;
@@ -1109,17 +1148,17 @@ void TextParagraph::draw_dropcap_outline(RID p_canvas, const Vector2 &p_pos, int
 
 	Vector2 ofs = p_pos;
 	float h_offset = 0.f;
-	if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).x + dropcap_margins.size.x + dropcap_margins.position.x;
+	if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
+		h_offset = _get_dropcap_text_size().x + dropcap_margins.size.x + dropcap_margins.position.x;
 	} else {
-		h_offset = TS->shaped_text_get_size(dropcap_rid).y + dropcap_margins.size.y + dropcap_margins.position.y;
+		h_offset = _get_dropcap_text_size().y + dropcap_margins.size.y + dropcap_margins.position.y;
 	}
 
 	if (h_offset > 0) {
 		// Draw dropcap.
 		float l_width = width > 0 ? width : get_size().x;
 		if (TS->shaped_text_get_inferred_direction(dropcap_rid) == TextServer::DIRECTION_RTL) {
-			if (TS->shaped_text_get_orientation(dropcap_rid) == TextServer::ORIENTATION_HORIZONTAL) {
+			if (_get_dropcap_orientation() == TextServer::ORIENTATION_HORIZONTAL) {
 				ofs.x += l_width - h_offset;
 			} else {
 				ofs.y += l_width - h_offset;
@@ -1170,7 +1209,6 @@ TextParagraph::TextParagraph(const String &p_text, const Ref<Font> &p_font, int 
 
 TextParagraph::TextParagraph() {
 	rid = TS->create_shaped_text();
-	dropcap_rid = TS->create_shaped_text();
 }
 
 TextParagraph::~TextParagraph() {
@@ -1179,5 +1217,7 @@ TextParagraph::~TextParagraph() {
 	}
 	lines_rid.clear();
 	TS->free_rid(rid);
-	TS->free_rid(dropcap_rid);
+	if (dropcap_rid.is_valid()) {
+		TS->free_rid(dropcap_rid);
+	}
 }

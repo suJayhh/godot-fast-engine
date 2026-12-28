@@ -59,6 +59,8 @@ public:
 protected:
 	static void _bind_methods();
 
+	static bool _path_has_extension(const String &p_path, const String &p_extension);
+
 	GDVIRTUAL0RC(Vector<String>, _get_recognized_extensions)
 	GDVIRTUAL2RC(bool, _recognize_path, String, StringName)
 	GDVIRTUAL1RC(bool, _handles_type, StringName)

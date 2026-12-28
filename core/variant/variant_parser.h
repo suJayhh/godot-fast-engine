@@ -65,6 +65,9 @@ public:
 		// Gets as many characters as possible, stopping before those that are special in a quoted string.
 		// Characters may also be left out when there's nothing else buffered.
 		Span<char32_t> get_plain_string_chars();
+		// Gets the number which comes next, if it's completely buffered. Otherwise, it doesn't read anything and returns false.
+		// The result is the same as the one of `get_token()`.
+		bool get_buffered_number(bool &r_is_float, int64_t &r_int, double &r_float);
 		virtual bool is_utf8() const = 0;
 		_FORCE_INLINE_ bool is_eof() const {
 			if (likely(readahead_enabled)) {

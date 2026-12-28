@@ -73,6 +73,7 @@ public:
 		};
 
 		Type type = TYPE_NONE;
+		uint32_t instruction_size = 0; // The distance to the next instruction.
 	};
 
 	struct DrawListInstruction {
@@ -940,7 +941,9 @@ public:
 	void add_draw_list_next_subpass(RDD::CommandBufferType p_command_buffer_type);
 	void add_draw_list_set_blend_constants(const Color &p_color);
 	void add_draw_list_set_line_width(float p_width);
-	void add_draw_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size);
+	// Returns the position of the copied push constant in the data of the draw list.
+	uint32_t add_draw_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size);
+	_FORCE_INLINE_ const uint8_t *get_draw_list_data(uint32_t p_offset) const { return draw_instruction_list.data.ptr() + p_offset; }
 	void add_draw_list_set_scissor(Rect2i p_rect);
 	void add_draw_list_set_viewport(Rect2i p_rect);
 	void add_draw_list_uniform_set_prepare_for_use(RDD::ShaderID p_shader, RDD::UniformSetID p_uniform_set, uint32_t set_index);

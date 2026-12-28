@@ -153,23 +153,16 @@ real_t GodotG6DOFRotationalLimitMotor3D::solveAngularLimits(
 real_t GodotG6DOFTranslationalLimitMotor3D::solveLinearAxis(
 		real_t timeStep,
 		real_t jacDiagABInv,
-		GodotBody3D *body1, const Vector3 &pointInA,
-		GodotBody3D *body2, const Vector3 &pointInB,
+		GodotJointBodyVelocity &body1, const Vector3 &pointInA,
+		GodotJointBodyVelocity &body2, const Vector3 &pointInB,
 		bool p_body1_dynamic, bool p_body2_dynamic,
 		int limit_index,
-		const Vector3 &axis_normal_on_a,
-		const Vector3 &anchorPos) {
+		const Vector3 &axis_normal_on_a) {
 	///find relative velocity
-	//    Vector3 rel_pos1 = pointInA - body1->get_transform().origin;
-	//    Vector3 rel_pos2 = pointInB - body2->get_transform().origin;
-	Vector3 rel_pos1 = anchorPos - body1->get_transform().origin;
-	Vector3 rel_pos2 = anchorPos - body2->get_transform().origin;
+	const SIMDVector3 axis(axis_normal_on_a);
+	const SIMDVector3 vel = body1.get() - body2.get();
 
-	Vector3 vel1 = body1->get_velocity_in_local_point(rel_pos1);
-	Vector3 vel2 = body2->get_velocity_in_local_point(rel_pos2);
-	Vector3 vel = vel1 - vel2;
-
-	real_t rel_vel = axis_normal_on_a.dot(vel);
+	real_t rel_vel = axis.dot(vel);
 
 	/// apply displacement correction
 
@@ -206,12 +199,12 @@ real_t GodotG6DOFTranslationalLimitMotor3D::solveLinearAxis(
 	m_accumulatedImpulse[limit_index] = sum > hi ? real_t(0.) : (sum < lo ? real_t(0.) : sum);
 	normalImpulse = m_accumulatedImpulse[limit_index] - oldNormalImpulse;
 
-	Vector3 impulse_vector = axis_normal_on_a * normalImpulse;
+	const SIMDVector3 impulse_vector = axis * normalImpulse;
 	if (p_body1_dynamic) {
-		body1->apply_impulse(impulse_vector, rel_pos1);
+		body1.apply_impulse(impulse_vector);
 	}
 	if (p_body2_dynamic) {
-		body2->apply_impulse(-impulse_vector, rel_pos2);
+		body2.apply_impulse(-impulse_vector);
 	}
 	return normalImpulse;
 }
@@ -277,13 +270,13 @@ void GodotGeneric6DOFJoint3D::calculateTransforms() {
 }
 
 void GodotGeneric6DOFJoint3D::buildLinearJacobian(
-		GodotJacobianEntry3D &jacLinear, const Vector3 &normalWorld,
+		GodotJacobianEntry3D &jacLinear, const Basis &world_to_A, const Basis &world_to_B, const Vector3 &normalWorld,
 		const Vector3 &pivotAInW, const Vector3 &pivotBInW) {
 	memnew_placement(
 			&jacLinear,
 			GodotJacobianEntry3D(
-					A->get_principal_inertia_axes().transposed(),
-					B->get_principal_inertia_axes().transposed(),
+					world_to_A,
+					world_to_B,
 					pivotAInW - A->get_transform().origin - A->get_center_of_mass(),
 					pivotBInW - B->get_transform().origin - B->get_center_of_mass(),
 					normalWorld,
@@ -294,13 +287,13 @@ void GodotGeneric6DOFJoint3D::buildLinearJacobian(
 }
 
 void GodotGeneric6DOFJoint3D::buildAngularJacobian(
-		GodotJacobianEntry3D &jacAngular, const Vector3 &jointAxisW) {
+		GodotJacobianEntry3D &jacAngular, const Basis &world_to_A, const Basis &world_to_B, const Vector3 &jointAxisW) {
 	memnew_placement(
 			&jacAngular,
 			GodotJacobianEntry3D(
 					jointAxisW,
-					A->get_principal_inertia_axes().transposed(),
-					B->get_principal_inertia_axes().transposed(),
+					world_to_A,
+					world_to_B,
 					A->get_inv_inertia(),
 					B->get_inv_inertia()));
 }
@@ -340,6 +333,9 @@ bool GodotGeneric6DOFJoint3D::setup(real_t p_timestep) {
 	//    Vector3 rel_pos1 = pivotAInW - A->get_transform().origin;
 	//    Vector3 rel_pos2 = pivotBInW - B->get_transform().origin;
 
+	const Basis world_to_A = A->get_principal_inertia_axes().transposed();
+	const Basis world_to_B = B->get_principal_inertia_axes().transposed();
+
 	Vector3 normalWorld;
 	//linear part
 	for (i = 0; i < 3; i++) {
@@ -351,7 +347,7 @@ bool GodotGeneric6DOFJoint3D::setup(real_t p_timestep) {
 			}
 
 			buildLinearJacobian(
-					m_jacLinear[i], normalWorld,
+					m_jacLinear[i], world_to_A, world_to_B, normalWorld,
 					pivotAInW, pivotBInW);
 		}
 	}
@@ -362,7 +358,7 @@ bool GodotGeneric6DOFJoint3D::setup(real_t p_timestep) {
 		if (m_angularLimits[i].m_enableLimit && testAngularLimitMotor(i)) {
 			normalWorld = getAxis(i);
 			// Create angular atom
-			buildAngularJacobian(m_jacAng[i], normalWorld);
+			buildAngularJacobian(m_jacAng[i], world_to_A, world_to_B, normalWorld);
 		}
 	}
 
@@ -381,6 +377,9 @@ void GodotGeneric6DOFJoint3D::solve(real_t p_timestep) {
 	Vector3 pointInA = m_calculatedTransformA.origin;
 	Vector3 pointInB = m_calculatedTransformB.origin;
 
+	GodotJointBodyVelocity velocity_A(A, m_AnchorPos - A->get_transform().origin);
+	GodotJointBodyVelocity velocity_B(B, m_AnchorPos - B->get_transform().origin);
+
 	real_t jacDiagABInv;
 	Vector3 linear_axis;
 	for (i = 0; i < 3; i++) {
@@ -396,11 +395,18 @@ void GodotGeneric6DOFJoint3D::solve(real_t p_timestep) {
 			m_linearLimits.solveLinearAxis(
 					m_timeStep,
 					jacDiagABInv,
-					A, pointInA,
-					B, pointInB,
+					velocity_A, pointInA,
+					velocity_B, pointInB,
 					dynamic_A, dynamic_B,
-					i, linear_axis, m_AnchorPos);
+					i, linear_axis);
 		}
+	}
+
+	if (dynamic_A) {
+		velocity_A.store(A);
+	}
+	if (dynamic_B) {
+		velocity_B.store(B);
 	}
 
 	// angular

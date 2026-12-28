@@ -77,6 +77,8 @@ public:
 	void fill(T p_elem);
 
 	void remove_at(Size p_index) { _cowdata.remove_at(p_index); }
+	// Faster than `remove_at(0)` for large vectors. Must not be empty.
+	void remove_front() { _cowdata.remove_front(); }
 	_FORCE_INLINE_ bool erase(const T &p_val) {
 		Size idx = find(p_val);
 		if (idx >= 0) {
@@ -145,6 +147,8 @@ public:
 	_FORCE_INLINE_ const T &operator[](Size p_index) const { return _cowdata.get(p_index); }
 	// Must take a copy instead of a reference (see GH-31736).
 	Error insert(Size p_pos, T p_val) { return _cowdata.insert(p_pos, std::move(p_val)); }
+	// Faster than `insert(0, value)` for large vectors.
+	Error insert_front(T p_val) { return _cowdata.insert_front(std::move(p_val)); }
 	Size find(const T &p_val, Size p_from = 0) const {
 		if (p_from < 0) {
 			p_from = size() + p_from;

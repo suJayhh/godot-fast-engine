@@ -48,30 +48,193 @@ const char *JSON::tk_name[TK_MAX] = {
 	"EOF",
 };
 
-void JSON::_add_indent(String &r_result, const String &p_indent, int p_size) {
-	for (int i = 0; i < p_size; i++) {
-		r_result += p_indent;
-	}
-}
+// Builds the text in a single buffer, instead of making a string for each part of it.
+struct JSON::Writer {
+	LocalVector<char32_t> text;
+	LocalVector<const void *> parents; // The arrays and dictionaries that contain the current value.
+	const String &indent;
+	const bool sort_keys;
+	const bool full_precision;
+	const bool has_objects;
 
-void JSON::_stringify(String &r_result, const Variant &p_var, const String &p_indent, int p_cur_indent, bool p_sort_keys, HashSet<const void *> &p_markers, bool p_full_precision) {
-	if (p_cur_indent > Variant::MAX_RECURSION_DEPTH) {
-		r_result += "...";
+	// Converting an object to text can call a script, which could change the containers that are being written.
+	static bool find_objects(const Variant &p_var, int p_depth) {
+		if (p_depth > Variant::MAX_RECURSION_DEPTH) {
+			return true;
+		}
+		switch (p_var.get_type()) {
+			case Variant::OBJECT:
+			case Variant::CALLABLE:
+			case Variant::SIGNAL:
+				return true;
+			case Variant::ARRAY: {
+				for (const Variant &element : *VariantInternal::get_array(&p_var)) {
+					if (find_objects(element, p_depth + 1)) {
+						return true;
+					}
+				}
+				return false;
+			}
+			case Variant::DICTIONARY: {
+				for (const KeyValue<Variant, Variant> &E : *VariantInternal::get_dictionary(&p_var)) {
+					if (find_objects(E.key, p_depth + 1) || find_objects(E.value, p_depth + 1)) {
+						return true;
+					}
+				}
+				return false;
+			}
+			default:
+				return false;
+		}
+	}
+
+	_FORCE_INLINE_ char32_t *extend(uint32_t p_length) {
+		const uint32_t length = text.size();
+		text.resize_uninitialized(length + p_length);
+		return text.ptr() + length;
+	}
+
+	_FORCE_INLINE_ void write(char p_char) {
+		text.push_back(p_char);
+	}
+
+	_FORCE_INLINE_ void write(const Span<char32_t> &p_text) {
+		if (!p_text.is_empty()) {
+			memcpy(extend(p_text.size()), p_text.ptr(), p_text.size() * sizeof(char32_t));
+		}
+	}
+
+	_FORCE_INLINE_ void write(const String &p_text) {
+		write(Span<char32_t>(p_text.ptr(), p_text.length()));
+	}
+
+	_FORCE_INLINE_ void write(const char *p_text) {
+		while (*p_text) {
+			text.push_back(*p_text++);
+		}
+	}
+
+	void write_integer(int64_t p_value) {
+		char32_t digits[20];
+		char32_t *end = digits + std_size(digits);
+		char32_t *begin = end;
+		uint64_t value = p_value < 0 ? 0 - uint64_t(p_value) : uint64_t(p_value);
+		do {
+			*--begin = '0' + value % 10;
+			value /= 10;
+		} while (value);
+		if (p_value < 0) {
+			*--begin = '-';
+		}
+		write(Span<char32_t>(begin, end - begin));
+	}
+
+	// The same characters as in `String::json_escape()`.
+	static _FORCE_INLINE_ char get_escaped(char32_t p_char) {
+		if (likely(p_char > '\\' || (p_char > '"' && p_char < '\\'))) {
+			return 0;
+		}
+		switch (p_char) {
+			case '\b':
+				return 'b';
+			case '\f':
+				return 'f';
+			case '\n':
+				return 'n';
+			case '\r':
+				return 'r';
+			case '\t':
+				return 't';
+			case '\v':
+				return 'v';
+			case '\\':
+				return '\\';
+			case '"':
+				return '"';
+			default:
+				return 0;
+		}
+	}
+
+	void write_string(const String &p_string) {
+		const char32_t *chars = p_string.ptr();
+		const int length = p_string.length();
+
+		write('"');
+		int written = 0;
+		for (int i = 0; i < length; i++) {
+			const char escaped = get_escaped(chars[i]);
+			if (unlikely(escaped)) {
+				write(Span<char32_t>(chars + written, i - written));
+				write('\\');
+				write(escaped);
+				written = i + 1;
+			}
+		}
+		write(Span<char32_t>(chars + written, length - written));
+		write('"');
+	}
+
+	void write_indent(int p_size) {
+		for (int i = 0; i < p_size; i++) {
+			write(indent);
+		}
+	}
+
+	void write_end_of_statement() {
+		if (!indent.is_empty()) {
+			write('\n');
+		}
+	}
+
+	bool check_depth(int p_depth) {
+		if (likely(p_depth <= Variant::MAX_RECURSION_DEPTH)) {
+			return true;
+		}
+		write("...");
+		print_too_deep();
+		return false;
+	}
+
+	static void print_too_deep() {
 		ERR_FAIL_MSG("JSON structure is too deep. Bailing.");
 	}
 
-	const char *colon = p_indent.is_empty() ? ":" : ": ";
-	const char *end_statement = p_indent.is_empty() ? "" : "\n";
+	void write_key(const Variant &p_key, int p_depth) {
+		write_indent(p_depth);
+		if (check_depth(p_depth)) {
+			if (p_key.get_type() == Variant::STRING) {
+				write_string(*VariantInternal::get_string(&p_key));
+			} else {
+				write_string(String(p_key));
+			}
+		}
+		write(indent.is_empty() ? ":" : ": ");
+	}
+
+	void write_value(const Variant &p_var, int p_depth);
+
+	Writer(const Variant &p_var, const String &p_indent, bool p_sort_keys, bool p_full_precision) :
+			indent(p_indent),
+			sort_keys(p_sort_keys),
+			full_precision(p_full_precision),
+			has_objects(find_objects(p_var, 0)) {}
+};
+
+void JSON::Writer::write_value(const Variant &p_var, int p_depth) {
+	if (!check_depth(p_depth)) {
+		return;
+	}
 
 	switch (p_var.get_type()) {
 		case Variant::NIL:
-			r_result += "null";
+			write("null");
 			return;
 		case Variant::BOOL:
-			r_result += p_var.operator bool() ? "true" : "false";
+			write(p_var.operator bool() ? "true" : "false");
 			return;
 		case Variant::INT:
-			r_result += itos(p_var);
+			write_integer(p_var);
 			return;
 		case Variant::FLOAT: {
 			const double num = p_var;
@@ -79,33 +242,38 @@ void JSON::_stringify(String &r_result, const Variant &p_var, const String &p_in
 			// JSON does not support NaN or Infinity, so use extremely large numbers for infinity.
 			if (!Math::is_finite(num)) {
 				if (num == Math::INF) {
-					r_result += "1e99999";
+					write("1e99999");
 				} else if (num == -Math::INF) {
-					r_result += "-1e99999";
+					write("-1e99999");
 				} else {
 					WARN_PRINT_ONCE("`NaN` (\"Not a Number\") found in argument passed to JSON.stringify(). `NaN` cannot be represented in JSON, so the value has been replaced with `null`. This warning will not be printed for any later NaN occurrences.");
-					r_result += "null";
+					write("null");
 				}
 				return;
 			}
 			// Only for exactly 0. If we have approximately 0 let the user decide how much
 			// precision they want.
 			if (num == double(0.0)) {
-				r_result += "0.0";
+				write("0.0");
 				return;
 			}
 
-			if (p_full_precision) {
+			if (full_precision) {
 				const String num_sci = String::num_scientific(num);
-				if (num_sci.contains_char('.') || num_sci.contains_char('e')) {
-					r_result += num_sci;
-				} else {
-					r_result += num_sci + ".0";
+				write(num_sci);
+				if (!num_sci.contains_char('.') && !num_sci.contains_char('e')) {
+					write(".0");
 				}
 			} else {
+				constexpr double MAX_EXACT_INTEGER = 1e15;
+				if (Math::abs(num) < MAX_EXACT_INTEGER && num == double(int64_t(num))) {
+					write_integer(int64_t(num));
+					write(".0");
+					return;
+				}
 				const double magnitude = std::log10(Math::abs(num));
 				const int precision = MAX(1, 14 - (int)Math::floor(magnitude));
-				r_result += String::num(num, precision);
+				write(String::num(num, precision));
 			}
 			return;
 		}
@@ -116,84 +284,114 @@ void JSON::_stringify(String &r_result, const Variant &p_var, const String &p_in
 		case Variant::PACKED_STRING_ARRAY:
 		case Variant::ARRAY: {
 			Array a = p_var;
-			if (p_markers.has(a.id())) {
-				r_result += "\"[...]\"";
+			if (parents.has(a.id())) {
+				write("\"[...]\"");
 				ERR_FAIL_MSG("Converting circular structure to JSON.");
 			}
 
 			if (a.is_empty()) {
-				r_result += "[]";
+				write("[]");
 				return;
 			}
 
-			r_result += '[';
-			r_result += end_statement;
+			write('[');
+			write_end_of_statement();
 
-			p_markers.insert(a.id());
+			parents.push_back(a.id());
 
 			bool first = true;
 			for (const Variant &var : a) {
 				if (first) {
 					first = false;
 				} else {
-					r_result += ',';
-					r_result += end_statement;
+					write(',');
+					write_end_of_statement();
 				}
-				_add_indent(r_result, p_indent, p_cur_indent + 1);
-				_stringify(r_result, var, p_indent, p_cur_indent + 1, p_sort_keys, p_markers, p_full_precision);
+				write_indent(p_depth + 1);
+				write_value(var, p_depth + 1);
 			}
-			r_result += end_statement;
-			_add_indent(r_result, p_indent, p_cur_indent);
-			r_result += ']';
-			p_markers.erase(a.id());
+			write_end_of_statement();
+			write_indent(p_depth);
+			write(']');
+			parents.remove_at(parents.size() - 1);
 			return;
 		}
 		case Variant::DICTIONARY: {
 			Dictionary d = p_var;
-			if (p_markers.has(d.id())) {
-				r_result += "\"{...}\"";
+			if (parents.has(d.id())) {
+				write("\"{...}\"");
 				ERR_FAIL_MSG("Converting circular structure to JSON.");
 			}
 
 			if (d.is_empty()) {
-				r_result += "{}";
+				write("{}");
 				return;
 			}
 
-			r_result += '{';
-			r_result += end_statement;
-			p_markers.insert(d.id());
-
-			LocalVector<Variant> keys = d.get_key_list();
-
-			if (p_sort_keys) {
-				keys.sort_custom<StringLikeVariantOrder>();
-			}
+			write('{');
+			write_end_of_statement();
+			parents.push_back(d.id());
 
 			bool first_key = true;
-			for (const Variant &key : keys) {
+			const auto write_separator = [&]() {
 				if (first_key) {
 					first_key = false;
 				} else {
-					r_result += ',';
-					r_result += end_statement;
+					write(',');
+					write_end_of_statement();
 				}
-				_add_indent(r_result, p_indent, p_cur_indent + 1);
-				_stringify(r_result, String(key), p_indent, p_cur_indent + 1, p_sort_keys, p_markers, p_full_precision);
-				r_result += colon;
-				_stringify(r_result, d[key], p_indent, p_cur_indent + 1, p_sort_keys, p_markers, p_full_precision);
+			};
+
+			if (unlikely(has_objects)) {
+				LocalVector<Variant> keys = d.get_key_list();
+
+				if (sort_keys) {
+					keys.sort_custom<StringLikeVariantOrder>();
+				}
+
+				for (const Variant &key : keys) {
+					write_separator();
+					write_key(key, p_depth + 1);
+					write_value(d[key], p_depth + 1);
+				}
+			} else if (sort_keys) {
+				struct KeyOrder {
+					_ALWAYS_INLINE_ bool operator()(const KeyValue<Variant, Variant> *p_a, const KeyValue<Variant, Variant> *p_b) const {
+						return StringLikeVariantOrder::compare(p_a->key, p_b->key);
+					}
+				};
+
+				LocalVector<const KeyValue<Variant, Variant> *> elements;
+				elements.reserve(d.size());
+				for (const KeyValue<Variant, Variant> &E : d) {
+					elements.push_back(&E);
+				}
+				elements.sort_custom<KeyOrder>();
+
+				for (const KeyValue<Variant, Variant> *E : elements) {
+					write_separator();
+					write_key(E->key, p_depth + 1);
+					write_value(E->value, p_depth + 1);
+				}
+			} else {
+				for (const KeyValue<Variant, Variant> &E : d) {
+					write_separator();
+					write_key(E.key, p_depth + 1);
+					write_value(E.value, p_depth + 1);
+				}
 			}
 
-			r_result += end_statement;
-			_add_indent(r_result, p_indent, p_cur_indent);
-			r_result += '}';
-			p_markers.erase(d.id());
+			write_end_of_statement();
+			write_indent(p_depth);
+			write('}');
+			parents.remove_at(parents.size() - 1);
 			return;
 		}
+		case Variant::STRING:
+			write_string(*VariantInternal::get_string(&p_var));
+			return;
 		default:
-			r_result += '"';
-			r_result += String(p_var).json_escape();
-			r_result += '"';
+			write_string(String(p_var));
 			return;
 	}
 }
@@ -368,16 +566,21 @@ Error JSON::_get_token(const char32_t *p_str, int &index, int p_len, Token &r_to
 						str += res;
 
 					} else {
-						if (p_str[index] == '\n') {
-							line++;
+						const int from = index;
+						while (p_str[index] != '"' && p_str[index] != '\\' && p_str[index] != 0) {
+							if (p_str[index] == '\n') {
+								line++;
+							}
+							index++;
 						}
-						str += p_str[index];
+						str.append_utf32(Span<char32_t>(p_str + from, index - from));
+						continue;
 					}
 					index++;
 				}
 
 				r_token.type = TK_STRING;
-				r_token.value = str;
+				r_token.string = std::move(str);
 				return OK;
 
 			} break;
@@ -390,22 +593,19 @@ Error JSON::_get_token(const char32_t *p_str, int &index, int p_len, Token &r_to
 				if (p_str[index] == '-' || is_digit(p_str[index])) {
 					//a number
 					const char32_t *rptr;
-					double number = String::to_float(&p_str[index], &rptr);
+					r_token.number = String::to_float(&p_str[index], &rptr);
 					index += (rptr - &p_str[index]);
 					r_token.type = TK_NUMBER;
-					r_token.value = number;
 					return OK;
 
 				} else if (is_ascii_alphabet_char(p_str[index])) {
-					String id;
-
+					const int from = index;
 					while (is_ascii_alphabet_char(p_str[index])) {
-						id += p_str[index];
 						index++;
 					}
 
 					r_token.type = TK_IDENTIFIER;
-					r_token.value = id;
+					r_token.identifier = Span<char32_t>(p_str + from, index - from);
 					return OK;
 				} else {
 					r_err_str = "Unexpected character";
@@ -440,21 +640,32 @@ Error JSON::_parse_value(Variant &value, Token &token, const char32_t *p_str, in
 		}
 		value = a;
 	} else if (token.type == TK_IDENTIFIER) {
-		String id = token.value;
-		if (id == "true") {
+		const auto is_identifier = [&](const Span<char> &p_name) {
+			if (token.identifier.size() != p_name.size()) {
+				return false;
+			}
+			for (uint64_t i = 0; i < p_name.size(); i++) {
+				if (token.identifier[i] != char32_t(p_name[i])) {
+					return false;
+				}
+			}
+			return true;
+		};
+		if (is_identifier(Span<char>("true", 4))) {
 			value = true;
-		} else if (id == "false") {
+		} else if (is_identifier(Span<char>("false", 5))) {
 			value = false;
-		} else if (id == "null") {
+		} else if (is_identifier(Span<char>("null", 4))) {
 			value = Variant();
 		} else {
-			r_err_str = vformat("Expected 'true', 'false', or 'null', got '%s'", id);
+			r_err_str = vformat("Expected 'true', 'false', or 'null', got '%s'", String::utf32(token.identifier));
 			return ERR_PARSE_ERROR;
 		}
 	} else if (token.type == TK_NUMBER) {
-		value = token.value;
+		value = token.number;
 	} else if (token.type == TK_STRING) {
-		value = token.value;
+		VariantInternal::initialize(&value, Variant::STRING);
+		*VariantInternal::get_string(&value) = std::move(token.string);
 	} else {
 		r_err_str = vformat("Expected value, got '%s'", String(tk_name[token.type]));
 		return ERR_PARSE_ERROR;
@@ -487,13 +698,12 @@ Error JSON::_parse_array(Array &array, const char32_t *p_str, int &index, int p_
 			}
 		}
 
-		Variant v;
-		err = _parse_value(v, token, p_str, index, p_len, line, p_depth, r_err_str);
+		array.push_back(Variant());
+		err = _parse_value(array[array.size() - 1], token, p_str, index, p_len, line, p_depth, r_err_str);
 		if (err) {
 			return err;
 		}
 
-		array.push_back(v);
 		need_comma = true;
 	}
 
@@ -533,7 +743,7 @@ Error JSON::_parse_object(Dictionary &object, const char32_t *p_str, int &index,
 				return ERR_PARSE_ERROR;
 			}
 
-			key = token.value;
+			key = std::move(token.string);
 			err = _get_token(p_str, index, p_len, token, line, r_err_str);
 			if (err != OK) {
 				return err;
@@ -549,12 +759,10 @@ Error JSON::_parse_object(Dictionary &object, const char32_t *p_str, int &index,
 				return err;
 			}
 
-			Variant v;
-			err = _parse_value(v, token, p_str, index, p_len, line, p_depth, r_err_str);
+			err = _parse_value(object[key], token, p_str, index, p_len, line, p_depth, r_err_str);
 			if (err) {
 				return err;
 			}
-			object[key] = v;
 			need_comma = true;
 			at_key = true;
 		}
@@ -616,10 +824,9 @@ String JSON::get_parsed_text() const {
 }
 
 String JSON::stringify(const Variant &p_var, const String &p_indent, bool p_sort_keys, bool p_full_precision) {
-	String result;
-	HashSet<const void *> markers;
-	_stringify(result, p_var, p_indent, 0, p_sort_keys, markers, p_full_precision);
-	return result;
+	Writer writer(p_var, p_indent, p_sort_keys, p_full_precision);
+	writer.write_value(p_var, 0);
+	return String::utf32_unchecked(writer.text.span());
 }
 
 Variant JSON::parse_string(const String &p_json_string) {

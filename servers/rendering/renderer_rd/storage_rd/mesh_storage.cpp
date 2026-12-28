@@ -1147,6 +1147,55 @@ void MeshStorage::mesh_instance_set_canvas_item_transform(RID p_mesh_instance, c
 	mi->canvas_item_transform_2d = p_transform;
 }
 
+void MeshStorage::_prefetch_dirty_mesh_instances() const {
+	// Everything that's needed for an instance is in different places of the memory. This loads it in several steps
+	// while the instances before it are being processed. Each step uses what the previous one has loaded.
+	RD *rd = RD::get_singleton();
+	const SelfList<MeshInstance> *element = dirty_mesh_instance_arrays.first();
+	for (uint32_t distance = 0; element && distance <= 4; distance++) {
+		const MeshInstance *mi = element->self();
+		switch (distance) {
+			case 4: {
+				prefetch_read(mi);
+				prefetch_read(&mi->array_update_list);
+			} break;
+			case 3: {
+				prefetch_read(mi->mesh);
+				prefetch_read(mi->surfaces.ptr());
+				skeleton_owner.prefetch(mi->skeleton, sizeof(Skeleton));
+			} break;
+			case 2: {
+				if (const Skeleton *skeleton = skeleton_owner.get_or_null(mi->skeleton)) {
+					rd->uniform_set_prefetch(skeleton->uniform_set_mi);
+				}
+				for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+					rd->uniform_set_prefetch(mi->surfaces[i].uniform_set[mi->surfaces[i].current_buffer]);
+					prefetch_read(&mi->mesh->surfaces[i]);
+				}
+			} break;
+			case 1: {
+				if (const Skeleton *skeleton = skeleton_owner.get_or_null(mi->skeleton)) {
+					rd->uniform_set_prefetch_tracker_list(skeleton->uniform_set_mi);
+				}
+				for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+					rd->uniform_set_prefetch_tracker_list(mi->surfaces[i].uniform_set[mi->surfaces[i].current_buffer]);
+					prefetch_read(&mi->mesh->surfaces[i]->format);
+					prefetch_read(&mi->mesh->surfaces[i]->uniform_set);
+				}
+			} break;
+			case 0: {
+				if (const Skeleton *skeleton = skeleton_owner.get_or_null(mi->skeleton)) {
+					rd->uniform_set_prefetch_trackers(skeleton->uniform_set_mi);
+				}
+				for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+					rd->uniform_set_prefetch_trackers(mi->surfaces[i].uniform_set[mi->surfaces[i].current_buffer]);
+				}
+			} break;
+		}
+		element = element->next();
+	}
+}
+
 void MeshStorage::update_mesh_instances() {
 	while (dirty_mesh_instance_weights.first()) {
 		MeshInstance *mi = dirty_mesh_instance_weights.first()->self();
@@ -1167,6 +1216,8 @@ void MeshStorage::update_mesh_instances() {
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 
 	while (dirty_mesh_instance_arrays.first()) {
+		_prefetch_dirty_mesh_instances();
+
 		MeshInstance *mi = dirty_mesh_instance_arrays.first()->self();
 
 		Skeleton *sk = skeleton_owner.get_or_null(mi->skeleton);
