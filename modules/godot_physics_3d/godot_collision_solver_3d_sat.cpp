@@ -2864,6 +2864,10 @@ static bool _test_convex_polygons_axes(Separator &r_separator, const Geometry3D:
 		edges.normals_b = basis_b.xform(Vector3x4(normals_b[0], normals_b[1], normals_b[2], normals_b[3])).normalized();
 	}
 
+	// The axes that have to be tested, collected to test 4 of them at once.
+	Vector3 edge_axes[4];
+	int edge_axis_count = 0;
+
 	const __m128 zero = _mm_setzero_ps();
 	for (int i = 0; i < edge_count_A; i++) {
 		const Vector3 e1 = p_transform_a.xform(vertices_A[edges_A[i].vertex_b]) - p_transform_a.xform(vertices_A[edges_A[i].vertex_a]);
@@ -2883,10 +2887,22 @@ static bool _test_convex_polygons_axes(Separator &r_separator, const Geometry3D:
 				continue;
 			}
 			for (int j = 0; j < 4; j++) {
-				if ((face_mask & (1 << j)) && !r_separator.test_axis(e1.cross(edges.directions.get(j)).normalized())) {
-					return false;
+				if (face_mask & (1 << j)) {
+					edge_axes[edge_axis_count++] = e1.cross(edges.directions.get(j));
+					if (edge_axis_count == 4) {
+						edge_axis_count = 0;
+						if (!r_separator.test_axes(Vector3x4(edge_axes[0], edge_axes[1], edge_axes[2], edge_axes[3]).normalized(), tested)) {
+							return false;
+						}
+						r_separator.add_tested_axes(&tested, 1);
+					}
 				}
 			}
+		}
+	}
+	for (int i = 0; i < edge_axis_count; i++) {
+		if (!r_separator.test_axis(edge_axes[i].normalized())) {
+			return false;
 		}
 	}
 
