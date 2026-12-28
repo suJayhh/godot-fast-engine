@@ -32,6 +32,7 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/thread.h"
 #include "scene/theme/theme_db.h"
 
 SafeNumeric<uint64_t> Theme::modification_count;
@@ -1944,4 +1945,8 @@ Theme::Theme() {
 }
 
 Theme::~Theme() {
+	modification_count.increment(); // Another theme may get the same address.
+	if (Thread::is_main_thread() && ThemeDB::get_singleton()) {
+		ThemeDB::get_singleton()->clear_shared_theme_items(); // Don't keep the resources of this theme.
+	}
 }

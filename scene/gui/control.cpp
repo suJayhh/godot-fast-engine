@@ -742,8 +742,15 @@ Size2 Control::get_parent_area_size() const {
 
 Transform2D Control::_get_internal_transform() const {
 	// T(pivot_offset) * R(rotation) * S(scale) * T(-pivot_offset)
-	Transform2D xform(data.rotation, data.scale, 0.0f, get_combined_pivot_offset());
-	xform.translate_local(-get_combined_pivot_offset());
+	const Point2 pivot = get_combined_pivot_offset();
+	Transform2D xform;
+	if (likely(data.rotation == 0 && data.scale == Vector2(1, 1) && pivot.is_finite())) {
+		// The offsets of the pivot cancel each other out.
+		xform = Transform2D(1, data.rotation, -data.rotation, 1, 0, 0);
+	} else {
+		xform = Transform2D(data.rotation, data.scale, 0.0f, pivot);
+		xform.translate_local(-pivot);
+	}
 
 	if (is_offset_transform_enabled() && !data.offset_transform->visual_only) {
 		xform *= get_offset_transform();
@@ -3937,9 +3944,7 @@ bool Control::has_theme_icon(const StringName &p_name, const StringName &p_theme
 		}
 	}
 
-	Vector<StringName> theme_types;
-	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return data.theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_ICON, p_name, theme_types);
+	return data.theme_owner->has_theme_item(this, Theme::DATA_TYPE_ICON, p_name, p_theme_type, data.theme_type_variation);
 }
 
 bool Control::has_theme_stylebox(const StringName &p_name, const StringName &p_theme_type) const {
@@ -3954,9 +3959,7 @@ bool Control::has_theme_stylebox(const StringName &p_name, const StringName &p_t
 		}
 	}
 
-	Vector<StringName> theme_types;
-	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return data.theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_STYLEBOX, p_name, theme_types);
+	return data.theme_owner->has_theme_item(this, Theme::DATA_TYPE_STYLEBOX, p_name, p_theme_type, data.theme_type_variation);
 }
 
 bool Control::has_theme_font(const StringName &p_name, const StringName &p_theme_type) const {
@@ -3971,9 +3974,7 @@ bool Control::has_theme_font(const StringName &p_name, const StringName &p_theme
 		}
 	}
 
-	Vector<StringName> theme_types;
-	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return data.theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_FONT, p_name, theme_types);
+	return data.theme_owner->has_theme_item(this, Theme::DATA_TYPE_FONT, p_name, p_theme_type, data.theme_type_variation);
 }
 
 bool Control::has_theme_font_size(const StringName &p_name, const StringName &p_theme_type) const {
@@ -3988,9 +3989,7 @@ bool Control::has_theme_font_size(const StringName &p_name, const StringName &p_
 		}
 	}
 
-	Vector<StringName> theme_types;
-	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return data.theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_FONT_SIZE, p_name, theme_types);
+	return data.theme_owner->has_theme_item(this, Theme::DATA_TYPE_FONT_SIZE, p_name, p_theme_type, data.theme_type_variation);
 }
 
 bool Control::has_theme_color(const StringName &p_name, const StringName &p_theme_type) const {
@@ -4005,9 +4004,7 @@ bool Control::has_theme_color(const StringName &p_name, const StringName &p_them
 		}
 	}
 
-	Vector<StringName> theme_types;
-	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return data.theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_COLOR, p_name, theme_types);
+	return data.theme_owner->has_theme_item(this, Theme::DATA_TYPE_COLOR, p_name, p_theme_type, data.theme_type_variation);
 }
 
 bool Control::has_theme_constant(const StringName &p_name, const StringName &p_theme_type) const {
@@ -4022,9 +4019,7 @@ bool Control::has_theme_constant(const StringName &p_name, const StringName &p_t
 		}
 	}
 
-	Vector<StringName> theme_types;
-	data.theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return data.theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_CONSTANT, p_name, theme_types);
+	return data.theme_owner->has_theme_item(this, Theme::DATA_TYPE_CONSTANT, p_name, p_theme_type, data.theme_type_variation);
 }
 
 /// Local property overrides.
@@ -4610,7 +4605,7 @@ void Control::_notification(int p_notification) {
 				ERR_FAIL_NULL(viewport);
 				data.RI = viewport->_gui_add_root_control(this);
 
-				get_parent()->connect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::gui_set_root_order_dirty), CONNECT_REFERENCE_COUNTED);
+				_connect_parent_root_order();
 			}
 
 			data.parent_canvas_item = get_parent_item();
@@ -4639,7 +4634,7 @@ void Control::_notification(int p_notification) {
 			if (data.RI) {
 				get_viewport()->_gui_remove_root_control(data.RI);
 				data.RI = nullptr;
-				get_parent()->disconnect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::gui_set_root_order_dirty));
+				_disconnect_parent_root_order();
 			}
 
 			data.parent_canvas_item = nullptr;

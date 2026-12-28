@@ -256,6 +256,20 @@ void CanvasItem::_top_level_raise_self() {
 	}
 }
 
+void CanvasItem::_connect_parent_root_order() {
+	CanvasItem *parent_item = Object::cast_to<CanvasItem>(get_parent());
+	if (!parent_item || parent_item->data.children_root_order_connections++ == 0) {
+		get_parent()->connect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::gui_set_root_order_dirty), CONNECT_REFERENCE_COUNTED);
+	}
+}
+
+void CanvasItem::_disconnect_parent_root_order() {
+	CanvasItem *parent_item = Object::cast_to<CanvasItem>(get_parent());
+	if (!parent_item || parent_item->data.children_root_order_connections == 0 || --parent_item->data.children_root_order_connections == 0) {
+		get_parent()->disconnect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::gui_set_root_order_dirty));
+	}
+}
+
 void CanvasItem::_enter_canvas() {
 	// Resolves to nullptr if the node is top_level.
 	CanvasItem *parent_item = get_parent_item();
@@ -442,7 +456,10 @@ void CanvasItem::_notification(int p_what) {
 			}
 
 			if (get_viewport()) {
-				get_parent()->connect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::canvas_parent_mark_dirty).bind(get_parent()), CONNECT_REFERENCE_COUNTED);
+				CanvasItem *parent_item = Object::cast_to<CanvasItem>(get_parent());
+				if (!parent_item || parent_item->data.children_draw_order_connections++ == 0) {
+					get_parent()->connect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::canvas_parent_mark_dirty).bind(get_parent()), CONNECT_REFERENCE_COUNTED);
+				}
 			}
 
 			// If using physics interpolation, reset for this node only,
@@ -502,7 +519,9 @@ void CanvasItem::_notification(int p_what) {
 			}
 
 			if (get_viewport()) {
-				get_parent()->disconnect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::canvas_parent_mark_dirty).bind(get_parent()));
+				if (!parent || parent->data.children_draw_order_connections == 0 || --parent->data.children_draw_order_connections == 0) {
+					get_parent()->disconnect(SNAME("child_order_changed"), callable_mp(get_viewport(), &Viewport::canvas_parent_mark_dirty).bind(get_parent()));
+				}
 			}
 		} break;
 

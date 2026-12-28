@@ -2857,9 +2857,7 @@ bool Window::has_theme_icon(const StringName &p_name, const StringName &p_theme_
 		}
 	}
 
-	Vector<StringName> theme_types;
-	theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_ICON, p_name, theme_types);
+	return theme_owner->has_theme_item(this, Theme::DATA_TYPE_ICON, p_name, p_theme_type, theme_type_variation);
 }
 
 bool Window::has_theme_stylebox(const StringName &p_name, const StringName &p_theme_type) const {
@@ -2874,9 +2872,7 @@ bool Window::has_theme_stylebox(const StringName &p_name, const StringName &p_th
 		}
 	}
 
-	Vector<StringName> theme_types;
-	theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_STYLEBOX, p_name, theme_types);
+	return theme_owner->has_theme_item(this, Theme::DATA_TYPE_STYLEBOX, p_name, p_theme_type, theme_type_variation);
 }
 
 bool Window::has_theme_font(const StringName &p_name, const StringName &p_theme_type) const {
@@ -2891,9 +2887,7 @@ bool Window::has_theme_font(const StringName &p_name, const StringName &p_theme_
 		}
 	}
 
-	Vector<StringName> theme_types;
-	theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_FONT, p_name, theme_types);
+	return theme_owner->has_theme_item(this, Theme::DATA_TYPE_FONT, p_name, p_theme_type, theme_type_variation);
 }
 
 bool Window::has_theme_font_size(const StringName &p_name, const StringName &p_theme_type) const {
@@ -2908,9 +2902,7 @@ bool Window::has_theme_font_size(const StringName &p_name, const StringName &p_t
 		}
 	}
 
-	Vector<StringName> theme_types;
-	theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_FONT_SIZE, p_name, theme_types);
+	return theme_owner->has_theme_item(this, Theme::DATA_TYPE_FONT_SIZE, p_name, p_theme_type, theme_type_variation);
 }
 
 bool Window::has_theme_color(const StringName &p_name, const StringName &p_theme_type) const {
@@ -2925,9 +2917,7 @@ bool Window::has_theme_color(const StringName &p_name, const StringName &p_theme
 		}
 	}
 
-	Vector<StringName> theme_types;
-	theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_COLOR, p_name, theme_types);
+	return theme_owner->has_theme_item(this, Theme::DATA_TYPE_COLOR, p_name, p_theme_type, theme_type_variation);
 }
 
 bool Window::has_theme_constant(const StringName &p_name, const StringName &p_theme_type) const {
@@ -2942,9 +2932,7 @@ bool Window::has_theme_constant(const StringName &p_name, const StringName &p_th
 		}
 	}
 
-	Vector<StringName> theme_types;
-	theme_owner->get_theme_type_dependencies(this, p_theme_type, theme_types);
-	return theme_owner->has_theme_item_in_types(Theme::DATA_TYPE_CONSTANT, p_name, theme_types);
+	return theme_owner->has_theme_item(this, Theme::DATA_TYPE_CONSTANT, p_name, p_theme_type, theme_type_variation);
 }
 
 /// Local property overrides.

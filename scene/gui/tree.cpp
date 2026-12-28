@@ -2087,6 +2087,15 @@ int Tree::compute_item_height(TreeItem *p_item) const {
 	return height;
 }
 
+bool Tree::_has_autowrap(const TreeItem *p_item) const {
+	for (const TreeItem::Cell &cell : p_item->cells) {
+		if (cell.autowrap_mode != TextServer::AUTOWRAP_OFF) {
+			return true;
+		}
+	}
+	return false;
+}
+
 int Tree::get_item_height(TreeItem *p_item) const {
 	if (!p_item->is_visible_in_tree()) {
 		return 0;
@@ -2342,7 +2351,17 @@ int Tree::draw_item(const Point2i &p_pos, const Point2 &p_draw_ofs, const Size2 
 	// Draw label, if height fits.
 	bool skip = (p_item == root && hide_root);
 
-	if (!skip) {
+	// Items above the visible area only move the ones below them.
+	bool above_visible_area = false;
+	if (!skip && !_has_autowrap(p_item)) { // The height depends on the width of the columns otherwise.
+		ERR_FAIL_COND_V(theme_cache.font.is_null(), -1);
+
+		r_self_height = compute_item_height(p_item);
+		label_h = r_self_height + theme_cache.v_separation;
+		above_visible_area = p_pos.y + label_h - theme_cache.offset.y + p_draw_ofs.y < 0.0f;
+	}
+
+	if (!skip && !above_visible_area) {
 		// Draw separation.
 
 		ERR_FAIL_COND_V(theme_cache.font.is_null(), -1);

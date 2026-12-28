@@ -50,7 +50,7 @@ protected:
 	void _notification(int p_what);
 	static void _bind_methods();
 
-	virtual Vector3 _collide(const Transform3D &p_center, float p_bone_radius, float p_bone_length, const Vector3 &p_current) const;
+	virtual Vector3 _collide(const Transform3D &p_transform, float p_bone_radius, float p_bone_length, const Vector3 &p_current) const;
 
 public:
 	Skeleton3D *get_skeleton() const;
@@ -68,5 +68,6 @@ public:
 	void sync_pose();
 	Transform3D get_transform_from_skeleton(const Transform3D &p_center) const;
 
-	Vector3 collide(const Transform3D &p_center, float p_bone_radius, float p_bone_length, const Vector3 &p_current) const;
+	// Takes the result of get_transform_from_skeleton(), as it's the same for all of the bones.
+	Vector3 collide(const Transform3D &p_transform, float p_bone_radius, float p_bone_length, const Vector3 &p_current) const;
 };

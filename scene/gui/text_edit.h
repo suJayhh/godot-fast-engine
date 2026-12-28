@@ -183,6 +183,8 @@ private:
 		String custom_word_separators;
 		bool use_default_word_separators = true;
 		bool use_custom_word_separators = false;
+		mutable String enabled_word_separators;
+		mutable bool enabled_word_separators_dirty = true;
 		Callable inline_object_parser;
 
 		mutable bool max_line_width_dirty = true;
@@ -195,6 +197,10 @@ private:
 		int tab_size = 4;
 		int gutter_count = 0;
 		bool indent_wrapped_lines = false;
+
+		void _rotate_lines(int p_from, int p_middle);
+		Vector<float> _get_tab_stops() const;
+		void _invalidate_cache(int p_line, bool p_text_changed, const Vector<float> &p_tab_stops);
 
 	public:
 		void set_tab_size(int p_tab_size);
