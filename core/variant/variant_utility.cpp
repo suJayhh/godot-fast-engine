@@ -33,6 +33,7 @@
 #include "core/io/marshalls.h"
 #include "core/object/ref_counted.h"
 #include "core/os/os.h"
+#include "core/string/number_text.h"
 #include "core/templates/a_hash_map.h"
 #include "core/templates/rid.h"
 #include "core/templates/rid_owner.h"
@@ -1199,10 +1200,29 @@ bool VariantUtilityFunctions::is_same(const Variant &p_a, const Variant &p_b) {
 }
 
 String VariantUtilityFunctions::join_string(const Variant **p_args, int p_arg_count) {
+	if (p_arg_count == 1) {
+		return p_args[0]->operator String();
+	}
+
 	String s;
 	for (int i = 0; i < p_arg_count; i++) {
-		String os = p_args[i]->operator String();
-		s += os;
+		const Variant &arg = *p_args[i];
+		switch (arg.get_type()) {
+			case Variant::INT: {
+				NumberText text;
+				s.append_latin1(text.add_int(VariantInternalAccessor<int64_t>::get(&arg)).get_span());
+			} break;
+			case Variant::FLOAT: {
+				NumberText text;
+				s.append_latin1(text.add_real(VariantInternalAccessor<double>::get(&arg), true).get_span());
+			} break;
+			case Variant::STRING: {
+				s += VariantInternalAccessor<String>::get(&arg);
+			} break;
+			default: {
+				s += arg.operator String();
+			} break;
+		}
 	}
 	return s;
 }

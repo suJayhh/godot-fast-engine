@@ -32,6 +32,7 @@
 
 #include "core/math/basis.h"
 #include "core/math/simd_config.h"
+#include "core/string/number_text.h"
 #include "core/string/ustring.h"
 
 real_t Quaternion::angle_to(const Quaternion &p_to) const {
@@ -331,7 +332,8 @@ Quaternion Quaternion::spherical_cubic_interpolate_in_time(const Quaternion &p_b
 }
 
 Quaternion::operator String() const {
-	return "(" + String::num_real(x, false) + ", " + String::num_real(y, false) + ", " + String::num_real(z, false) + ", " + String::num_real(w, false) + ")";
+	NumberText text;
+	return text.add("(").add_real(x, false).add(", ").add_real(y, false).add(", ").add_real(z, false).add(", ").add_real(w, false).add(")");
 }
 
 Vector3 Quaternion::get_axis() const {

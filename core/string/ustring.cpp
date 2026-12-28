@@ -41,6 +41,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, Object);
 #include "core/math/simd_config.h"
 #include "core/object/object.h"
 #include "core/os/os.h"
+#include "core/string/number_text.h"
 #include "core/string/print_string.h"
 #include "core/string/string_name.h"
 #include "core/string/translation_server.h"
@@ -1949,49 +1950,13 @@ String String::num_uint64(uint64_t p_num, int base, bool capitalize_hex) {
 }
 
 String String::num_real(double p_num, bool p_trailing) {
-	if (Math::is_nan(p_num) || Math::is_inf(p_num)) {
-		return num(p_num, 0);
-	}
-
-	if (p_num == (double)(int64_t)p_num) {
-		if (p_trailing) {
-			return num_int64((int64_t)p_num) + ".0";
-		} else {
-			return num_int64((int64_t)p_num);
-		}
-	}
-
-	int decimals = 14;
-	// We want to align the digits to the above sane default, so we only need
-	// to subtract log10 for numbers with a positive power of ten magnitude.
-	const double abs_num = Math::abs(p_num);
-	if (abs_num > 10) {
-		decimals -= (int)std::floor(std::log10(abs_num));
-	}
-
-	return num(p_num, decimals);
+	NumberText text;
+	return text.add_real(p_num, p_trailing);
 }
 
 String String::num_real(float p_num, bool p_trailing) {
-	if (Math::is_nan(p_num) || Math::is_inf(p_num)) {
-		return num(p_num, 0);
-	}
-
-	if (p_num == (float)(int64_t)p_num) {
-		if (p_trailing) {
-			return num_int64((int64_t)p_num) + ".0";
-		} else {
-			return num_int64((int64_t)p_num);
-		}
-	}
-	int decimals = 6;
-	// We want to align the digits to the above sane default, so we only need
-	// to subtract log10 for numbers with a positive power of ten magnitude.
-	const float abs_num = Math::abs(p_num);
-	if (abs_num > 10) {
-		decimals -= (int)std::floor(std::log10(abs_num));
-	}
-	return num(p_num, decimals);
+	NumberText text;
+	return text.add_real(p_num, p_trailing);
 }
 
 String String::num_scientific(double p_num) {
@@ -5740,6 +5705,76 @@ String rtos(double p_val) {
 
 String rtoss(double p_val) {
 	return String::num_scientific(p_val);
+}
+
+void NumberText::_add(const String &p_number) {
+	DEV_ASSERT(length + p_number.length() <= (int)std_size(buffer));
+	for (const char32_t c : p_number.span()) {
+		buffer[length++] = char(c);
+	}
+}
+
+NumberText &NumberText::add_int(int64_t p_num) {
+	char digits[24];
+	char *end = digits + std_size(digits);
+	char *begin = _write_digits_backwards(p_num < 0 ? 0 - uint64_t(p_num) : uint64_t(p_num), end);
+	if (p_num < 0) {
+		*--begin = '-';
+	}
+	_add(begin, int(end - begin));
+	return *this;
+}
+
+NumberText &NumberText::add_num(double p_num, int p_decimals) {
+	if (likely(p_decimals >= 0 && Math::is_finite(p_num))) {
+		const int written = _write_fixed(p_num, MIN(p_decimals, MAX_DECIMALS), buffer + length);
+		if (likely(written > 0)) {
+			length += written;
+			return *this;
+		}
+	}
+	_add(String::num(p_num, p_decimals));
+	return *this;
+}
+
+NumberText &NumberText::add_real(double p_num, bool p_trailing) {
+	if (Math::is_nan(p_num) || Math::is_inf(p_num)) {
+		return add_num(p_num, 0);
+	}
+
+	if (p_num == (double)(int64_t)p_num) {
+		add_int((int64_t)p_num);
+		return p_trailing ? add(".0") : *this;
+	}
+
+	int decimals = 14;
+	// We want to align the digits to the above sane default, so we only need
+	// to subtract log10 for numbers with a positive power of ten magnitude.
+	const double abs_num = Math::abs(p_num);
+	if (abs_num > 10) {
+		decimals -= (int)std::floor(std::log10(abs_num));
+	}
+	return add_num(p_num, decimals);
+}
+
+NumberText &NumberText::add_real(float p_num, bool p_trailing) {
+	if (Math::is_nan(p_num) || Math::is_inf(p_num)) {
+		return add_num(p_num, 0);
+	}
+
+	if (p_num == (float)(int64_t)p_num) {
+		add_int((int64_t)p_num);
+		return p_trailing ? add(".0") : *this;
+	}
+
+	int decimals = 6;
+	// We want to align the digits to the above sane default, so we only need
+	// to subtract log10 for numbers with a positive power of ten magnitude.
+	const float abs_num = Math::abs(p_num);
+	if (abs_num > 10) {
+		decimals -= (int)std::floor(std::log10(abs_num));
+	}
+	return add_num(p_num, decimals);
 }
 
 // Right-pad with a character.

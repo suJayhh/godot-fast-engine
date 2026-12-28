@@ -33,6 +33,7 @@
 #include "core/math/basis.h"
 #include "core/math/vector2.h"
 #include "core/math/vector3i.h"
+#include "core/string/number_text.h"
 #include "core/string/ustring.h"
 
 void Vector3::rotate(const Vector3 &p_axis, real_t p_angle) {
@@ -155,7 +156,8 @@ bool Vector3::is_finite() const {
 }
 
 Vector3::operator String() const {
-	return "(" + String::num_real(x, true) + ", " + String::num_real(y, true) + ", " + String::num_real(z, true) + ")";
+	NumberText text;
+	return text.add("(").add_real(x, true).add(", ").add_real(y, true).add(", ").add_real(z, true).add(")");
 }
 
 Vector3::operator Vector3i() const {
