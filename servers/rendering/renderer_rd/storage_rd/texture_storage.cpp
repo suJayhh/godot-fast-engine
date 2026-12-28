@@ -3641,6 +3641,9 @@ void TextureStorage::decal_free(RID p_rid) {
 void TextureStorage::decal_set_size(RID p_decal, const Vector3 &p_size) {
 	Decal *decal = decal_owner.get_or_null(p_decal);
 	ERR_FAIL_NULL(decal);
+	if (decal->size == p_size) {
+		return;
+	}
 	decal->size = p_size;
 	decal->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 }
@@ -3690,6 +3693,9 @@ void TextureStorage::decal_set_modulate(RID p_decal, const Color &p_modulate) {
 void TextureStorage::decal_set_cull_mask(RID p_decal, uint32_t p_layers) {
 	Decal *decal = decal_owner.get_or_null(p_decal);
 	ERR_FAIL_NULL(decal);
+	if (decal->cull_mask == p_layers) {
+		return;
+	}
 	decal->cull_mask = p_layers;
 	decal->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_CULL_MASK);
 }
