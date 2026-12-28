@@ -2162,9 +2162,19 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 }
 
 _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primitive, uint32_t p_indices) {
-	static const uint32_t divisor[RSE::PRIMITIVE_MAX] = { 1, 2, 1, 3, 1 };
-	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
-	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
+	// Dividing by a constant is a lot faster, and this is used for each surface that is drawn.
+	switch (p_primitive) {
+		case RSE::PRIMITIVE_LINES:
+			return p_indices / 2;
+		case RSE::PRIMITIVE_LINE_STRIP:
+			return p_indices - 1;
+		case RSE::PRIMITIVE_TRIANGLES:
+			return p_indices / 3;
+		case RSE::PRIMITIVE_TRIANGLE_STRIP:
+			return p_indices - 2;
+		default:
+			return p_indices;
+	}
 }
 
 void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_append) {
