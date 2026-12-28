@@ -1091,6 +1091,7 @@ void GodotConvexPolygonShape3D::_setup(const Vector<Vector3> &p_vertices) {
 		ERR_PRINT("Failed to build convex hull");
 	}
 	extreme_vertices.resize(0);
+	corner_vertices.resize(0);
 	vertex_neighbors.resize(0);
 
 	AABB _aabb;
@@ -1126,6 +1127,9 @@ void GodotConvexPolygonShape3D::_setup(const Vector<Vector3> &p_vertices) {
 					}
 					if (!extreme_vertices.has(best_vertex)) {
 						extreme_vertices.push_back(best_vertex);
+					}
+					if (x != 0 && y != 0 && z != 0 && !corner_vertices.has(best_vertex)) {
+						corner_vertices.push_back(best_vertex);
 					}
 				}
 			}
