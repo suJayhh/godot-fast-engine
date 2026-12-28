@@ -303,7 +303,7 @@ public:
 	}
 
 	// Loads the first members of an element that is going to be used soon.
-	_FORCE_INLINE_ void prefetch(const RID &p_rid) const {
+	_FORCE_INLINE_ void prefetch(const RID &p_rid, uint32_t p_bytes = 64) const {
 		const uint32_t idx = uint32_t(p_rid.get_id() & 0xFFFFFFFF);
 		uint32_t ma;
 		if constexpr (THREAD_SAFE) {
@@ -312,7 +312,10 @@ public:
 			ma = max_alloc;
 		}
 		if (likely(idx < ma)) {
-			prefetch_read(&chunks[idx >> chunk_shift][idx & chunk_mask]);
+			const uint8_t *element = reinterpret_cast<const uint8_t *>(&chunks[idx >> chunk_shift][idx & chunk_mask]);
+			for (uint32_t i = 0; i < p_bytes; i += 64) {
+				prefetch_read(element + i);
+			}
 		}
 	}
 
@@ -567,8 +570,8 @@ public:
 		return alloc.get_or_null(p_rid);
 	}
 
-	_FORCE_INLINE_ void prefetch(const RID &p_rid) const {
-		alloc.prefetch(p_rid);
+	_FORCE_INLINE_ void prefetch(const RID &p_rid, uint32_t p_bytes = 64) const {
+		alloc.prefetch(p_rid, p_bytes);
 	}
 
 	_FORCE_INLINE_ bool owns(const RID &p_rid) const {
