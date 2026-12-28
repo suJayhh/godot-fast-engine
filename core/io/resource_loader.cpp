@@ -59,6 +59,28 @@ Ref<ResourceFormatLoader> ResourceLoader::loader[ResourceLoader::MAX_LOADERS];
 
 int ResourceLoader::loader_count = 0;
 
+// The point at the beginning of the extension is optional.
+bool ResourceFormatLoader::_path_has_extension(const String &p_path, const String &p_extension) {
+	const int extension_length = p_extension.length();
+	const int start = p_path.length() - extension_length;
+	if (p_extension.begins_with(".")) {
+		if (start < 0) {
+			return false;
+		}
+	} else if (start < 1 || p_path[start - 1] != '.') {
+		return false;
+	}
+
+	const char32_t *path_ptr = p_path.ptr() + start;
+	const char32_t *extension_ptr = p_extension.ptr();
+	for (int i = 0; i < extension_length; i++) {
+		if (path_ptr[i] != extension_ptr[i] && String::char_uppercase(path_ptr[i]) != String::char_uppercase(extension_ptr[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool ResourceFormatLoader::recognize_path(const String &p_path, const String &p_for_type) const {
 	bool ret = false;
 	if (GDVIRTUAL_CALL(_recognize_path, p_path, p_for_type, ret)) {
@@ -73,8 +95,7 @@ bool ResourceFormatLoader::recognize_path(const String &p_path, const String &p_
 	}
 
 	for (const String &E : extensions) {
-		const String ext = !E.begins_with(".") ? "." + E : E;
-		if (p_path.right(ext.length()).nocasecmp_to(ext) == 0) {
+		if (_path_has_extension(p_path, E)) {
 			return true;
 		}
 	}
