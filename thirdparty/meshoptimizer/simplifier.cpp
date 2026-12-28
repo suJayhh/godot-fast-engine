@@ -37,6 +37,32 @@
 namespace meshopt
 {
 
+static void (*parallelFor)(size_t count, void (*task)(void* context, size_t index), void* context) = NULL;
+
+// meshes and passes that are smaller than this don't take long enough to use several threads
+static const size_t kParallelIndices = 1 << 16;
+static const size_t kParallelCollapses = 1 << 14;
+static const size_t kParallelCollapsesPerTask = 1 << 12;
+
+template <typename Task>
+static void runTasks(bool parallel, size_t count, const Task& task)
+{
+	if (parallel && parallelFor)
+	{
+		struct Runner
+		{
+			static void run(void* context, size_t index) { (*static_cast<const Task*>(context))(index); }
+		};
+
+		parallelFor(count, Runner::run, const_cast<Task*>(&task));
+	}
+	else
+	{
+		for (size_t i = 0; i < count; ++i)
+			task(i);
+	}
+}
+
 // some passes access vertices in an order that is unrelated to their order in memory; loading the upcoming ones early avoids waiting for each of them
 static inline void prefetch(const void* data)
 {
@@ -2565,34 +2591,25 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	// build adjacency information
 	EdgeAdjacency adjacency = {};
 	prepareEdgeAdjacency(adjacency, index_count, vertex_count, allocator);
-	updateEdgeAdjacency(adjacency, result, index_count, vertex_count, NULL);
 
 	// build position remap that maps each vertex to the one with identical position
 	// wedge table stores next vertex with identical position for each vertex
 	unsigned int* remap = allocator.allocate<unsigned int>(vertex_count);
 	unsigned int* wedge = allocator.allocate<unsigned int>(vertex_count);
-	buildPositionRemap(remap, wedge, vertex_positions_data, vertex_count, vertex_positions_stride, sparse_remap, allocator);
+
+	bool parallel = index_count >= kParallelIndices;
+
+	runTasks(parallel, 2, [&](size_t task) {
+		if (task == 0)
+			updateEdgeAdjacency(adjacency, result, index_count, vertex_count, NULL);
+		else
+			buildPositionRemap(remap, wedge, vertex_positions_data, vertex_count, vertex_positions_stride, sparse_remap, allocator);
+	});
 
 	// classify vertices; vertex kind determines collapse rules, see kCanCollapse
 	unsigned char* vertex_kind = allocator.allocate<unsigned char>(vertex_count);
 	unsigned int* loop = allocator.allocate<unsigned int>(vertex_count);
 	unsigned int* loopback = allocator.allocate<unsigned int>(vertex_count);
-	classifyVertices(vertex_kind, loop, loopback, vertex_count, adjacency, remap, wedge, vertex_lock, sparse_remap, options);
-
-#if TRACE
-	size_t unique_positions = 0;
-	for (size_t i = 0; i < vertex_count; ++i)
-		unique_positions += remap[i] == i;
-
-	printf("position remap: %d vertices => %d positions\n", int(vertex_count), int(unique_positions));
-
-	size_t kinds[Kind_Count] = {};
-	for (size_t i = 0; i < vertex_count; ++i)
-		kinds[vertex_kind[i]] += remap[i] == i;
-
-	printf("kinds: manifold %d, border %d, seam %d, complex %d, locked %d\n",
-	    int(kinds[Kind_Manifold]), int(kinds[Kind_Border]), int(kinds[Kind_Seam]), int(kinds[Kind_Complex]), int(kinds[Kind_Locked]));
-#endif
 
 	Vector3* vertex_positions = allocator.allocate<Vector3>(vertex_count);
 	float vertex_offset[3] = {};
@@ -2638,13 +2655,6 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		}
 	}
 
-	fillFaceQuadrics(vertex_quadrics, volume_gradients, result, index_count, vertex_positions, remap);
-	fillVertexQuadrics(vertex_quadrics, vertex_positions, vertex_count, remap, vertex_lock, sparse_remap, options);
-	fillEdgeQuadrics(vertex_quadrics, result, index_count, vertex_positions, remap, vertex_kind, loop, loopback);
-
-	if (attribute_count)
-		fillAttributeQuadrics(attribute_quadrics, attribute_gradients, result, index_count, vertex_positions, vertex_attributes, attribute_count);
-
 	unsigned int* components = NULL;
 	float* component_errors = NULL;
 	size_t component_count = 0;
@@ -2653,11 +2663,47 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	if (options & meshopt_SimplifyPrune)
 	{
 		components = allocator.allocate<unsigned int>(vertex_count);
-		component_count = buildComponents(components, vertex_count, result, index_count, remap);
+		component_errors = allocator.allocate<float>(vertex_count * 4); // overallocate for temporary use inside measureComponents
+	}
 
-		component_errors = allocator.allocate<float>(component_count * 4); // overallocate for temporary use inside measureComponents
-		measureComponents(component_errors, component_count, components, vertex_positions, vertex_count);
+	runTasks(parallel, 3, [&](size_t task) {
+		if (task == 0)
+		{
+			classifyVertices(vertex_kind, loop, loopback, vertex_count, adjacency, remap, wedge, vertex_lock, sparse_remap, options);
 
+			fillFaceQuadrics(vertex_quadrics, volume_gradients, result, index_count, vertex_positions, remap);
+			fillVertexQuadrics(vertex_quadrics, vertex_positions, vertex_count, remap, vertex_lock, sparse_remap, options);
+			fillEdgeQuadrics(vertex_quadrics, result, index_count, vertex_positions, remap, vertex_kind, loop, loopback);
+		}
+		else if (task == 1)
+		{
+			if (attribute_count)
+				fillAttributeQuadrics(attribute_quadrics, attribute_gradients, result, index_count, vertex_positions, vertex_attributes, attribute_count);
+		}
+		else if (options & meshopt_SimplifyPrune)
+		{
+			component_count = buildComponents(components, vertex_count, result, index_count, remap);
+			measureComponents(component_errors, component_count, components, vertex_positions, vertex_count);
+		}
+	});
+
+#if TRACE
+	size_t unique_positions = 0;
+	for (size_t i = 0; i < vertex_count; ++i)
+		unique_positions += remap[i] == i;
+
+	printf("position remap: %d vertices => %d positions\n", int(vertex_count), int(unique_positions));
+
+	size_t kinds[Kind_Count] = {};
+	for (size_t i = 0; i < vertex_count; ++i)
+		kinds[vertex_kind[i]] += remap[i] == i;
+
+	printf("kinds: manifold %d, border %d, seam %d, complex %d, locked %d\n",
+	    int(kinds[Kind_Manifold]), int(kinds[Kind_Border]), int(kinds[Kind_Seam]), int(kinds[Kind_Complex]), int(kinds[Kind_Locked]));
+#endif
+
+	if (options & meshopt_SimplifyPrune)
+	{
 		component_nexterror = FLT_MAX;
 		for (size_t i = 0; i < component_count; ++i)
 			component_nexterror = component_nexterror > component_errors[i] ? component_errors[i] : component_nexterror;
@@ -2689,9 +2735,15 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	while (result_count > target_index_count)
 	{
 		// note: throughout the simplification process adjacency structure reflects welded topology for result-in-progress
-		updateEdgeAdjacency(adjacency, result, result_count, vertex_count, remap);
+		size_t edge_collapse_count = 0;
 
-		size_t edge_collapse_count = pickEdgeCollapses(edge_collapses, collapse_capacity, result, result_count, remap, vertex_kind, loop, loopback);
+		runTasks(result_count >= kParallelIndices, 2, [&](size_t task) {
+			if (task == 0)
+				updateEdgeAdjacency(adjacency, result, result_count, vertex_count, remap);
+			else
+				edge_collapse_count = pickEdgeCollapses(edge_collapses, collapse_capacity, result, result_count, remap, vertex_kind, loop, loopback);
+		});
+
 		assert(edge_collapse_count <= collapse_capacity);
 
 		// no edges can be collapsed any more due to topology restrictions
@@ -2702,7 +2754,13 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		printf("pass %d:%c", int(pass_count++), TRACE >= 2 ? '\n' : ' ');
 #endif
 
-		rankEdgeCollapses(edge_collapses, edge_collapse_count, vertex_positions, vertex_attributes, vertex_quadrics, attribute_quadrics, attribute_gradients, attribute_count, remap, wedge, vertex_kind, loop, loopback);
+		// each collapse is evaluated on its own
+		runTasks(edge_collapse_count >= kParallelCollapses, (edge_collapse_count + kParallelCollapsesPerTask - 1) / kParallelCollapsesPerTask, [&](size_t task) {
+			size_t begin = task * kParallelCollapsesPerTask;
+			size_t end = begin + kParallelCollapsesPerTask < edge_collapse_count ? begin + kParallelCollapsesPerTask : edge_collapse_count;
+
+			rankEdgeCollapses(edge_collapses + begin, end - begin, vertex_positions, vertex_attributes, vertex_quadrics, attribute_quadrics, attribute_gradients, attribute_count, remap, wedge, vertex_kind, loop, loopback);
+		});
 
 		sortEdgeCollapses(collapse_order, edge_collapses, edge_collapse_count);
 
@@ -2719,18 +2777,25 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		if (collapses == 0)
 			break;
 
-		updateQuadrics(collapse_remap, vertex_count, vertex_quadrics, volume_gradients, attribute_quadrics, attribute_gradients, group_count, vertex_positions, remap, vertex_error);
+		runTasks(result_count >= kParallelIndices, 2, [&](size_t task) {
+			if (task == 0)
+			{
+				updateQuadrics(collapse_remap, vertex_count, vertex_quadrics, volume_gradients, attribute_quadrics, attribute_gradients, group_count, vertex_positions, remap, vertex_error);
+			}
+			else
+			{
+				// note: we update loops following edge collapses, but after this we might still have stale loop data
+				// this can happen when a triangle with a loop edge gets collapsed along a non-loop edge
+				// that works since a loop that points to a vertex that is no longer connected is not affecting collapse logic
+				remapEdgeLoops(loop, vertex_count, collapse_remap);
+				remapEdgeLoops(loopback, vertex_count, collapse_remap);
+
+				result_count = remapIndexBuffer(result, result_count, collapse_remap, remap);
+			}
+		});
 
 		// updateQuadrics will update vertex error if we use attributes, but if we don't then result_error and vertex_error are equivalent
 		vertex_error = attribute_count == 0 ? result_error : vertex_error;
-
-		// note: we update loops following edge collapses, but after this we might still have stale loop data
-		// this can happen when a triangle with a loop edge gets collapsed along a non-loop edge
-		// that works since a loop that points to a vertex that is no longer connected is not affecting collapse logic
-		remapEdgeLoops(loop, vertex_count, collapse_remap);
-		remapEdgeLoops(loopback, vertex_count, collapse_remap);
-
-		result_count = remapIndexBuffer(result, result_count, collapse_remap, remap);
 
 		if ((options & meshopt_SimplifyPrune) && result_count > target_index_count && component_nexterror <= vertex_error)
 			result_count = pruneComponents(result, result_count, components, component_errors, component_count, vertex_error, component_nexterror);
@@ -2819,6 +2884,11 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		*out_result_error = sqrtf(result_error) * error_scale;
 
 	return result_count;
+}
+
+void meshopt_setParallelFor(void (*parallelFor)(size_t count, void (*task)(void* context, size_t index), void* context))
+{
+	meshopt::parallelFor = parallelFor;
 }
 
 size_t meshopt_simplify(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* out_result_error)
