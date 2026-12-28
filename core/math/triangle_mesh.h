@@ -39,6 +39,8 @@ class TriangleMesh : public RefCounted {
 	GDCLASS(TriangleMesh, RefCounted);
 
 public:
+	static constexpr real_t VERTEX_SNAP = 0.0001; // The positions of all vertices are rounded to this.
+
 	struct Triangle {
 		Vector3 normal;
 		int indices[3];

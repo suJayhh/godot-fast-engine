@@ -32,6 +32,7 @@
 
 #include "core/math/convex_hull.h"
 #include "core/object/class_db.h"
+#include "core/os/mutex.h"
 #include "core/templates/pair.h"
 #include "scene/resources/surface_tool.h"
 #include "servers/rendering/rendering_server.h"
@@ -287,11 +288,10 @@ AABB Mesh::get_aabb() const {
 	return ret;
 }
 
-Ref<TriangleMesh> Mesh::generate_triangle_mesh() const {
-	if (triangle_mesh.is_valid()) {
-		return triangle_mesh;
-	}
+// Several threads may use the same mesh. This is only locked for getting or storing the results.
+static BinaryMutex mesh_cache_mutex;
 
+Vector<Vector3> Mesh::_get_exact_faces() const {
 	int faces_size = 0;
 
 	for (int i = 0; i < get_surface_count(); i++) {
@@ -314,15 +314,12 @@ Ref<TriangleMesh> Mesh::generate_triangle_mesh() const {
 	}
 
 	if (faces_size == 0) {
-		return triangle_mesh;
+		return Vector<Vector3>();
 	}
 
 	Vector<Vector3> faces;
 	faces.resize(faces_size);
-	Vector<int32_t> surface_indices;
-	surface_indices.resize(faces_size / 3);
 	Vector3 *facesw = faces.ptrw();
-	int32_t *surface_indicesw = surface_indices.ptrw();
 
 	int widx = 0;
 
@@ -340,14 +337,12 @@ Ref<TriangleMesh> Mesh::generate_triangle_mesh() const {
 		}
 
 		Array a = surface_get_arrays(i);
-		ERR_FAIL_COND_V(a.is_empty(), Ref<TriangleMesh>());
+		ERR_FAIL_COND_V(a.is_empty(), Vector<Vector3>());
 
 		int vc = surface_get_array_len(i);
 		Vector<Vector3> vertices = a[ARRAY_VERTEX];
-		ERR_FAIL_COND_V(vertices.is_empty(), Ref<TriangleMesh>());
+		ERR_FAIL_COND_V(vertices.is_empty(), Vector<Vector3>());
 		const Vector3 *vr = vertices.ptr();
-
-		int32_t from_index = widx / 3;
 
 		if (surface_get_format(i) & ARRAY_FORMAT_INDEX) {
 			int ic = surface_get_array_index_len(i);
@@ -357,7 +352,7 @@ Ref<TriangleMesh> Mesh::generate_triangle_mesh() const {
 			if (primitive == PRIMITIVE_TRIANGLES) {
 				for (int j = 0; j < ic; j++) {
 					int index = ir[j];
-					ERR_FAIL_COND_V(index >= vc, Ref<TriangleMesh>());
+					ERR_FAIL_COND_V(index >= vc, Vector<Vector3>());
 					facesw[widx++] = vr[index];
 				}
 			} else { // PRIMITIVE_TRIANGLE_STRIP
@@ -393,17 +388,32 @@ Ref<TriangleMesh> Mesh::generate_triangle_mesh() const {
 				}
 			}
 		}
+	}
 
-		int32_t to_index = widx / 3;
+	return faces;
+}
 
-		for (int j = from_index; j < to_index; j++) {
-			surface_indicesw[j] = i;
+Ref<TriangleMesh> Mesh::generate_triangle_mesh() const {
+	{
+		MutexLock lock(mesh_cache_mutex);
+		if (triangle_mesh.is_valid()) {
+			return triangle_mesh;
 		}
 	}
 
-	triangle_mesh.instantiate();
-	triangle_mesh->create(faces);
+	const Vector<Vector3> faces = _get_exact_faces();
+	if (faces.is_empty()) {
+		return Ref<TriangleMesh>();
+	}
 
+	Ref<TriangleMesh> new_triangle_mesh;
+	new_triangle_mesh.instantiate();
+	new_triangle_mesh->create(faces);
+
+	MutexLock lock(mesh_cache_mutex);
+	if (triangle_mesh.is_null()) {
+		triangle_mesh = new_triangle_mesh; // Otherwise another thread was faster.
+	}
 	return triangle_mesh;
 }
 
@@ -518,11 +528,21 @@ void Mesh::generate_debug_mesh_indices(Vector<Vector3> &r_points) {
 }
 
 Vector<Vector3> Mesh::_get_faces() const {
-	Ref<TriangleMesh> tm = generate_triangle_mesh();
-	if (tm.is_valid()) {
-		return tm->get_faces_scriptwrap();
+	{
+		MutexLock lock(mesh_cache_mutex);
+		if (!snapped_faces.is_empty()) {
+			return snapped_faces;
+		}
 	}
-	return Vector<Vector3>();
+
+	Vector<Vector3> faces = _get_exact_faces();
+	for (Vector3 &vertex : faces) {
+		vertex = vertex.snappedf(TriangleMesh::VERTEX_SNAP);
+	}
+
+	MutexLock lock(mesh_cache_mutex);
+	snapped_faces = faces;
+	return faces;
 }
 
 Vector<Face3> Mesh::get_faces() const {
@@ -906,7 +926,9 @@ void Mesh::_bind_methods() {
 }
 
 void Mesh::clear_cache() const {
+	MutexLock lock(mesh_cache_mutex);
 	triangle_mesh.unref();
+	snapped_faces.clear();
 	debug_lines.clear();
 }
 

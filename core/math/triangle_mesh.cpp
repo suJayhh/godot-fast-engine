@@ -131,7 +131,7 @@ void TriangleMesh::create(const Vector<Vector3> &p_faces, const Vector<int32_t> 
 			const Vector3 *v = &r[i * 3];
 
 			for (int j = 0; j < 3; j++) {
-				Vector3 vs = v[j].snappedf(0.0001);
+				Vector3 vs = v[j].snappedf(VERTEX_SNAP);
 				const int next_index = db.size();
 				int &index = db[vs];
 				if (db.size() > (uint32_t)next_index) {

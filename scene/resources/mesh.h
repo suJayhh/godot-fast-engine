@@ -52,9 +52,11 @@ class Mesh : public Resource {
 
 	mutable Ref<TriangleMesh> triangle_mesh; //cached
 	mutable Vector<Ref<TriangleMesh>> surface_triangle_meshes; //cached
+	mutable Vector<Vector3> snapped_faces; //cached, the same as those of the triangle mesh
 	mutable Vector<Vector3> debug_lines;
 	Size2i lightmap_size_hint;
 
+	Vector<Vector3> _get_exact_faces() const;
 	Vector<Vector3> _get_faces() const;
 
 public:

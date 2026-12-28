@@ -34,11 +34,16 @@ TEST_FORCE_LINK(test_arraymesh)
 
 #ifndef _3D_DISABLED
 
+#include "core/math/triangle_mesh.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/mesh.h"
 #include "servers/rendering/rendering_server.h"
+
+#ifndef PHYSICS_3D_DISABLED
+#include "scene/resources/3d/concave_polygon_shape_3d.h"
+#endif // PHYSICS_3D_DISABLED
 
 namespace TestArrayMesh {
 
@@ -496,6 +501,52 @@ TEST_CASE("[SceneTree][ArrayMesh] Surfaces have the same data in every thread th
 		CHECK(surface.index_data == expected.index_data);
 		CHECK(surface.aabb == expected.aabb);
 	}
+}
+
+static Vector<Vector3> get_mesh_faces(const Ref<ArrayMesh> &p_mesh) {
+	return p_mesh->call("get_faces");
+}
+
+TEST_CASE("[SceneTree][ArrayMesh] The faces are the same as those of the triangle mesh") {
+	Vector<Vector3> vertices;
+	Vector<int> indices;
+	for (int i = 0; i < 60; i++) {
+		vertices.push_back(Vector3(Math::sin(i * 1.7f), -0.00003f * (i % 5), Math::cos(i * 0.9f) * 100.0f));
+		indices.push_back((i * 7) % 60);
+	}
+
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+
+	const Mesh::PrimitiveType primitives[] = { Mesh::PRIMITIVE_TRIANGLES, Mesh::PRIMITIVE_TRIANGLE_STRIP, Mesh::PRIMITIVE_LINES };
+	int face_count = 0;
+	for (Mesh::PrimitiveType primitive : primitives) {
+		for (bool use_indices : { false, true }) {
+			Array arrays;
+			arrays.resize(Mesh::ARRAY_MAX);
+			arrays[Mesh::ARRAY_VERTEX] = vertices;
+			if (use_indices) {
+				arrays[Mesh::ARRAY_INDEX] = indices;
+			}
+			mesh->add_surface_from_arrays(primitive, arrays);
+			face_count += primitive == Mesh::PRIMITIVE_TRIANGLES ? 20 : (primitive == Mesh::PRIMITIVE_TRIANGLE_STRIP ? 58 : 0);
+
+			// Adding a surface also must replace the faces that were stored before.
+			const Vector<Vector3> faces = get_mesh_faces(mesh);
+			CHECK(faces.size() == face_count * 3);
+			CHECK(faces == mesh->generate_triangle_mesh()->get_faces_scriptwrap());
+			CHECK(faces == get_mesh_faces(mesh));
+#ifndef PHYSICS_3D_DISABLED
+			CHECK(faces == mesh->create_trimesh_shape()->get_faces());
+#endif // PHYSICS_3D_DISABLED
+		}
+	}
+
+	while (mesh->get_surface_count() > 0) {
+		mesh->surface_remove(0);
+	}
+	CHECK(get_mesh_faces(mesh).is_empty());
+	CHECK(mesh->generate_triangle_mesh().is_null());
 }
 
 } // namespace TestArrayMesh
