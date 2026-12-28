@@ -45,7 +45,9 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, String);
 struct DictionaryPrivate {
 	SafeRefCount refcount;
 	Variant *read_only = nullptr; // If enabled, a pointer is used to a temporary value that is used to return read-only values.
-	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator> variant_map;
+	// There can be lots of dictionaries with only a few elements. The default would take twice as much memory as this, which is enough for 9 of them.
+	static constexpr uint32_t INITIAL_CAPACITY = 13;
+	HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator> variant_map{ INITIAL_CAPACITY };
 	ContainerTypeValidate typed_key;
 	ContainerTypeValidate typed_value;
 	Variant *typed_fallback = nullptr; // Allows a typed dictionary to return dummy values when attempting an invalid access.
