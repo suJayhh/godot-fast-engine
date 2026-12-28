@@ -530,14 +530,7 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	if (s.skin_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.skin_buffer);
 	}
-	Mesh::Surface::VersionElement *element = s.versions.load(std::memory_order_relaxed);
-	for (uint32_t i = 0; element; i++) {
-		Mesh::Surface::VersionElement *next = element->next.load(std::memory_order_relaxed);
-		if (i >= Mesh::Surface::MAX_LOCAL_VERSIONS) { // The first ones are part of the surface.
-			memdelete(element);
-		}
-		element = next;
-	}
+	s.versions.clear();
 
 	if (s.index_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.index_buffer);
@@ -1098,12 +1091,10 @@ void MeshStorage::_mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh
 void MeshStorage::_mesh_instance_remove_surface(MeshInstance *mi, int p_surface) {
 	MeshInstance::Surface &surface = mi->surfaces[p_surface];
 
-	if (surface.versions) {
-		for (uint32_t j = 0; j < surface.version_count; j++) {
-			RD::get_singleton()->free_rid(surface.versions[j].vertex_array);
-		}
-		memfree(surface.versions);
+	for (const Mesh::Surface::Version *version = surface.versions.get_first(); version != nullptr; version = version->next) {
+		RD::get_singleton()->free_rid(version->vertex_array);
 	}
+	surface.versions.clear();
 	for (uint32_t i = 0; i < 2; i++) {
 		if (surface.vertex_buffer[i].is_valid()) {
 			RD::get_singleton()->free_rid(surface.vertex_buffer[i]);
@@ -1463,6 +1454,28 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 	}
 
 	return RD::get_singleton()->vertex_format_create(attributes);
+}
+
+const MeshStorage::Mesh::Surface::Version *MeshStorage::_mesh_surface_add_version(Mesh::Surface::VersionList &p_list, Mesh::Surface *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *p_instance_surface, uint32_t p_current_buffer, uint32_t p_previous_buffer) {
+	p_surface->version_lock.lock();
+
+	// Another thread may have added it already.
+	const Mesh::Surface::Version *version = p_list.find(p_input_mask, p_input_motion_vectors, p_point_size_emulated, p_current_buffer, p_previous_buffer);
+	if (version == nullptr) {
+		Mesh::Surface::Version *new_version = nullptr;
+		if (&p_list == &p_surface->versions && p_surface->local_version_count < Mesh::Surface::MAX_LOCAL_VERSIONS) {
+			new_version = &p_surface->local_versions[p_surface->local_version_count++];
+			new_version->is_local = true;
+		} else {
+			new_version = memnew(Mesh::Surface::Version);
+		}
+		_mesh_surface_generate_version_for_input_mask(*new_version, p_surface, p_input_mask, p_input_motion_vectors, p_point_size_emulated, p_instance_surface, p_current_buffer, p_previous_buffer);
+		p_list.add(new_version);
+		version = new_version;
+	}
+
+	p_surface->version_lock.unlock();
+	return version;
 }
 
 void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis, uint32_t p_current_buffer, uint32_t p_previous_buffer) {

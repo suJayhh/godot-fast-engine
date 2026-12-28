@@ -33,6 +33,7 @@
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/render_list_prefetcher.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
@@ -314,6 +315,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
 
 	RID prev_material_uniform_set;
+	SceneShaderForwardClustered::MaterialData *prev_material = nullptr;
 
 	RID prev_vertex_array_rd;
 	RID prev_index_array_rd;
@@ -373,23 +375,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 	bool should_request_redraw = false;
 
+	RenderListPrefetcher prefetcher(p_params->elements, p_params->element_info, p_from_element, p_to_element, shadow_pass || p_pass_mode == PASS_MODE_DEPTH);
+
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
 		const RenderElementInfo &element_info = p_params->element_info[i];
 
-		// Request the memory of the next draws in advance, as it's spread all over the place.
-		// First the element of the second one, and once it's the next one, what it points to.
-		const uint32_t next_draw = i + element_info.repeat;
-		if (next_draw < p_to_element) {
-			const GeometryInstanceSurfaceDataCache *next_surf = p_params->elements[next_draw];
-			next_surf->owner->prefetch_for_draw();
-			mesh_storage->mesh_surface_prefetch((shadow_pass || p_pass_mode == PASS_MODE_DEPTH) ? next_surf->surface_shadow : next_surf->surface);
-
-			const uint32_t second_draw = next_draw + p_params->element_info[next_draw].repeat;
-			if (second_draw < p_to_element) {
-				p_params->elements[second_draw]->prefetch_for_draw();
-			}
-		}
+		prefetcher.advance(prev_input_mask.mask);
 
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
 			// Some surfaces can be repeated in multiple render lists. We exclude them from being rendered on the color pass based on the
@@ -426,7 +418,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 #endif
 				material_uniform_set = surf->material_uniform_set;
 				shader = surf->shader;
-				surf->material->set_as_used();
+				if (surf->material != prev_material) {
+					surf->material->set_as_used();
+					prev_material = surf->material;
+				}
 #ifdef DEBUG_ENABLED
 			}
 #endif

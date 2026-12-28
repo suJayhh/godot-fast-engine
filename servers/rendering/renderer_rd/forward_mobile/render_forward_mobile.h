@@ -380,6 +380,8 @@ private:
 			};
 			uint32_t value;
 		};
+
+		_FORCE_INLINE_ uint32_t get_draw_element_count() const { return 1; }
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);

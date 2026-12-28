@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/render_list_prefetcher.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
@@ -2437,6 +2438,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 	RID material_uniform_set;
 	RID prev_material_uniform_set;
+	SceneShaderForwardMobile::MaterialData *prev_material = nullptr;
 
 	RID prev_vertex_array_rd;
 	RID prev_index_array_rd;
@@ -2474,21 +2476,14 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 	bool shadow_pass = (p_params->pass_mode == PASS_MODE_SHADOW) || (p_params->pass_mode == PASS_MODE_SHADOW_DP);
 
+	RenderListPrefetcher prefetcher(p_params->elements, p_params->element_info, p_from_element, p_to_element, shadow_pass);
+
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
 		const RenderElementInfo &element_info = p_params->element_info[i];
 		const GeometryInstanceForwardMobile *inst = surf->owner;
 
-		// Request the memory of the next draws in advance, as it's spread all over the place.
-		// First the element of the second one, and once it's the next one, what it points to.
-		if (i + 2 < p_to_element) {
-			p_params->elements[i + 2]->prefetch_for_draw();
-		}
-		if (i + 1 < p_to_element) {
-			const GeometryInstanceSurfaceDataCache *next_surf = p_params->elements[i + 1];
-			next_surf->owner->prefetch_for_draw();
-			mesh_storage->mesh_surface_prefetch(shadow_pass ? next_surf->surface_shadow : next_surf->surface);
-		}
+		prefetcher.advance(prev_input_mask.mask);
 
 		if (inst->instance_count == 0) {
 			continue;
@@ -2524,7 +2519,10 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 #endif
 				material_uniform_set = surf->material_uniform_set;
 				shader = surf->shader;
-				surf->material->set_as_used();
+				if (surf->material != prev_material) {
+					surf->material->set_as_used();
+					prev_material = surf->material;
+				}
 #ifdef DEBUG_ENABLED
 			}
 #endif

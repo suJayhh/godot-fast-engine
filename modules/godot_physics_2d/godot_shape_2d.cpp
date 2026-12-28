@@ -669,98 +669,50 @@ bool GodotConcavePolygonShape2D::intersect_segment(const Vector2 &p_begin, const
 		return false;
 	}
 
-	uint32_t *stack = (uint32_t *)alloca(sizeof(int) * bvh_depth);
-
-	enum {
-		TEST_AABB_BIT = 0,
-		VISIT_LEFT_BIT = 1,
-		VISIT_RIGHT_BIT = 2,
-		VISIT_DONE_BIT = 3,
-		VISITED_BIT_SHIFT = 29,
-		NODE_IDX_MASK = (1 << VISITED_BIT_SHIFT) - 1,
-		VISITED_BIT_MASK = ~NODE_IDX_MASK,
-
-	};
-
 	Vector2 n = (p_end - p_begin).normalized();
 	real_t d = 1e10;
 	bool inters = false;
-
-	/*
-	for(int i=0;i<bvh_depth;i++)
-		stack[i]=0;
-	*/
-
-	int level = 0;
 
 	const Segment *segmentptr = &segments[0];
 	const Vector2 *pointptr = &points[0];
 	const BVH *bvhptr = &bvh[0];
 
-	stack[0] = 0;
+	// The right children that still have to be visited, at most one per level.
+	int *stack = (int *)alloca(sizeof(int) * (bvh_depth + 1));
+	int stack_size = 0;
+	int node = 0;
+
 	while (true) {
-		uint32_t node = stack[level] & NODE_IDX_MASK;
 		const BVH &bvh2 = bvhptr[node];
-		bool done = false;
 
-		switch (stack[level] >> VISITED_BIT_SHIFT) {
-			case TEST_AABB_BIT: {
-				bool valid = bvh2.aabb.intersects_segment(p_begin, p_end);
-				if (!valid) {
-					stack[level] = (VISIT_DONE_BIT << VISITED_BIT_SHIFT) | node;
+		if (bvh2.aabb.intersects_segment(p_begin, p_end)) {
+			if (bvh2.left >= 0) {
+				stack[stack_size++] = bvh2.right;
+				node = bvh2.left;
+				continue;
+			}
 
-				} else {
-					if (bvh2.left < 0) {
-						const Segment &s = segmentptr[bvh2.right];
-						Vector2 a = pointptr[s.points[0]];
-						Vector2 b = pointptr[s.points[1]];
+			const Segment &s = segmentptr[bvh2.right];
+			Vector2 a = pointptr[s.points[0]];
+			Vector2 b = pointptr[s.points[1]];
 
-						Vector2 res;
+			Vector2 res;
 
-						if (Geometry2D::segment_intersects_segment(p_begin, p_end, a, b, &res)) {
-							real_t nd = n.dot(res);
-							if (nd < d) {
-								d = nd;
-								r_point = res;
-								r_normal = (b - a).orthogonal().normalized();
-								inters = true;
-							}
-						}
-
-						stack[level] = (VISIT_DONE_BIT << VISITED_BIT_SHIFT) | node;
-
-					} else {
-						stack[level] = (VISIT_LEFT_BIT << VISITED_BIT_SHIFT) | node;
-					}
+			if (Geometry2D::segment_intersects_segment(p_begin, p_end, a, b, &res)) {
+				real_t nd = n.dot(res);
+				if (nd < d) {
+					d = nd;
+					r_point = res;
+					r_normal = (b - a).orthogonal().normalized();
+					inters = true;
 				}
 			}
-				continue;
-			case VISIT_LEFT_BIT: {
-				stack[level] = (VISIT_RIGHT_BIT << VISITED_BIT_SHIFT) | node;
-				stack[level + 1] = bvh2.left | TEST_AABB_BIT;
-				level++;
-			}
-				continue;
-			case VISIT_RIGHT_BIT: {
-				stack[level] = (VISIT_DONE_BIT << VISITED_BIT_SHIFT) | node;
-				stack[level + 1] = bvh2.right | TEST_AABB_BIT;
-				level++;
-			}
-				continue;
-			case VISIT_DONE_BIT: {
-				if (level == 0) {
-					done = true;
-					break;
-				} else {
-					level--;
-				}
-			}
-				continue;
 		}
 
-		if (done) {
+		if (stack_size == 0) {
 			break;
 		}
+		node = stack[--stack_size];
 	}
 
 	if (inters) {
@@ -901,84 +853,43 @@ Variant GodotConcavePolygonShape2D::get_data() const {
 }
 
 void GodotConcavePolygonShape2D::cull(const Rect2 &p_local_aabb, QueryCallback p_callback, void *p_userdata) const {
-	uint32_t *stack = (uint32_t *)alloca(sizeof(int) * bvh_depth);
-
-	enum {
-		TEST_AABB_BIT = 0,
-		VISIT_LEFT_BIT = 1,
-		VISIT_RIGHT_BIT = 2,
-		VISIT_DONE_BIT = 3,
-		VISITED_BIT_SHIFT = 29,
-		NODE_IDX_MASK = (1 << VISITED_BIT_SHIFT) - 1,
-		VISITED_BIT_MASK = ~NODE_IDX_MASK,
-
-	};
-
-	/*
-	for(int i=0;i<bvh_depth;i++)
-		stack[i]=0;
-	*/
-
 	if (segments.is_empty() || points.is_empty() || bvh.is_empty()) {
 		return;
 	}
-
-	int level = 0;
 
 	const Segment *segmentptr = &segments[0];
 	const Vector2 *pointptr = &points[0];
 	const BVH *bvhptr = &bvh[0];
 
-	stack[0] = 0;
+	// The right children that still have to be visited, at most one per level.
+	int *stack = (int *)alloca(sizeof(int) * (bvh_depth + 1));
+	int stack_size = 0;
+	int node = 0;
+
 	while (true) {
-		uint32_t node = stack[level] & NODE_IDX_MASK;
 		const BVH &bvh2 = bvhptr[node];
 
-		switch (stack[level] >> VISITED_BIT_SHIFT) {
-			case TEST_AABB_BIT: {
-				bool valid = p_local_aabb.intersects(bvh2.aabb);
-				if (!valid) {
-					stack[level] = (VISIT_DONE_BIT << VISITED_BIT_SHIFT) | node;
-
-				} else {
-					if (bvh2.left < 0) {
-						const Segment &s = segmentptr[bvh2.right];
-						Vector2 a = pointptr[s.points[0]];
-						Vector2 b = pointptr[s.points[1]];
-
-						GodotSegmentShape2D ss(a, b, (b - a).orthogonal().normalized());
-
-						if (p_callback(p_userdata, &ss)) {
-							return;
-						}
-						stack[level] = (VISIT_DONE_BIT << VISITED_BIT_SHIFT) | node;
-
-					} else {
-						stack[level] = (VISIT_LEFT_BIT << VISITED_BIT_SHIFT) | node;
-					}
-				}
-			}
+		if (p_local_aabb.intersects(bvh2.aabb)) {
+			if (bvh2.left >= 0) {
+				stack[stack_size++] = bvh2.right;
+				node = bvh2.left;
 				continue;
-			case VISIT_LEFT_BIT: {
-				stack[level] = (VISIT_RIGHT_BIT << VISITED_BIT_SHIFT) | node;
-				stack[level + 1] = bvh2.left | TEST_AABB_BIT;
-				level++;
 			}
-				continue;
-			case VISIT_RIGHT_BIT: {
-				stack[level] = (VISIT_DONE_BIT << VISITED_BIT_SHIFT) | node;
-				stack[level + 1] = bvh2.right | TEST_AABB_BIT;
-				level++;
+
+			const Segment &s = segmentptr[bvh2.right];
+			Vector2 a = pointptr[s.points[0]];
+			Vector2 b = pointptr[s.points[1]];
+
+			GodotSegmentShape2D ss(a, b, (b - a).orthogonal().normalized());
+
+			if (p_callback(p_userdata, &ss)) {
+				return;
 			}
-				continue;
-			case VISIT_DONE_BIT: {
-				if (level == 0) {
-					return;
-				} else {
-					level--;
-				}
-			}
-				continue;
 		}
+
+		if (stack_size == 0) {
+			return;
+		}
+		node = stack[--stack_size];
 	}
 }
