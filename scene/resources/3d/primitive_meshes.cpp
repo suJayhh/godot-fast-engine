@@ -48,6 +48,28 @@
 /**
   PrimitiveMesh
 */
+// The values that depend on the segment, which are the same in every ring.
+struct PrimitiveMeshSegment {
+	float u = 0.0f;
+	float sin = 0.0f;
+	float cos = 1.0f;
+
+	static LocalVector<PrimitiveMeshSegment> create(int p_segments) {
+		LocalVector<PrimitiveMeshSegment> segments;
+		segments.resize(MAX(p_segments + 1, 0));
+		for (int i = 0; i <= p_segments; i++) {
+			PrimitiveMeshSegment &segment = segments[i];
+			segment.u = i;
+			segment.u /= p_segments;
+			if (i < p_segments) {
+				segment.sin = Math::sin(segment.u * Math::TAU);
+				segment.cos = Math::cos(segment.u * Math::TAU);
+			}
+		}
+		return segments;
+	}
+};
+
 void PrimitiveMesh::_update() const {
 	Array arr;
 	if (GDVIRTUAL_CALL(_create_mesh_array, arr)) {
@@ -67,12 +89,21 @@ void PrimitiveMesh::_update() const {
 	ERR_FAIL_COND(pc == 0);
 	{
 		const Vector3 *r = points.ptr();
-		for (int i = 0; i < pc; i++) {
-			if (i == 0) {
-				aabb.position = r[i];
-			} else {
-				aabb.expand_to(r[i]);
+		aabb.position = r[0];
+		// Most points are already inside. Expanding to one of them can still change the size because it's rounded,
+		// but when it didn't change once, it doesn't change with the next ones either.
+		bool stable = false;
+		Vector3 end;
+		for (int i = 1; i < pc; i++) {
+			const Vector3 &p = r[i];
+			const Vector3 &begin = aabb.position;
+			if (stable && p.x >= begin.x && p.y >= begin.y && p.z >= begin.z && p.x <= end.x && p.y <= end.y && p.z <= end.z) {
+				continue;
 			}
+			const AABB previous = aabb;
+			aabb.expand_to(p);
+			stable = aabb.position == previous.position && aabb.size == previous.size;
+			end = aabb.position + aabb.size;
 		}
 	}
 
@@ -453,6 +484,8 @@ void CapsuleMesh::create_mesh_array(Array &p_arr, const float radius, const floa
 
 	// Note, this has been aligned with our collision shape but I've left the descriptions as top/middle/bottom.
 
+	const LocalVector<PrimitiveMeshSegment> segments = PrimitiveMeshSegment::create(radial_segments);
+
 	/* top hemisphere */
 	thisrow = 0;
 	prevrow = 0;
@@ -469,16 +502,9 @@ void CapsuleMesh::create_mesh_array(Array &p_arr, const float radius, const floa
 		}
 
 		for (i = 0; i <= radial_segments; i++) {
-			u = i;
-			u /= radial_segments;
-
-			if (i == radial_segments) {
-				x = 0.0;
-				z = 1.0;
-			} else {
-				x = -Math::sin(u * Math::TAU);
-				z = Math::cos(u * Math::TAU);
-			}
+			u = segments[i].u;
+			x = i == radial_segments ? 0.0f : -segments[i].sin;
+			z = segments[i].cos;
 
 			Vector3 p = Vector3(x * w, y, -z * w);
 			points.push_back(p * radius + Vector3(0.0, 0.5 * height - radius, 0.0));
@@ -516,16 +542,9 @@ void CapsuleMesh::create_mesh_array(Array &p_arr, const float radius, const floa
 		y = (0.5 * height - radius) - y;
 
 		for (i = 0; i <= radial_segments; i++) {
-			u = i;
-			u /= radial_segments;
-
-			if (i == radial_segments) {
-				x = 0.0;
-				z = 1.0;
-			} else {
-				x = -Math::sin(u * Math::TAU);
-				z = Math::cos(u * Math::TAU);
-			}
+			u = segments[i].u;
+			x = i == radial_segments ? 0.0f : -segments[i].sin;
+			z = segments[i].cos;
 
 			Vector3 p = Vector3(x * radius, y, -z * radius);
 			points.push_back(p);
@@ -568,16 +587,9 @@ void CapsuleMesh::create_mesh_array(Array &p_arr, const float radius, const floa
 		}
 
 		for (i = 0; i <= radial_segments; i++) {
-			u = i;
-			u /= radial_segments;
-
-			if (i == radial_segments) {
-				x = 0.0;
-				z = 1.0;
-			} else {
-				x = -Math::sin(u * Math::TAU);
-				z = Math::cos(u * Math::TAU);
-			}
+			u = segments[i].u;
+			x = i == radial_segments ? 0.0f : -segments[i].sin;
+			z = segments[i].cos;
 
 			Vector3 p = Vector3(x * w, y, -z * w);
 			points.push_back(p * radius + Vector3(0.0, -0.5 * height + radius, 0.0));
@@ -1117,6 +1129,7 @@ void CylinderMesh::create_mesh_array(Array &p_arr, float top_radius, float botto
 	thisrow = 0;
 	prevrow = 0;
 	const real_t side_normal_y = (bottom_radius - top_radius) / height;
+	const LocalVector<PrimitiveMeshSegment> segments = PrimitiveMeshSegment::create(radial_segments);
 	for (j = 0; j <= (rings + 1); j++) {
 		v = j;
 		v /= (rings + 1);
@@ -1128,16 +1141,9 @@ void CylinderMesh::create_mesh_array(Array &p_arr, float top_radius, float botto
 		y = (height * 0.5) - y;
 
 		for (i = 0; i <= radial_segments; i++) {
-			u = i;
-			u /= radial_segments;
-
-			if (i == radial_segments) {
-				x = 0.0;
-				z = 1.0;
-			} else {
-				x = Math::sin(u * Math::TAU);
-				z = Math::cos(u * Math::TAU);
-			}
+			u = segments[i].u;
+			x = segments[i].sin;
+			z = segments[i].cos;
 
 			Vector3 p = Vector3(x * radius, y, z * radius);
 			points.push_back(p);
@@ -1185,16 +1191,8 @@ void CylinderMesh::create_mesh_array(Array &p_arr, float top_radius, float botto
 		point++;
 
 		for (i = 0; i <= radial_segments; i++) {
-			float r = i;
-			r /= radial_segments;
-
-			if (i == radial_segments) {
-				x = 0.0;
-				z = 1.0;
-			} else {
-				x = Math::sin(r * Math::TAU);
-				z = Math::cos(r * Math::TAU);
-			}
+			x = segments[i].sin;
+			z = segments[i].cos;
 
 			u = ((x + 1.0) * 0.25);
 			v = 0.5 + ((z + 1.0) * 0.25);
@@ -1232,16 +1230,8 @@ void CylinderMesh::create_mesh_array(Array &p_arr, float top_radius, float botto
 		point++;
 
 		for (i = 0; i <= radial_segments; i++) {
-			float r = i;
-			r /= radial_segments;
-
-			if (i == radial_segments) {
-				x = 0.0;
-				z = 1.0;
-			} else {
-				x = Math::sin(r * Math::TAU);
-				z = Math::cos(r * Math::TAU);
-			}
+			x = segments[i].sin;
+			z = segments[i].cos;
 
 			u = 0.5 + ((x + 1.0) * 0.25);
 			v = 1.0 - ((z + 1.0) * 0.25);
@@ -2023,6 +2013,8 @@ void SphereMesh::create_mesh_array(Array &p_arr, float radius, float height, int
 	tangents.push_back(m_z); \
 	tangents.push_back(m_d);
 
+	const LocalVector<PrimitiveMeshSegment> segments = PrimitiveMeshSegment::create(radial_segments);
+
 	thisrow = 0;
 	prevrow = 0;
 	for (j = 0; j <= (rings + 1); j++) {
@@ -2039,16 +2031,9 @@ void SphereMesh::create_mesh_array(Array &p_arr, float radius, float height, int
 		}
 
 		for (i = 0; i <= radial_segments; i++) {
-			float u = i;
-			u /= radial_segments;
-
-			if (i == radial_segments) {
-				x = 0.0;
-				z = 1.0;
-			} else {
-				x = Math::sin(u * Math::TAU);
-				z = Math::cos(u * Math::TAU);
-			}
+			const float u = segments[i].u;
+			x = segments[i].sin;
+			z = segments[i].cos;
 
 			if (is_hemisphere && y < 0.0) {
 				points.push_back(Vector3(x * radius * w, 0.0, z * radius * w));
@@ -2254,6 +2239,14 @@ void TorusMesh::_create_mesh_array(Array &p_arr) const {
 
 	float height_v = radius * Math::TAU / (radius * Math::TAU + _uv2_padding);
 
+	// These are the same in every ring.
+	LocalVector<Vector2> segment_normals;
+	segment_normals.resize(MAX(ring_segments + 1, 0));
+	for (int j = 0; j <= ring_segments; j++) {
+		const float angj = float(j) / ring_segments * Math::TAU;
+		segment_normals[j] = (j == ring_segments) ? Vector2(-1.0, 0.0) : Vector2(-Math::cos(angj), Math::sin(angj));
+	}
+
 	for (int i = 0; i <= rings; i++) {
 		int prevrow = (i - 1) * (ring_segments + 1);
 		int thisrow = i * (ring_segments + 1);
@@ -2264,9 +2257,7 @@ void TorusMesh::_create_mesh_array(Array &p_arr) const {
 
 		for (int j = 0; j <= ring_segments; j++) {
 			float incj = float(j) / ring_segments;
-			float angj = incj * Math::TAU;
-
-			Vector2 normalj = (j == ring_segments) ? Vector2(-1.0, 0.0) : Vector2(-Math::cos(angj), Math::sin(angj));
+			const Vector2 &normalj = segment_normals[j];
 			Vector2 normalk = normalj * radius + Vector2(min_radius + radius, 0);
 
 			float offset_h = 0.5 * (1.0 - normalj.x) * delta_h;
