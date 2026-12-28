@@ -32,7 +32,6 @@
 
 #include "godot_constraint_3d.h"
 
-#include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/os/prefetch.h"
 
@@ -356,7 +355,7 @@ void GodotStep3D::step(GodotSpace3D *p_space, real_t p_delta) {
 	/* SETUP CONSTRAINTS / PROCESS COLLISIONS */
 
 	uint32_t total_constraint_count = all_constraints.size();
-	WorkerThreadPool::get_singleton()->run_template_group_task(this, &GodotStep3D::_setup_constraint, nullptr, total_constraint_count, SNAME("Physics3DConstraintSetup"));
+	setup_task.run(this, &GodotStep3D::_setup_constraint, total_constraint_count, SNAME("Physics3DConstraintSetup"));
 
 	{ //profile
 		profile_endtime = OS::get_singleton()->get_ticks_usec();
@@ -375,7 +374,7 @@ void GodotStep3D::step(GodotSpace3D *p_space, real_t p_delta) {
 
 	// WARNING: `_solve_island` modifies the constraint islands for optimization purpose,
 	// their content is not reliable after these calls and shouldn't be used anymore.
-	WorkerThreadPool::get_singleton()->run_template_group_task(this, &GodotStep3D::_solve_island, nullptr, island_count, SNAME("Physics3DConstraintSolveIslands"));
+	solve_task.run(this, &GodotStep3D::_solve_island, island_count, SNAME("Physics3DConstraintSolveIslands"));
 
 	{ //profile
 		profile_endtime = OS::get_singleton()->get_ticks_usec();
