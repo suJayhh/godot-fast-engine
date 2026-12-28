@@ -523,7 +523,13 @@ public:
 		}
 
 		call_level->prev = _call_stack;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+		GODOT_GCC_WARNING_PUSH_AND_IGNORE("-Wdangling-pointer") // False positive, as `exit_function()` removes it before the function ends.
+#endif
 		_call_stack = call_level;
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+		GODOT_GCC_WARNING_POP
+#endif
 		call_level->stack = p_stack;
 		call_level->instance = p_instance;
 		call_level->function = p_function;

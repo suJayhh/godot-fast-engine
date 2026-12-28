@@ -172,13 +172,13 @@ GDScriptInstance *GDScript::_create_instance(const Variant **p_args, int p_argco
 	_super_implicit_constructor(this, instance, r_error);
 	if (r_error.error != Callable::CallError::CALL_OK) {
 		String error_text = Variant::get_call_error_text(instance->owner, "@implicit_new", nullptr, 0, r_error);
-		instance->layout_id = nullptr;
-		instance->script = Ref<GDScript>();
-		instance->owner->set_script_instance(nullptr);
 		{
 			MutexLock lock(GDScriptLanguage::singleton->mutex);
 			instances.remove(&instance->script_instance_list);
 		}
+		instance->layout_id = nullptr;
+		instance->script = Ref<GDScript>();
+		instance->owner->set_script_instance(nullptr); // Frees the instance.
 		ERR_FAIL_V_MSG(nullptr, "Error constructing a GDScriptInstance: " + error_text);
 	}
 
@@ -191,13 +191,13 @@ GDScriptInstance *GDScript::_create_instance(const Variant **p_args, int p_argco
 		applicable_initializer->call(instance, p_args, p_argcount, r_error);
 		if (r_error.error != Callable::CallError::CALL_OK) {
 			String error_text = Variant::get_call_error_text(instance->owner, "_init", p_args, p_argcount, r_error);
-			instance->layout_id = nullptr;
-			instance->script = Ref<GDScript>();
-			instance->owner->set_script_instance(nullptr);
 			{
 				MutexLock lock(GDScriptLanguage::singleton->mutex);
 				instances.remove(&instance->script_instance_list);
 			}
+			instance->layout_id = nullptr;
+			instance->script = Ref<GDScript>();
+			instance->owner->set_script_instance(nullptr); // Frees the instance.
 			ERR_FAIL_V_MSG(nullptr, "Error constructing a GDScriptInstance: " + error_text);
 		}
 	}

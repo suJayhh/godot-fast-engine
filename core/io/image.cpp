@@ -38,6 +38,7 @@
 #include "core/math/math_funcs.h"
 #include "core/object/class_db.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/variant/dictionary.h"
 
 const char *Image::format_names[Image::FORMAT_MAX] = {
@@ -891,26 +892,42 @@ static void _scale_cubic(const uint8_t *__restrict p_src, uint8_t *__restrict p_
 	int height = p_src_height;
 	double xfac = (double)width / p_dst_width;
 	double yfac = (double)height / p_dst_height;
-	// coordinates of source points and coefficients
-	double ox, oy, dx, dy;
-	int ox1, oy1, ox2, oy2;
-	// destination pixel values
 	// width and height decreased by 1
 	int ymax = height - 1;
 	int xmax = width - 1;
-	// temporary pointer
+
+	// The offsets of the source pixels and their coefficients are the same in every row.
+	struct Column {
+		uint32_t offsets[4];
+		double coefficients[4];
+	};
+	LocalVector<Column> columns;
+	columns.resize_uninitialized(p_dst_width);
+	for (uint32_t x = 0; x < p_dst_width; x++) {
+		const double ox = (double)(x + 0.5) * xfac - 0.5;
+		const int ox1 = (int)ox;
+		const double dx = ox - (double)ox1;
+		for (int m = -1; m < 3; m++) {
+			columns[x].offsets[m + 1] = uint32_t(CLAMP(ox1 + m, 0, xmax)) * CC;
+			columns[x].coefficients[m + 1] = _bicubic_interp_kernel((double)m - dx);
+		}
+	}
 
 	for (uint32_t y = 0; y < p_dst_height; y++) {
 		// Y coordinates
-		oy = (double)(y + 0.5) * yfac - 0.5;
-		oy1 = (int)oy;
-		dy = oy - (double)oy1;
+		const double oy = (double)(y + 0.5) * yfac - 0.5;
+		const int oy1 = (int)oy;
+		const double dy = oy - (double)oy1;
+
+		const T *rows[4];
+		double row_coefficients[4];
+		for (int n = -1; n < 3; n++) {
+			rows[n + 1] = ((const T *)p_src) + uint32_t(CLAMP(oy1 + n, 0, ymax)) * p_src_width * CC;
+			row_coefficients[n + 1] = _bicubic_interp_kernel(dy - (double)n);
+		}
 
 		for (uint32_t x = 0; x < p_dst_width; x++) {
-			// X coordinates
-			ox = (double)(x + 0.5) * xfac - 0.5;
-			ox1 = (int)ox;
-			dx = ox - (double)ox1;
+			const Column &column = columns[x];
 
 			// initial pixel value
 
@@ -918,32 +935,14 @@ static void _scale_cubic(const uint8_t *__restrict p_src, uint8_t *__restrict p_
 
 			double color[CC] = {};
 
-			for (int n = -1; n < 3; n++) {
-				// get Y coefficient
-				[[maybe_unused]] double k1 = _bicubic_interp_kernel(dy - (double)n);
+			for (int n = 0; n < 4; n++) {
+				[[maybe_unused]] const double k1 = row_coefficients[n];
 
-				oy2 = oy1 + n;
-				if (oy2 < 0) {
-					oy2 = 0;
-				}
-				if (oy2 > ymax) {
-					oy2 = ymax;
-				}
-
-				for (int m = -1; m < 3; m++) {
-					// get X coefficient
-					[[maybe_unused]] double k2 = k1 * _bicubic_interp_kernel((double)m - dx);
-
-					ox2 = ox1 + m;
-					if (ox2 < 0) {
-						ox2 = 0;
-					}
-					if (ox2 > xmax) {
-						ox2 = xmax;
-					}
+				for (int m = 0; m < 4; m++) {
+					[[maybe_unused]] const double k2 = k1 * column.coefficients[m];
 
 					// get pixel of original image
-					const T *__restrict p = ((T *)p_src) + (oy2 * p_src_width + ox2) * CC;
+					const T *__restrict p = rows[n] + column.offsets[m];
 
 					for (int i = 0; i < CC; i++) {
 						if constexpr (sizeof(T) == 2 && TYPE == IMAGE_SCALING_FLOAT) { //half float
@@ -979,6 +978,26 @@ static void _scale_bilinear(const uint8_t *__restrict p_src, uint8_t *__restrict
 	constexpr uint32_t FRAC_HALF = (FRAC_LEN >> 1);
 	constexpr uint32_t FRAC_MASK = FRAC_LEN - 1;
 
+	// The horizontal positions are the same in every row.
+	struct Column {
+		uint32_t left;
+		uint32_t right;
+		uint32_t frac;
+	};
+	LocalVector<Column> columns;
+	columns.resize_uninitialized(p_dst_width);
+	for (uint32_t j = 0; j < p_dst_width; j++) {
+		uint32_t src_xofs_left_fp = (j + 0.5) * p_src_width * FRAC_LEN / p_dst_width;
+		uint32_t src_xofs_left = src_xofs_left_fp >= FRAC_HALF ? (src_xofs_left_fp - FRAC_HALF) >> FRAC_BITS : 0;
+		uint32_t src_xofs_right = (src_xofs_left_fp + FRAC_HALF) >> FRAC_BITS;
+		if (src_xofs_right >= p_src_width) {
+			src_xofs_right = p_src_width - 1;
+		}
+		uint32_t src_xofs_frac = src_xofs_left_fp & FRAC_MASK;
+		src_xofs_frac = src_xofs_frac >= FRAC_HALF ? src_xofs_frac - FRAC_HALF : src_xofs_frac + FRAC_HALF;
+		columns[j] = { src_xofs_left * CC, src_xofs_right * CC, src_xofs_frac };
+	}
+
 	for (uint32_t i = 0; i < p_dst_height; i++) {
 		// Add 0.5 in order to interpolate based on pixel center
 		uint32_t src_yofs_up_fp = (i + 0.5) * p_src_height * FRAC_LEN / p_dst_height;
@@ -996,17 +1015,9 @@ static void _scale_bilinear(const uint8_t *__restrict p_src, uint8_t *__restrict
 		uint32_t y_ofs_down = src_yofs_down * p_src_width * CC;
 
 		for (uint32_t j = 0; j < p_dst_width; j++) {
-			uint32_t src_xofs_left_fp = (j + 0.5) * p_src_width * FRAC_LEN / p_dst_width;
-			uint32_t src_xofs_left = src_xofs_left_fp >= FRAC_HALF ? (src_xofs_left_fp - FRAC_HALF) >> FRAC_BITS : 0;
-			uint32_t src_xofs_right = (src_xofs_left_fp + FRAC_HALF) >> FRAC_BITS;
-			if (src_xofs_right >= p_src_width) {
-				src_xofs_right = p_src_width - 1;
-			}
-			uint32_t src_xofs_frac = src_xofs_left_fp & FRAC_MASK;
-			src_xofs_frac = src_xofs_frac >= FRAC_HALF ? src_xofs_frac - FRAC_HALF : src_xofs_frac + FRAC_HALF;
-
-			src_xofs_left *= CC;
-			src_xofs_right *= CC;
+			const uint32_t src_xofs_left = columns[j].left;
+			const uint32_t src_xofs_right = columns[j].right;
+			const uint32_t src_xofs_frac = columns[j].frac;
 
 			for (uint32_t l = 0; l < CC; l++) {
 				if constexpr (sizeof(T) == 1) { //uint8
@@ -3054,6 +3065,34 @@ Rect2i Image::get_used_rect() const {
 
 	int minx = 0xFFFFFF, miny = 0xFFFFFFF;
 	int maxx = -1, maxy = -1;
+
+	if (format == FORMAT_RGBA8 || format == FORMAT_LA8) {
+		const int pixel_size = format == FORMAT_RGBA8 ? 4 : 2;
+		const uint8_t *alpha = data.ptr() + pixel_size - 1;
+		for (int j = 0; j < height; j++) {
+			int first = 0;
+			while (first < width && alpha[first * pixel_size] == 0) {
+				first++;
+			}
+			if (first < width) {
+				int last = width - 1;
+				while (alpha[last * pixel_size] == 0) {
+					last--;
+				}
+				minx = MIN(minx, first);
+				maxx = MAX(maxx, last);
+				miny = MIN(miny, j);
+				maxy = j;
+			}
+			alpha += width * pixel_size;
+		}
+
+		if (maxx == -1) {
+			return Rect2i();
+		}
+		return Rect2i(minx, miny, maxx - minx + 1, maxy - miny + 1);
+	}
+
 	for (int j = 0; j < height; j++) {
 		for (int i = 0; i < width; i++) {
 			if (!(get_pixel(i, j).a > 0)) {
@@ -3226,6 +3265,9 @@ void Image::blend_rect(const Ref<Image> &p_src, const Rect2i &p_src_rect, const 
 
 	Ref<Image> img = p_src;
 
+	uint8_t *dst_data_ptr = data.ptrw();
+	const uint8_t *src_data_ptr = img->data.ptr();
+
 	for (int i = 0; i < dest_rect.size.y; i++) {
 		for (int j = 0; j < dest_rect.size.x; j++) {
 			int src_x = src_rect.position.x + j;
@@ -3234,11 +3276,16 @@ void Image::blend_rect(const Ref<Image> &p_src, const Rect2i &p_src_rect, const 
 			int dst_x = dest_rect.position.x + j;
 			int dst_y = dest_rect.position.y + i;
 
-			Color sc = img->get_pixel(src_x, src_y);
+			const uint32_t src_ofs = src_y * img->width + src_x;
+			if (format == FORMAT_RGBA8 && src_data_ptr[src_ofs * 4 + 3] == 0) {
+				continue; // Avoids reading the whole color, as images often have a lot of empty space.
+			}
+
+			const Color sc = _get_color_at_ofs(src_data_ptr, src_ofs);
 			if (sc.a != 0) {
-				Color dc = get_pixel(dst_x, dst_y);
-				dc = dc.blend(sc);
-				set_pixel(dst_x, dst_y, dc);
+				const uint32_t dst_ofs = dst_y * width + dst_x;
+				const Color dc = _get_color_at_ofs(dst_data_ptr, dst_ofs);
+				_set_color_at_ofs(dst_data_ptr, dst_ofs, dc.blend(sc));
 			}
 		}
 	}
@@ -3267,6 +3314,9 @@ void Image::blend_rect_mask(const Ref<Image> &p_src, const Ref<Image> &p_mask, c
 	Ref<Image> img = p_src;
 	Ref<Image> msk = p_mask;
 
+	uint8_t *dst_data_ptr = data.ptrw();
+	const uint8_t *src_data_ptr = img->data.ptr();
+
 	for (int i = 0; i < dest_rect.size.y; i++) {
 		for (int j = 0; j < dest_rect.size.x; j++) {
 			int src_x = src_rect.position.x + j;
@@ -3279,11 +3329,16 @@ void Image::blend_rect_mask(const Ref<Image> &p_src, const Ref<Image> &p_mask, c
 				int dst_x = dest_rect.position.x + j;
 				int dst_y = dest_rect.position.y + i;
 
-				Color sc = img->get_pixel(src_x, src_y);
+				const uint32_t src_ofs = src_y * img->width + src_x;
+				if (format == FORMAT_RGBA8 && src_data_ptr[src_ofs * 4 + 3] == 0) {
+					continue; // Avoids reading the whole color, as images often have a lot of empty space.
+				}
+
+				const Color sc = _get_color_at_ofs(src_data_ptr, src_ofs);
 				if (sc.a != 0) {
-					Color dc = get_pixel(dst_x, dst_y);
-					dc = dc.blend(sc);
-					set_pixel(dst_x, dst_y, dc);
+					const uint32_t dst_ofs = dst_y * width + dst_x;
+					const Color dc = _get_color_at_ofs(dst_data_ptr, dst_ofs);
+					_set_color_at_ofs(dst_data_ptr, dst_ofs, dc.blend(sc));
 				}
 			}
 		}
@@ -3432,37 +3487,50 @@ _FORCE_INLINE_ uint16_t color_to_rgb565(Color p_col) {
 	return rgba;
 }
 
+// The values of 8-bit channels, since looking them up is a lot faster than dividing.
+struct ImageChannelValues {
+	float values[256] = {};
+
+	constexpr ImageChannelValues() {
+		for (int i = 0; i < 256; i++) {
+			values[i] = i / 255.0;
+		}
+	}
+};
+
+static constexpr ImageChannelValues channel_values;
+
 Color Image::_get_color_at_ofs(const uint8_t *ptr, uint32_t ofs) const {
 	switch (format) {
 		case FORMAT_L8: {
-			float l = ptr[ofs] / 255.0;
+			float l = channel_values.values[ptr[ofs]];
 			return Color(l, l, l, 1);
 		}
 		case FORMAT_LA8: {
-			float l = ptr[ofs * 2 + 0] / 255.0;
-			float a = ptr[ofs * 2 + 1] / 255.0;
+			float l = channel_values.values[ptr[ofs * 2 + 0]];
+			float a = channel_values.values[ptr[ofs * 2 + 1]];
 			return Color(l, l, l, a);
 		}
 		case FORMAT_R8: {
-			float r = ptr[ofs] / 255.0;
+			float r = channel_values.values[ptr[ofs]];
 			return Color(r, 0, 0, 1);
 		}
 		case FORMAT_RG8: {
-			float r = ptr[ofs * 2 + 0] / 255.0;
-			float g = ptr[ofs * 2 + 1] / 255.0;
+			float r = channel_values.values[ptr[ofs * 2 + 0]];
+			float g = channel_values.values[ptr[ofs * 2 + 1]];
 			return Color(r, g, 0, 1);
 		}
 		case FORMAT_RGB8: {
-			float r = ptr[ofs * 3 + 0] / 255.0;
-			float g = ptr[ofs * 3 + 1] / 255.0;
-			float b = ptr[ofs * 3 + 2] / 255.0;
+			float r = channel_values.values[ptr[ofs * 3 + 0]];
+			float g = channel_values.values[ptr[ofs * 3 + 1]];
+			float b = channel_values.values[ptr[ofs * 3 + 2]];
 			return Color(r, g, b, 1);
 		}
 		case FORMAT_RGBA8: {
-			float r = ptr[ofs * 4 + 0] / 255.0;
-			float g = ptr[ofs * 4 + 1] / 255.0;
-			float b = ptr[ofs * 4 + 2] / 255.0;
-			float a = ptr[ofs * 4 + 3] / 255.0;
+			float r = channel_values.values[ptr[ofs * 4 + 0]];
+			float g = channel_values.values[ptr[ofs * 4 + 1]];
+			float b = channel_values.values[ptr[ofs * 4 + 2]];
+			float a = channel_values.values[ptr[ofs * 4 + 3]];
 			return Color(r, g, b, a);
 		}
 		case FORMAT_RGBA4444: {

@@ -1237,19 +1237,13 @@ bool Viewport::_is_size_allocated() const {
 
 Rect2 Viewport::get_visible_rect() const {
 	ERR_READ_THREAD_GUARD_V(Rect2());
-	Rect2 r;
-
-	if (size == Size2()) {
-		r = Rect2(Point2(), DisplayServer::get_singleton()->window_get_size());
-	} else {
-		r = Rect2(Point2(), size);
-	}
 
 	if (size_2d_override != Size2()) {
-		r.size = size_2d_override;
+		return Rect2(Point2(), size_2d_override);
 	}
 
-	return r;
+	const Size2i visible_size = size == Size2i() ? DisplayServer::get_singleton()->window_get_size() : size;
+	return Rect2(0, 0, visible_size.x, visible_size.y);
 }
 
 void Viewport::canvas_parent_mark_dirty(Node *p_node) {

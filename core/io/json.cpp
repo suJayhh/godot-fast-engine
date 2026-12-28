@@ -34,6 +34,7 @@
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "core/variant/container_type_validate.h"
+#include "core/variant/variant_internal.h"
 
 const char *JSON::tk_name[TK_MAX] = {
 	"'{'",
@@ -619,7 +620,57 @@ Error JSON::_get_token(const char32_t *p_str, int &index, int p_len, Token &r_to
 	return ERR_PARSE_ERROR;
 }
 
-Error JSON::_parse_value(Variant &value, Token &token, const char32_t *p_str, int &index, int p_len, int &line, int p_depth, String &r_err_str) {
+// Objects in the same text usually have the same keys, so the most recent ones are kept to avoid creating them over and over.
+struct JSON::KeyCache {
+	static constexpr uint32_t SIZE = 64;
+	static constexpr int MAX_LENGTH = 32;
+
+	Variant keys[SIZE];
+	uint64_t shared = 0; // One bit per key.
+
+	// Returns null if there isn't a simple key at the given position, in which case nothing changes.
+	const Variant *read_key(const char32_t *p_str, int &r_index) {
+		if (p_str[r_index] != '"') {
+			return nullptr;
+		}
+
+		const char32_t *from = p_str + r_index + 1;
+		uint32_t hash = 0;
+		int length = 0;
+		while (from[length] != '"') {
+			// The rest is uncommon, so it's left to the function that reads tokens.
+			if (from[length] < 32 || from[length] > 126 || from[length] == '\\' || length == MAX_LENGTH) {
+				return nullptr;
+			}
+			hash = hash * 31 + from[length];
+			length++;
+		}
+		if (length == 0) {
+			return nullptr;
+		}
+		r_index += length + 2;
+
+		const uint32_t slot = (hash ^ (hash >> 8)) % SIZE;
+		const uint64_t shared_bit = uint64_t(1) << slot;
+		Variant &key = keys[slot];
+		if (key.get_type() == Variant::STRING) {
+			const String *string = VariantInternal::get_string(&key);
+			if (string->length() == length && memcmp(string->ptr(), from, length * sizeof(char32_t)) == 0) {
+				if (!(shared & shared_bit)) {
+					// Share the memory with names and with other texts, which makes it faster to compare them.
+					key = StringName(*string).get_string();
+					shared |= shared_bit;
+				}
+				return &key;
+			}
+		}
+		key = String::utf32_unchecked(Span<char32_t>(from, length));
+		shared &= ~shared_bit;
+		return &key;
+	}
+};
+
+Error JSON::_parse_value(Variant &value, Token &token, const char32_t *p_str, int &index, int p_len, int &line, int p_depth, KeyCache &r_keys, String &r_err_str) {
 	if (p_depth > Variant::MAX_RECURSION_DEPTH) {
 		r_err_str = "JSON structure is too deep";
 		return ERR_OUT_OF_MEMORY;
@@ -627,14 +678,14 @@ Error JSON::_parse_value(Variant &value, Token &token, const char32_t *p_str, in
 
 	if (token.type == TK_CURLY_BRACKET_OPEN) {
 		Dictionary d;
-		Error err = _parse_object(d, p_str, index, p_len, line, p_depth + 1, r_err_str);
+		Error err = _parse_object(d, p_str, index, p_len, line, p_depth + 1, r_keys, r_err_str);
 		if (err) {
 			return err;
 		}
 		value = d;
 	} else if (token.type == TK_BRACKET_OPEN) {
 		Array a;
-		Error err = _parse_array(a, p_str, index, p_len, line, p_depth + 1, r_err_str);
+		Error err = _parse_array(a, p_str, index, p_len, line, p_depth + 1, r_keys, r_err_str);
 		if (err) {
 			return err;
 		}
@@ -674,7 +725,7 @@ Error JSON::_parse_value(Variant &value, Token &token, const char32_t *p_str, in
 	return OK;
 }
 
-Error JSON::_parse_array(Array &array, const char32_t *p_str, int &index, int p_len, int &line, int p_depth, String &r_err_str) {
+Error JSON::_parse_array(Array &array, const char32_t *p_str, int &index, int p_len, int &line, int p_depth, KeyCache &r_keys, String &r_err_str) {
 	Token token;
 	bool need_comma = false;
 
@@ -699,7 +750,7 @@ Error JSON::_parse_array(Array &array, const char32_t *p_str, int &index, int p_
 		}
 
 		array.push_back(Variant());
-		err = _parse_value(array[array.size() - 1], token, p_str, index, p_len, line, p_depth, r_err_str);
+		err = _parse_value(array[array.size() - 1], token, p_str, index, p_len, line, p_depth, r_keys, r_err_str);
 		if (err) {
 			return err;
 		}
@@ -711,17 +762,38 @@ Error JSON::_parse_array(Array &array, const char32_t *p_str, int &index, int p_
 	return ERR_PARSE_ERROR;
 }
 
-Error JSON::_parse_object(Dictionary &object, const char32_t *p_str, int &index, int p_len, int &line, int p_depth, String &r_err_str) {
+Error JSON::_parse_object(Dictionary &object, const char32_t *p_str, int &index, int p_len, int &line, int p_depth, KeyCache &r_keys, String &r_err_str) {
 	bool at_key = true;
-	String key;
+	Variant uncommon_key;
+	const Variant *key = nullptr;
 	Token token;
 	bool need_comma = false;
 
 	while (index < p_len) {
 		if (at_key) {
+			key = nullptr;
+			if (!need_comma) {
+				while (p_str[index] <= 32 && p_str[index] != 0) {
+					if (p_str[index] == '\n') {
+						line++;
+					}
+					index++;
+				}
+				key = r_keys.read_key(p_str, index);
+			}
+
 			Error err = _get_token(p_str, index, p_len, token, line, r_err_str);
 			if (err != OK) {
 				return err;
+			}
+
+			if (key) {
+				if (token.type != TK_COLON) {
+					r_err_str = "Expected ':'";
+					return ERR_PARSE_ERROR;
+				}
+				at_key = false;
+				continue;
 			}
 
 			if (token.type == TK_CURLY_BRACKET_CLOSE) {
@@ -743,7 +815,8 @@ Error JSON::_parse_object(Dictionary &object, const char32_t *p_str, int &index,
 				return ERR_PARSE_ERROR;
 			}
 
-			key = std::move(token.string);
+			uncommon_key = std::move(token.string);
+			key = &uncommon_key;
 			err = _get_token(p_str, index, p_len, token, line, r_err_str);
 			if (err != OK) {
 				return err;
@@ -759,7 +832,7 @@ Error JSON::_parse_object(Dictionary &object, const char32_t *p_str, int &index,
 				return err;
 			}
 
-			err = _parse_value(object[key], token, p_str, index, p_len, line, p_depth, r_err_str);
+			err = _parse_value(object[*key], token, p_str, index, p_len, line, p_depth, r_keys, r_err_str);
 			if (err) {
 				return err;
 			}
@@ -790,7 +863,8 @@ Error JSON::_parse_string(const String &p_json, Variant &r_ret, String &r_err_st
 		return err;
 	}
 
-	err = _parse_value(r_ret, token, str, idx, len, r_err_line, 0, r_err_str);
+	KeyCache keys;
+	err = _parse_value(r_ret, token, str, idx, len, r_err_line, 0, keys, r_err_str);
 
 	// Check if EOF is reached
 	// or it's a type of the next token.

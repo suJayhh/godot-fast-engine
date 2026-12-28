@@ -581,7 +581,12 @@ Array Array::recursive_duplicate(bool p_deep, ResourceDeepDuplicateMode p_deep_s
 		new_arr.resize(element_count);
 		Variant *write = new_arr._p->array.ptrw();
 		for (int i = 0; i < element_count; i++) {
-			write[i] = get(i).recursive_duplicate(true, p_deep_subresources_mode, recursion_count);
+			const Variant &element = _p->array[i];
+			if (Variant::is_type_shared(element.get_type())) {
+				write[i] = Variant(element).recursive_duplicate(true, p_deep_subresources_mode, recursion_count);
+			} else {
+				write[i] = element;
+			}
 		}
 
 		// Variant::recursive_duplicate() may have created a remap cache by now.

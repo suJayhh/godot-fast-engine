@@ -1370,6 +1370,11 @@ void Variant::zero() {
 }
 
 void Variant::_clear_internal() {
+	if (type == OBJECT) { // The most common one.
+		_get_obj().unref();
+		return;
+	}
+
 	switch (type) {
 		case STRING: {
 			reinterpret_cast<String *>(_data._mem)->~String();
@@ -1418,9 +1423,6 @@ void Variant::_clear_internal() {
 		} break;
 		case NODE_PATH: {
 			reinterpret_cast<NodePath *>(_data._mem)->~NodePath();
-		} break;
-		case OBJECT: {
-			_get_obj().unref();
 		} break;
 		case RID: {
 			// Not much need probably.
@@ -2821,10 +2823,6 @@ Variant::Variant(const IPAddress &p_address) :
 	memnew_placement(_data._mem, String(p_address));
 }
 
-uint32_t Variant::hash() const {
-	return recursive_hash(0);
-}
-
 uint32_t Variant::recursive_hash(int recursion_count) const {
 	switch (type) {
 		case NIL: {
@@ -3416,17 +3414,14 @@ bool Variant::identity_compare(const Variant &p_variant) const {
 	}
 }
 
-bool StringLikeVariantComparator::compare(const Variant &p_lhs, const Variant &p_rhs) {
-	if (p_lhs.hash_compare(p_rhs)) {
-		return true;
-	}
+bool StringLikeVariantComparator::_compare(const Variant &p_lhs, const Variant &p_rhs) {
 	if (p_lhs.get_type() == Variant::STRING && p_rhs.get_type() == Variant::STRING_NAME) {
-		return *VariantInternal::get_string(&p_lhs) == *VariantInternal::get_string_name(&p_rhs);
+		return *VariantInternal::get_string(&p_lhs) == VariantInternal::get_string_name(&p_rhs)->get_string();
 	}
 	if (p_lhs.get_type() == Variant::STRING_NAME && p_rhs.get_type() == Variant::STRING) {
-		return *VariantInternal::get_string_name(&p_lhs) == *VariantInternal::get_string(&p_rhs);
+		return VariantInternal::get_string_name(&p_lhs)->get_string() == *VariantInternal::get_string(&p_rhs);
 	}
-	return false;
+	return p_lhs.hash_compare(p_rhs);
 }
 
 bool StringLikeVariantOrder::compare(const Variant &p_lhs, const Variant &p_rhs) {
@@ -3451,29 +3446,6 @@ bool StringLikeVariantOrder::compare(const Variant &p_lhs, const Variant &p_rhs)
 
 bool Variant::is_ref_counted() const {
 	return type == OBJECT && _get_obj().id.is_ref_counted();
-}
-
-bool Variant::is_type_shared(Variant::Type p_type) {
-	switch (p_type) {
-		case OBJECT:
-		case DICTIONARY:
-		case ARRAY:
-		// NOTE: Packed array constructors **do** copies (unlike `Array()` and `Dictionary()`),
-		// whereas they pass by reference when inside a `Variant`.
-		case PACKED_BYTE_ARRAY:
-		case PACKED_INT32_ARRAY:
-		case PACKED_INT64_ARRAY:
-		case PACKED_FLOAT32_ARRAY:
-		case PACKED_FLOAT64_ARRAY:
-		case PACKED_STRING_ARRAY:
-		case PACKED_VECTOR2_ARRAY:
-		case PACKED_VECTOR3_ARRAY:
-		case PACKED_COLOR_ARRAY:
-		case PACKED_VECTOR4_ARRAY:
-			return true;
-		default:
-			return false;
-	}
 }
 
 bool Variant::is_shared() const {
