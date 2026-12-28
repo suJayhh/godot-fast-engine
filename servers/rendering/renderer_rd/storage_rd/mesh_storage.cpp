@@ -249,6 +249,8 @@ void MeshStorage::mesh_free(RID p_rid) {
 			shadow_owner->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MESH);
 		}
 	}
+
+	MutexLock lock(mesh_surfaces_mutex);
 	mesh_owner.free(p_rid);
 }
 
@@ -500,9 +502,12 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 	s->material = new_surface.material;
 
-	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count + 1));
-	mesh->surfaces[mesh->surface_count] = s;
-	mesh->surface_count++;
+	{
+		MutexLock lock(mesh_surfaces_mutex);
+		mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count + 1));
+		mesh->surfaces[mesh->surface_count] = s;
+		mesh->surface_count++;
+	}
 
 	for (MeshInstance *mi : mesh->instances) {
 		_mesh_instance_add_surface(mi, mesh, mesh->surface_count - 1);
@@ -571,6 +576,12 @@ RSE::BlendShapeMode MeshStorage::mesh_get_blend_shape_mode(RID p_mesh) const {
 	return mesh->blend_shape_mode;
 }
 
+void MeshStorage::_mesh_surface_set_updated(Mesh *p_mesh, int p_surface) {
+	// The lock isn't kept for the update itself, as it may call user code if it has to wait for the GPU.
+	MutexLock lock(mesh_surfaces_mutex);
+	p_mesh->surfaces[p_surface]->updated = true;
+}
+
 void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
 	ERR_FAIL_COND(p_data.is_empty());
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
@@ -581,6 +592,7 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
+	_mesh_surface_set_updated(mesh, p_surface);
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
 }
 
@@ -594,6 +606,7 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
+	_mesh_surface_set_updated(mesh, p_surface);
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->attribute_buffer, p_offset, data_size, r);
 }
 
@@ -607,6 +620,7 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
+	_mesh_surface_set_updated(mesh, p_surface);
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->skin_buffer, p_offset, data_size, r);
 }
 
@@ -620,6 +634,7 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	uint64_t data_size = p_data.size();
 	const uint8_t *r = p_data.ptr();
 
+	_mesh_surface_set_updated(mesh, p_surface);
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->index_buffer, p_offset, data_size, r);
 }
 
@@ -642,51 +657,94 @@ RID MeshStorage::mesh_surface_get_material(RID p_mesh, int p_surface) const {
 }
 
 RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int p_surface) const {
-	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
-	ERR_FAIL_NULL_V(mesh, RenderingServerTypes::SurfaceData());
-	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RenderingServerTypes::SurfaceData());
-
-	Mesh::Surface &s = *mesh->surfaces[p_surface];
-
 	RenderingServerTypes::SurfaceData sd;
-	sd.format = s.format;
-	if (s.vertex_buffer.is_valid()) {
-		sd.vertex_data = RD::get_singleton()->buffer_get_data(s.vertex_buffer);
-		// When using an uncompressed buffer with normals, but without tangents, we have to trim the padding.
-		if (!(s.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (s.format & RSE::ARRAY_FORMAT_NORMAL) && !(s.format & RSE::ARRAY_FORMAT_TANGENT)) {
-			sd.vertex_data.resize(sd.vertex_data.size() - sizeof(uint16_t) * 2);
-		}
-	}
-	if (s.attribute_buffer.is_valid()) {
-		sd.attribute_data = RD::get_singleton()->buffer_get_data(s.attribute_buffer);
-	}
-	if (s.skin_buffer.is_valid()) {
-		sd.skin_data = RD::get_singleton()->buffer_get_data(s.skin_buffer);
-	}
-	sd.vertex_count = s.vertex_count;
-	sd.index_count = s.index_count;
-	sd.primitive = s.primitive;
-
-	if (sd.index_count) {
-		sd.index_data = RD::get_singleton()->buffer_get_data(s.index_buffer);
-	}
-	sd.aabb = s.aabb;
-	sd.uv_scale = s.uv_scale;
-	for (uint32_t i = 0; i < s.lod_count; i++) {
-		RenderingServerTypes::SurfaceData::LOD lod;
-		lod.edge_length = s.lods[i].edge_length;
-		lod.index_data = RD::get_singleton()->buffer_get_data(s.lods[i].index_buffer);
-		sd.lods.push_back(lod);
-	}
-
-	sd.bone_aabbs = s.bone_aabbs;
-	sd.mesh_to_skeleton_xform = s.mesh_to_skeleton_xform;
-
-	if (s.blend_shape_buffer.is_valid()) {
-		sd.blend_shape_data = RD::get_singleton()->buffer_get_data(s.blend_shape_buffer);
-	}
-
+	void *readback = mesh_get_surface_begin(p_mesh, p_surface, &sd);
+	mesh_get_surface_finish(readback, &sd);
 	return sd;
+}
+
+bool MeshStorage::mesh_try_get_surface(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData *r_surface) const {
+	RD::BufferReadback *readback = nullptr;
+	RenderingServerTypes::SurfaceData sd;
+	{
+		MutexLock lock(mesh_surfaces_mutex);
+
+		// Errors are printed by the render thread.
+		const Mesh *mesh = mesh_owner.owns(p_mesh) ? mesh_owner.get_or_null(p_mesh) : nullptr;
+		if (mesh == nullptr || p_surface < 0 || (uint32_t)p_surface >= mesh->surface_count || mesh->surfaces[p_surface]->updated) {
+			return false;
+		}
+
+		LocalVector<RD::BufferReadRegion> regions;
+		_mesh_surface_get_info(*mesh->surfaces[p_surface], sd, regions);
+		readback = RD::get_singleton()->buffer_readback_begin_if_unchanged(regions);
+	}
+
+	if (readback == nullptr) {
+		return false;
+	}
+
+	mesh_get_surface_finish(readback, &sd);
+	*r_surface = sd;
+	return true;
+}
+
+void *MeshStorage::mesh_get_surface_begin(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData *r_surface) const {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL_V(mesh, nullptr);
+	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, nullptr);
+
+	LocalVector<RD::BufferReadRegion> regions;
+	_mesh_surface_get_info(*mesh->surfaces[p_surface], *r_surface, regions);
+
+	return RD::get_singleton()->buffer_readback_begin(regions);
+}
+
+void MeshStorage::_mesh_surface_get_info(const Mesh::Surface &p_surface, RenderingServerTypes::SurfaceData &r_surface, LocalVector<RD::BufferReadRegion> &r_regions) {
+	r_surface.format = p_surface.format;
+	r_surface.vertex_count = p_surface.vertex_count;
+	r_surface.index_count = p_surface.index_count;
+	r_surface.primitive = p_surface.primitive;
+	r_surface.aabb = p_surface.aabb;
+	r_surface.uv_scale = p_surface.uv_scale;
+	r_surface.bone_aabbs = p_surface.bone_aabbs;
+	r_surface.mesh_to_skeleton_xform = p_surface.mesh_to_skeleton_xform;
+
+	// The order must be the same in `mesh_get_surface_finish()`.
+	r_regions.push_back({ p_surface.vertex_buffer });
+	r_regions.push_back({ p_surface.attribute_buffer });
+	r_regions.push_back({ p_surface.skin_buffer });
+	r_regions.push_back({ p_surface.index_buffer });
+	r_regions.push_back({ p_surface.blend_shape_buffer });
+	for (uint32_t i = 0; i < p_surface.lod_count; i++) {
+		RenderingServerTypes::SurfaceData::LOD lod;
+		lod.edge_length = p_surface.lods[i].edge_length;
+		r_surface.lods.push_back(lod);
+		r_regions.push_back({ p_surface.lods[i].index_buffer });
+	}
+}
+
+void MeshStorage::mesh_get_surface_finish(void *p_readback, RenderingServerTypes::SurfaceData *r_surface) const {
+	if (p_readback == nullptr) {
+		return;
+	}
+
+	LocalVector<Vector<uint8_t>> data = RD::get_singleton()->buffer_readback_finish(static_cast<RD::BufferReadback *>(p_readback));
+
+	RenderingServerTypes::SurfaceData &sd = *r_surface;
+	sd.vertex_data = data[0];
+	// When using an uncompressed buffer with normals, but without tangents, we have to trim the padding.
+	if (!sd.vertex_data.is_empty() && !(sd.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (sd.format & RSE::ARRAY_FORMAT_NORMAL) && !(sd.format & RSE::ARRAY_FORMAT_TANGENT)) {
+		data[0].clear(); // Avoid a copy.
+		sd.vertex_data.resize(sd.vertex_data.size() - sizeof(uint16_t) * 2);
+	}
+	sd.attribute_data = data[1];
+	sd.skin_data = data[2];
+	sd.index_data = data[3];
+	sd.blend_shape_data = data[4];
+	for (int i = 0; i < sd.lods.size(); i++) {
+		sd.lods.write[i].index_data = data[5 + i];
+	}
 }
 
 int MeshStorage::mesh_get_surface_count(RID p_mesh) const {
@@ -806,15 +864,19 @@ void MeshStorage::mesh_clear(RID p_mesh) {
 		_mesh_instance_clear(mi);
 	}
 
-	for (uint32_t i = 0; i < mesh->surface_count; i++) {
-		_mesh_surface_clear(mesh, i);
-	}
-	if (mesh->surfaces) {
-		memfree(mesh->surfaces);
+	{
+		MutexLock lock(mesh_surfaces_mutex);
+		for (uint32_t i = 0; i < mesh->surface_count; i++) {
+			_mesh_surface_clear(mesh, i);
+		}
+		if (mesh->surfaces) {
+			memfree(mesh->surfaces);
+		}
+
+		mesh->surfaces = nullptr;
+		mesh->surface_count = 0;
 	}
 
-	mesh->surfaces = nullptr;
-	mesh->surface_count = 0;
 	mesh->material_cache.clear();
 	mesh->has_bone_weights = false;
 	mesh->aabb = AABB();
@@ -837,13 +899,16 @@ void MeshStorage::mesh_surface_remove(RID p_mesh, int p_surface) {
 		_mesh_instance_remove_surface(mi, p_surface);
 	}
 
-	_mesh_surface_clear(mesh, p_surface);
+	{
+		MutexLock lock(mesh_surfaces_mutex);
+		_mesh_surface_clear(mesh, p_surface);
 
-	if ((uint32_t)p_surface < mesh->surface_count - 1) {
-		memmove(mesh->surfaces + p_surface, mesh->surfaces + p_surface + 1, sizeof(Mesh::Surface *) * (mesh->surface_count - (p_surface + 1)));
+		if ((uint32_t)p_surface < mesh->surface_count - 1) {
+			memmove(mesh->surfaces + p_surface, mesh->surfaces + p_surface + 1, sizeof(Mesh::Surface *) * (mesh->surface_count - (p_surface + 1)));
+		}
+		mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count - 1));
+		--mesh->surface_count;
 	}
-	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count - 1));
-	--mesh->surface_count;
 
 	mesh->material_cache.clear();
 

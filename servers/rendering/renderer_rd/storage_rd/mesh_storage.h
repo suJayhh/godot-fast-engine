@@ -206,6 +206,8 @@ private:
 			uint64_t particles_render_pass = 0;
 
 			RID uniform_set;
+
+			bool updated = false; // Whether a region was updated after adding the surface.
 		};
 
 		uint32_t blend_shape_count = 0;
@@ -234,6 +236,10 @@ private:
 	};
 
 	mutable RID_Owner<Mesh, true> mesh_owner;
+	// Needed in the render thread to add and remove the surfaces of a mesh, and in other threads to read them.
+	mutable BinaryMutex mesh_surfaces_mutex;
+
+	static void _mesh_surface_get_info(const Mesh::Surface &p_surface, RenderingServerTypes::SurfaceData &r_surface, LocalVector<RD::BufferReadRegion> &r_regions);
 
 	/* Mesh Instance API */
 
@@ -268,6 +274,7 @@ private:
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	const Mesh::Surface::Version *_mesh_surface_add_version(Mesh::Surface::VersionList &p_list, Mesh::Surface *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *p_instance_surface = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
+	void _mesh_surface_set_updated(Mesh *p_mesh, int p_surface);
 
 	void _mesh_instance_clear(MeshInstance *mi);
 	void _mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint32_t p_surface);
@@ -448,6 +455,9 @@ public:
 	virtual RID mesh_surface_get_material(RID p_mesh, int p_surface) const override;
 
 	virtual RenderingServerTypes::SurfaceData mesh_get_surface(RID p_mesh, int p_surface) const override;
+	virtual bool mesh_try_get_surface(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData *r_surface) const override;
+	virtual void *mesh_get_surface_begin(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData *r_surface) const override;
+	virtual void mesh_get_surface_finish(void *p_readback, RenderingServerTypes::SurfaceData *r_surface) const override;
 
 	virtual int mesh_get_surface_count(RID p_mesh) const override;
 

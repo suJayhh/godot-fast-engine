@@ -190,6 +190,16 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		// The operation that writes the initial data. Unlike the members above, these are never reset.
+		int32_t upload_worker_index = -1;
+		uint64_t upload_worker_operation = 0;
+		// The driver ID was given away, so writes can't be noticed.
+		bool shared_externally = false;
+
+		// Whether nothing but the initial data was ever written to the buffer.
+		bool has_only_initial_data() const {
+			return draw_tracker == nullptr && !shared_externally && !usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT) && !usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT);
+		}
 	};
 
 	Buffer *_get_buffer_from_owner(RID p_buffer);
@@ -269,7 +279,23 @@ public:
 	 */
 	Error buffer_update(RID p_buffer, uint32_t p_offset, uint32_t p_size, const void *p_data, bool p_skip_check = false);
 	Error buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_size);
-	Vector<uint8_t> buffer_get_data(RID p_buffer, uint32_t p_offset = 0, uint32_t p_size = 0); // This causes stall, only use to retrieve large buffers for saving.
+	Vector<uint8_t> buffer_get_data(RID p_buffer, uint32_t p_offset = 0, uint32_t p_size = 0); // This causes stall unless the buffer only has its initial data, only use to retrieve large buffers for saving.
+
+	struct BufferReadRegion {
+		RID buffer; // Nothing is read if it's null.
+		uint32_t offset = 0;
+		uint32_t size = 0; // 0 is the whole buffer.
+	};
+
+	struct BufferReadback;
+
+	// Reads several buffers with one stall at most. Each readback must be finished, which can be done in any thread and may have to wait for the GPU.
+	// If all of the buffers only have their initial data, the frames aren't flushed and finishing it copies them with the transfer queue.
+	BufferReadback *buffer_readback_begin(Span<BufferReadRegion> p_regions);
+	// Can be called from any thread, but returns null if a buffer may have been changed. The caller must ensure that the buffers aren't freed or updated during the call.
+	BufferReadback *buffer_readback_begin_if_unchanged(Span<BufferReadRegion> p_regions);
+	LocalVector<Vector<uint8_t>> buffer_readback_finish(BufferReadback *p_readback);
+
 	Error buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset = 0, uint32_t p_size = 0);
 	uint64_t buffer_get_device_address(RID p_buffer);
 	uint8_t *buffer_persistent_map_advance(RID p_buffer);
@@ -1832,6 +1858,19 @@ private:
 	BinaryMutex transfer_worker_pool_mutex;
 	BinaryMutex transfer_worker_pool_texture_barriers_mutex;
 	ConditionVariable transfer_worker_pool_condition;
+
+	// Readbacks bigger than this don't keep their staging buffer.
+	static constexpr uint64_t BUFFER_READBACK_KEEP_SIZE = 4 * 1024 * 1024;
+
+	BinaryMutex buffer_readbacks_mutex;
+	LocalVector<BufferReadback *> buffer_readbacks_available;
+	SafeNumeric<uint32_t> buffer_readbacks_in_transfer; // Buffers can't be freed or start to be changed until these are finished.
+	ConditionVariable buffer_readbacks_transferred;
+
+	BufferReadback *_buffer_readback_begin(Span<BufferReadRegion> p_regions, bool p_only_unchanged);
+	void _release_buffer_readback(BufferReadback *p_readback);
+	void _free_buffer_readbacks();
+	void _wait_for_buffer_upload(const Buffer &p_buffer);
 
 	TransferWorker *_acquire_transfer_worker(uint32_t p_transfer_size, uint32_t p_required_align, uint32_t &r_staging_offset);
 	void _release_transfer_worker(TransferWorker *p_transfer_worker);

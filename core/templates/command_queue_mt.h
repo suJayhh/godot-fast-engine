@@ -256,6 +256,11 @@ public:
 		_push_internal<CommandType, true>(p_instance, p_method, r_ret, std::forward<Args>(p_args)...);
 	}
 
+	// If not, everything that this thread has pushed was executed.
+	_FORCE_INLINE_ bool has_pending() const {
+		return pending.load();
+	}
+
 	_FORCE_INLINE_ void flush_if_pending() {
 		if (unlikely(pending.load())) {
 			_flush();

@@ -86,6 +86,15 @@ public:
 	virtual RID mesh_surface_get_material(RID p_mesh, int p_surface) const = 0;
 
 	virtual RenderingServerTypes::SurfaceData mesh_get_surface(RID p_mesh, int p_surface) const = 0;
+	// Does the same in two parts, so that the render thread doesn't have to wait for the data when another thread needs it.
+	// The first part returns what the second one needs, if anything. The second part can be called from any thread.
+	// If other threads don't have to wait for the render thread, `mesh_try_get_surface()` does everything and returns true.
+	virtual bool mesh_try_get_surface(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData *r_surface) const { return false; }
+	virtual void *mesh_get_surface_begin(RID p_mesh, int p_surface, RenderingServerTypes::SurfaceData *r_surface) const {
+		*r_surface = mesh_get_surface(p_mesh, p_surface);
+		return nullptr;
+	}
+	virtual void mesh_get_surface_finish(void *p_readback, RenderingServerTypes::SurfaceData *r_surface) const {}
 
 	virtual int mesh_get_surface_count(RID p_mesh) const = 0;
 

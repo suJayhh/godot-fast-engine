@@ -405,7 +405,25 @@ public:
 	FUNC3(mesh_surface_set_material, RID, int, RID)
 	FUNC2RC(RID, mesh_surface_get_material, RID, int)
 
-	FUNC2RC(RenderingServerTypes::SurfaceData, mesh_get_surface, RID, int)
+	virtual RenderingServerTypes::SurfaceData mesh_get_surface(RID p_mesh, int p_surface) const override {
+		if (Thread::get_caller_id() == server_thread) {
+			command_queue.flush_if_pending();
+			return RSG::mesh_storage->mesh_get_surface(p_mesh, p_surface);
+		}
+
+		RenderingServerTypes::SurfaceData surface;
+		if (!command_queue.has_pending() && RSG::mesh_storage->mesh_try_get_surface(p_mesh, p_surface, &surface)) {
+			return surface;
+		}
+
+		// The data isn't needed by the server thread, so only this one has to wait for it.
+		void *readback = nullptr;
+		command_queue.push_and_ret(RSG::mesh_storage, &RendererMeshStorage::mesh_get_surface_begin, &readback, p_mesh, p_surface, &surface);
+		SYNC_DEBUG
+		MAIN_THREAD_SYNC_CHECK
+		RSG::mesh_storage->mesh_get_surface_finish(readback, &surface);
+		return surface;
+	}
 
 	FUNC1RC(int, mesh_get_surface_count, RID)
 

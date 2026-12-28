@@ -442,6 +442,24 @@ TEST_CASE("[CommandQueue] Test Queue Lapping") {
 			ProjectSettings::get_singleton()->property_get_revert(COMMAND_QUEUE_SETTING));
 }
 
+TEST_CASE("[CommandQueue] Commands are pending until they were executed") {
+	SharedThreadState sts;
+	sts.init_threads();
+	CHECK_FALSE(sts.command_queue.has_pending());
+
+	sts.command_queue.push(&sts, &SharedThreadState::func1, Transform3D());
+	CHECK(sts.command_queue.has_pending());
+	CHECK(sts.func1_count == 0);
+
+	sts.message_count_to_read = -1;
+	sts.reader_threadwork.main_start_work();
+	sts.reader_threadwork.main_wait_for_done();
+	CHECK_FALSE(sts.command_queue.has_pending());
+	CHECK(sts.func1_count == 1);
+
+	sts.destroy_threads();
+}
+
 TEST_CASE("[CommandQueue] Test Parameter Passing Semantics") {
 	SharedThreadState sts;
 	sts.init_threads();

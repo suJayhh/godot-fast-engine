@@ -867,6 +867,8 @@ Error RenderingDevice::_buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data
 	{
 		MutexLock lock(transfer_worker->operations_mutex);
 		p_buffer->transfer_worker_operation = ++transfer_worker->operations_counter;
+		p_buffer->upload_worker_index = p_buffer->transfer_worker_index;
+		p_buffer->upload_worker_operation = p_buffer->transfer_worker_operation;
 	}
 
 	// Copy to the worker's staging buffer.
@@ -1298,49 +1300,200 @@ Error RenderingDevice::buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_
 
 Vector<uint8_t> RenderingDevice::buffer_get_data(RID p_buffer, uint32_t p_offset, uint32_t p_size) {
 	ERR_RENDER_THREAD_GUARD_V(Vector<uint8_t>());
+	ERR_FAIL_COND_V_MSG(p_buffer.is_null(), Vector<uint8_t>(), "Buffer is either invalid or this type of buffer can't be retrieved.");
 
-	Buffer *buffer = _get_buffer_from_owner(p_buffer);
-	if (!buffer) {
-		ERR_FAIL_V_MSG(Vector<uint8_t>(), "Buffer is either invalid or this type of buffer can't be retrieved.");
-	}
-
-	// Size of buffer to retrieve.
-	if (!p_size) {
-		p_size = buffer->size;
-	} else {
-		ERR_FAIL_COND_V_MSG(p_size + p_offset > buffer->size, Vector<uint8_t>(),
-				"Size is larger than the buffer.");
-	}
-
-	_check_transfer_worker_buffer(buffer);
-
-	RDD::BufferID tmp_buffer = driver->buffer_create(buffer->size, RDD::BUFFER_USAGE_TRANSFER_TO_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
-	ERR_FAIL_COND_V(!tmp_buffer, Vector<uint8_t>());
-
-	RDD::BufferCopyRegion region;
-	region.src_offset = p_offset;
+	BufferReadRegion region;
+	region.buffer = p_buffer;
+	region.offset = p_offset;
 	region.size = p_size;
 
-	draw_graph.add_buffer_get_data(buffer->driver_id, buffer->draw_tracker, tmp_buffer, region);
+	BufferReadback *readback = buffer_readback_begin(Span<BufferReadRegion>(&region, 1));
+	ERR_FAIL_NULL_V(readback, Vector<uint8_t>());
 
-	// Flush everything so memory can be safely mapped.
-	_flush_and_stall_for_all_frames();
+	return buffer_readback_finish(readback)[0];
+}
 
-	uint8_t *buffer_mem = driver->buffer_map(tmp_buffer);
-	ERR_FAIL_NULL_V(buffer_mem, Vector<uint8_t>());
+struct RenderingDevice::BufferReadback {
+	RDD::CommandPoolID command_pool;
+	RDD::CommandBufferID command_buffer;
+	RDD::FenceID fence;
+	RDD::BufferID staging_buffer;
+	uint64_t staging_buffer_size = 0;
+	uint64_t size = 0;
+	bool needs_transfer = false; // The data has to be copied when finishing it.
+	LocalVector<Buffer> buffers; // Copies, as the originals may be freed in the meantime.
+	LocalVector<RDD::BufferCopyRegion> regions;
+};
 
-	Vector<uint8_t> buffer_data;
-	{
-		buffer_data.resize(p_size);
-		uint8_t *w = buffer_data.ptrw();
-		memcpy(w, buffer_mem, p_size);
+RenderingDevice::BufferReadback *RenderingDevice::buffer_readback_begin(Span<BufferReadRegion> p_regions) {
+	ERR_RENDER_THREAD_GUARD_V(nullptr);
+	return _buffer_readback_begin(p_regions, false);
+}
+
+RenderingDevice::BufferReadback *RenderingDevice::buffer_readback_begin_if_unchanged(Span<BufferReadRegion> p_regions) {
+	return _buffer_readback_begin(p_regions, true);
+}
+
+RenderingDevice::BufferReadback *RenderingDevice::_buffer_readback_begin(Span<BufferReadRegion> p_regions, bool p_only_unchanged) {
+	LocalVector<Buffer *> buffers;
+	LocalVector<RDD::BufferCopyRegion> regions;
+	uint64_t size = 0;
+	bool only_initial_data = true;
+	for (const BufferReadRegion &read_region : p_regions) {
+		RDD::BufferCopyRegion region;
+		Buffer *buffer = nullptr;
+		if (read_region.buffer.is_valid()) {
+			buffer = _get_buffer_from_owner(read_region.buffer);
+			ERR_FAIL_NULL_V_MSG(buffer, nullptr, "Buffer is either invalid or this type of buffer can't be retrieved.");
+			ERR_FAIL_COND_V_MSG(uint64_t(read_region.offset) + read_region.size > buffer->size, nullptr, "Size is larger than the buffer.");
+
+			const uint64_t required_align = 32;
+			region.src_offset = read_region.offset;
+			region.dst_offset = size;
+			region.size = read_region.size > 0 ? read_region.size : (buffer->size - read_region.offset);
+			size += STEPIFY(region.size, required_align);
+			only_initial_data = only_initial_data && buffer->has_only_initial_data();
+		}
+
+		buffers.push_back(buffer);
+		regions.push_back(region);
 	}
 
-	driver->buffer_unmap(tmp_buffer);
+	if (p_only_unchanged && !only_initial_data) {
+		return nullptr;
+	}
 
-	driver->buffer_free(tmp_buffer);
+	BufferReadback *readback = nullptr;
+	{
+		MutexLock lock(buffer_readbacks_mutex);
+		if (!buffer_readbacks_available.is_empty()) {
+			readback = buffer_readbacks_available[buffer_readbacks_available.size() - 1];
+			buffer_readbacks_available.resize(buffer_readbacks_available.size() - 1);
+		}
+	}
 
-	return buffer_data;
+	if (readback == nullptr) {
+		readback = memnew(BufferReadback);
+		readback->fence = driver->fence_create();
+		readback->command_pool = driver->command_pool_create(transfer_queue_family, RDD::COMMAND_BUFFER_TYPE_PRIMARY);
+		readback->command_buffer = driver->command_buffer_create(readback->command_pool);
+	}
+
+	readback->regions = regions;
+	readback->size = size;
+
+	if (size > readback->staging_buffer_size) {
+		if (readback->staging_buffer) {
+			driver->buffer_free(readback->staging_buffer);
+		}
+
+		readback->staging_buffer_size = size <= BUFFER_READBACK_KEEP_SIZE ? Math::next_power_of_2(uint32_t(size)) : size;
+		readback->staging_buffer = driver->buffer_create(readback->staging_buffer_size, RDD::BUFFER_USAGE_TRANSFER_TO_BIT, RDD::MEMORY_ALLOCATION_TYPE_CPU, frames_drawn);
+		if (!readback->staging_buffer) {
+			readback->staging_buffer_size = 0;
+			_release_buffer_readback(readback);
+			ERR_FAIL_V_MSG(nullptr, "Can't create the staging buffer for reading buffers.");
+		}
+	}
+
+	if (size == 0) {
+		return readback;
+	}
+
+	if (only_initial_data) {
+		// Neither the frames that are being drawn nor the current one change these buffers, so there's no need to wait for them.
+		for (const Buffer *buffer : buffers) {
+			readback->buffers.push_back(buffer != nullptr ? *buffer : Buffer());
+		}
+		readback->needs_transfer = true;
+		buffer_readbacks_in_transfer.increment();
+	} else {
+		for (uint32_t i = 0; i < buffers.size(); i++) {
+			if (regions[i].size > 0) {
+				_check_transfer_worker_buffer(buffers[i]);
+				draw_graph.add_buffer_get_data(buffers[i]->driver_id, buffers[i]->draw_tracker, readback->staging_buffer, regions[i]);
+			}
+		}
+
+		// Flush everything so memory can be safely mapped.
+		_flush_and_stall_for_all_frames();
+	}
+
+	return readback;
+}
+
+LocalVector<Vector<uint8_t>> RenderingDevice::buffer_readback_finish(BufferReadback *p_readback) {
+	LocalVector<Vector<uint8_t>> data;
+	ERR_FAIL_NULL_V(p_readback, data);
+	data.resize(p_readback->regions.size());
+
+	if (p_readback->needs_transfer) {
+		for (const Buffer &buffer : p_readback->buffers) {
+			_wait_for_buffer_upload(buffer);
+		}
+
+		driver->command_buffer_begin(p_readback->command_buffer);
+		for (uint32_t i = 0; i < p_readback->regions.size(); i++) {
+			if (p_readback->regions[i].size > 0) {
+				driver->command_copy_buffer(p_readback->command_buffer, p_readback->buffers[i].driver_id, p_readback->staging_buffer, p_readback->regions[i]);
+			}
+		}
+		driver->command_buffer_end(p_readback->command_buffer);
+
+		driver->command_queue_execute_and_present(transfer_queue, {}, p_readback->command_buffer, {}, p_readback->fence, {});
+		driver->fence_wait(p_readback->fence);
+		driver->command_pool_reset(p_readback->command_pool);
+
+		p_readback->needs_transfer = false;
+		p_readback->buffers.clear();
+
+		{
+			MutexLock lock(buffer_readbacks_mutex);
+			buffer_readbacks_in_transfer.decrement();
+		}
+		buffer_readbacks_transferred.notify_all();
+	}
+
+	if (p_readback->size > 0) {
+		const uint8_t *staging_data = driver->buffer_map(p_readback->staging_buffer);
+		if (staging_data != nullptr) {
+			for (uint32_t i = 0; i < data.size(); i++) {
+				const RDD::BufferCopyRegion &region = p_readback->regions[i];
+				data[i].resize(region.size);
+				memcpy(data[i].ptrw(), staging_data + region.dst_offset, region.size);
+			}
+			driver->buffer_unmap(p_readback->staging_buffer);
+		}
+	}
+
+	_release_buffer_readback(p_readback);
+
+	return data;
+}
+
+void RenderingDevice::_release_buffer_readback(BufferReadback *p_readback) {
+	if (p_readback->staging_buffer_size > BUFFER_READBACK_KEEP_SIZE) {
+		driver->buffer_free(p_readback->staging_buffer);
+		p_readback->staging_buffer = RDD::BufferID();
+		p_readback->staging_buffer_size = 0;
+	}
+
+	MutexLock lock(buffer_readbacks_mutex);
+	buffer_readbacks_available.push_back(p_readback);
+}
+
+void RenderingDevice::_free_buffer_readbacks() {
+	MutexLock lock(buffer_readbacks_mutex);
+	for (BufferReadback *readback : buffer_readbacks_available) {
+		if (readback->staging_buffer) {
+			driver->buffer_free(readback->staging_buffer);
+		}
+		driver->fence_free(readback->fence);
+		driver->command_pool_free(readback->command_pool);
+		memdelete(readback);
+	}
+
+	buffer_readbacks_available.clear();
 }
 
 Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset, uint32_t p_size) {
@@ -7387,6 +7540,30 @@ void RenderingDevice::_flush_barriers_for_transfer_worker(TransferWorker *p_tran
 	}
 }
 
+void RenderingDevice::_wait_for_buffer_upload(const Buffer &p_buffer) {
+	if (p_buffer.upload_worker_index < 0) {
+		return;
+	}
+
+	TransferWorker *transfer_worker = transfer_worker_pool[p_buffer.upload_worker_index];
+	MutexLock worker_lock(transfer_worker->thread_mutex);
+	{
+		MutexLock lock(transfer_worker->operations_mutex);
+		if (transfer_worker->operations_processed >= p_buffer.upload_worker_operation) {
+			return;
+		}
+	}
+
+	if (transfer_worker->recording) {
+		_end_transfer_worker(transfer_worker);
+		_submit_transfer_worker(transfer_worker);
+	}
+
+	if (transfer_worker->submitted) {
+		_wait_for_transfer_worker(transfer_worker);
+	}
+}
+
 void RenderingDevice::_check_transfer_worker_operation(uint32_t p_transfer_worker_index, uint64_t p_transfer_worker_operation) {
 	TransferWorker *transfer_worker = transfer_worker_pool[p_transfer_worker_index];
 	MutexLock lock(transfer_worker->operations_mutex);
@@ -7566,6 +7743,14 @@ bool RenderingDevice::_buffer_make_mutable(Buffer *p_buffer, RID p_buffer_id) {
 		// Buffer already has a tracker.
 		return false;
 	} else {
+		if (buffer_readbacks_in_transfer.get() > 0) {
+			// Another thread may be copying the initial data.
+			MutexLock lock(buffer_readbacks_mutex);
+			while (buffer_readbacks_in_transfer.get() > 0) {
+				buffer_readbacks_transferred.wait(lock);
+			}
+		}
+
 		// Create a tracker for the buffer and make all its dependencies mutable.
 		p_buffer->draw_tracker = RDG::resource_tracker_create();
 		p_buffer->draw_tracker->buffer_driver_id = p_buffer->driver_id;
@@ -8079,7 +8264,8 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 	}
 
 	// Buffers.
-	while (frames[p_frame].buffers_to_dispose_of.front()) {
+	// Another thread may still have to copy some of them to finish a readback. They are freed the next time then.
+	while (buffer_readbacks_in_transfer.get() == 0 && frames[p_frame].buffers_to_dispose_of.front()) {
 		Buffer &buffer = frames[p_frame].buffers_to_dispose_of.front()->get();
 		driver->buffer_free(buffer.driver_id);
 		buffer_memory -= buffer.size;
@@ -8832,6 +9018,7 @@ uint64_t RenderingDevice::get_driver_resource(DriverResource p_resource, RID p_r
 			}
 			ERR_FAIL_NULL_V(buffer, 0);
 
+			buffer->shared_externally = true;
 			driver_id = buffer->driver_id.id;
 		} break;
 		case DRIVER_RESOURCE_COMPUTE_PIPELINE: {
@@ -8998,6 +9185,7 @@ void RenderingDevice::finalize() {
 
 	// Erase the transfer workers after all resources have been freed.
 	_free_transfer_workers();
+	_free_buffer_readbacks();
 
 	// Free everything pending.
 	for (uint32_t i = 0; i < frames.size(); i++) {
