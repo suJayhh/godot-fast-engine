@@ -2092,6 +2092,28 @@ Ref<Script> GDScriptInstance::get_script() const {
 	return script;
 }
 
+bool GDScriptInstance::has_script(const Object *p_object, const Script *p_script) {
+	const ScriptInstance *script_instance = p_object->get_script_instance();
+	if (!script_instance) {
+		return false;
+	}
+
+	if (script_instance->get_layout_id_ptr()) {
+		// Only instances of this class have it. There's no need to reference each of the scripts.
+		const GDScript *check = static_cast<const GDScriptInstance *>(script_instance)->script.ptr();
+		while (check && check != p_script) {
+			check = check->base.ptr();
+		}
+		return check != nullptr;
+	}
+
+	Ref<Script> check = script_instance->get_script();
+	while (check.is_valid() && check != p_script) {
+		check = check->get_base_script();
+	}
+	return check.is_valid();
+}
+
 ScriptLanguage *GDScriptInstance::get_language() {
 	return GDScriptLanguage::get_singleton();
 }

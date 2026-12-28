@@ -2091,18 +2091,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 							OPCODE_BREAK;
 						}
 
-						Script *src_type = scr_inst->get_script().ptr();
-						bool valid = false;
-
-						while (src_type) {
-							if (src_type == base_type) {
-								valid = true;
-								break;
-							}
-							src_type = src_type->get_base_script().ptr();
-						}
-
-						if (!valid) {
+						if (!GDScriptInstance::has_script(val_obj, base_type)) {
 							err_text = "Trying to assign value of type '" + val_obj->get_script_instance()->get_script()->get_path().get_file() +
 									"' to a variable of type '" + base_type->get_path().get_file() + "'.";
 							OPCODE_BREAK;
@@ -3491,18 +3480,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						OPCODE_BREAK;
 					}
 
-					Script *ret_type = ret_obj->get_script_instance()->get_script().ptr();
-					bool valid = false;
-
-					while (ret_type) {
-						if (ret_type == base_type) {
-							valid = true;
-							break;
-						}
-						ret_type = ret_type->get_base_script().ptr();
-					}
-
-					if (!valid) {
+					if (!GDScriptInstance::has_script(ret_obj, base_type)) {
 #ifdef DEBUG_ENABLED
 						err_text = vformat(R"(Trying to return a value of type "%s" from a function whose return type is "%s".)",
 								_get_var_type(r), GDScript::debug_get_script_name(Ref<GDScript>(base_type)));

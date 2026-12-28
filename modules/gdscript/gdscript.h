@@ -409,6 +409,11 @@ public:
 
 	virtual Ref<Script> get_script() const;
 
+	virtual bool use_layout_id() const { return script->_use_layout(); }
+
+	// Whether the script of an object is the given one or inherits from it, which can be in any language.
+	static bool has_script(const Object *p_object, const Script *p_script);
+
 	virtual ScriptLanguage *get_language();
 
 	void set_path(const String &p_path);
