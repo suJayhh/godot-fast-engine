@@ -202,7 +202,7 @@ private:
 	RID cluster_render_buffer; // Used for creating.
 	RID cluster_buffer; // Used for rendering.
 	RID element_buffer; // Used for storing, to hint element touches far plane or near plane.
-	uint32_t cluster_render_buffer_size = 0;
+	uint32_t cluster_render_buffer_elements = 0; // How many elements fit in the buffer, it grows when needed.
 	uint32_t cluster_buffer_size = 0;
 	bool cluster_buffer_used[ELEMENT_TYPE_MAX] = {}; // The types that aren't empty in the cluster buffer.
 
@@ -212,6 +212,7 @@ private:
 	// Persistent data.
 
 	void _clear();
+	void _reserve_render_buffer(uint32_t p_elements);
 
 	struct StateUniform {
 		float projection[16];

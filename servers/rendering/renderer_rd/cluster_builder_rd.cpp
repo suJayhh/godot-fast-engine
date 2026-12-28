@@ -265,10 +265,13 @@ void ClusterBuilderRD::_clear() {
 	}
 
 	RD::get_singleton()->free_rid(cluster_buffer);
-	RD::get_singleton()->free_rid(cluster_render_buffer);
+	if (cluster_render_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(cluster_render_buffer);
+	}
 	RD::get_singleton()->free_rid(element_buffer);
 	cluster_buffer = RID();
 	cluster_render_buffer = RID();
+	cluster_render_buffer_elements = 0;
 	element_buffer = RID();
 
 	memfree(render_elements);
@@ -305,12 +308,6 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID 
 
 	render_element_max = max_elements_by_type * ELEMENT_TYPE_MAX;
 
-	uint32_t element_tag_bits_size = render_element_max / 32;
-	uint32_t element_tag_depth_bits_size = render_element_max;
-
-	cluster_render_buffer_size = cluster_screen_size.x * cluster_screen_size.y * (element_tag_bits_size + element_tag_depth_bits_size) * 4; // Tag bits (element was used) and tag depth (depth range in which it was used).
-
-	cluster_render_buffer = RD::get_singleton()->storage_buffer_create(cluster_render_buffer_size);
 	cluster_buffer = RD::get_singleton()->storage_buffer_create(cluster_buffer_size);
 	for (bool &used : cluster_buffer_used) {
 		used = true; // It isn't cleared yet.
@@ -327,6 +324,64 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID 
 	} else {
 		framebuffer = RD::get_singleton()->framebuffer_create_empty(p_screen_size / div_value);
 	}
+
+	if (p_color_buffer.is_valid()) {
+		Vector<RD::Uniform> uniforms;
+		{
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			u.binding = 1;
+			u.append_id(cluster_buffer);
+			uniforms.push_back(u);
+		}
+		{
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			u.binding = 2;
+			u.append_id(p_color_buffer);
+			uniforms.push_back(u);
+		}
+
+		{
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+			u.binding = 3;
+			u.append_id(p_depth_buffer);
+			uniforms.push_back(u);
+		}
+		{
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_SAMPLER;
+			u.binding = 4;
+			u.append_id(p_depth_buffer_sampler);
+			uniforms.push_back(u);
+		}
+
+		debug_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shared->cluster_debug.shader, 0);
+	} else {
+		debug_uniform_set = RID();
+	}
+}
+
+void ClusterBuilderRD::_reserve_render_buffer(uint32_t p_elements) {
+	if (p_elements <= cluster_render_buffer_elements) {
+		return;
+	}
+
+	// The buffer has data for each element in each cluster, so it would be very large if there was always space for the maximum
+	// of elements. Its content is only used while baking, so it doesn't have to be kept.
+	if (cluster_render_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(cluster_render_buffer); // Uniform sets get freed as dependencies.
+	}
+
+	// Always a multiple of 32, like the maximum.
+	cluster_render_buffer_elements = MIN(Math::next_power_of_2(MAX(p_elements, 32U)), render_element_max);
+
+	const uint32_t element_tag_bits_size = cluster_render_buffer_elements / 32;
+	const uint32_t element_tag_depth_bits_size = cluster_render_buffer_elements;
+
+	// Tag bits (element was used) and tag depth (depth range in which it was used).
+	cluster_render_buffer = RD::get_singleton()->storage_buffer_create(cluster_screen_size.x * cluster_screen_size.y * (element_tag_bits_size + element_tag_depth_bits_size) * 4);
 
 	{
 		Vector<RD::Uniform> uniforms;
@@ -382,43 +437,6 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID 
 
 		cluster_store_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shared->cluster_store.shader, 0);
 	}
-
-	if (p_color_buffer.is_valid()) {
-		Vector<RD::Uniform> uniforms;
-		{
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-			u.binding = 1;
-			u.append_id(cluster_buffer);
-			uniforms.push_back(u);
-		}
-		{
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-			u.binding = 2;
-			u.append_id(p_color_buffer);
-			uniforms.push_back(u);
-		}
-
-		{
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-			u.binding = 3;
-			u.append_id(p_depth_buffer);
-			uniforms.push_back(u);
-		}
-		{
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_SAMPLER;
-			u.binding = 4;
-			u.append_id(p_depth_buffer_sampler);
-			uniforms.push_back(u);
-		}
-
-		debug_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shared->cluster_debug.shader, 0);
-	} else {
-		debug_uniform_set = RID();
-	}
 }
 
 void ClusterBuilderRD::begin(const Transform3D &p_view_transform, const Projection &p_cam_projection, bool p_flip_y) {
@@ -465,7 +483,9 @@ void ClusterBuilderRD::bake_cluster() {
 	}
 
 	if (render_element_count > 0) {
-		// Clear render buffer. Its size is for the maximum of elements, but only the space for the current ones is used.
+		_reserve_render_buffer(render_element_count);
+
+		// Clear render buffer. It can have space for more elements, but only the space for the current ones is used.
 		const uint32_t element_tag_bits_size = Math::division_round_up(render_element_count, 32U);
 		const uint32_t cluster_render_data_size = element_tag_bits_size + render_element_count;
 		RD::get_singleton()->buffer_clear(cluster_render_buffer, 0, cluster_screen_size.x * cluster_screen_size.y * cluster_render_data_size * 4);
