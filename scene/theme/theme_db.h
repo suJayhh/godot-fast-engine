@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/object/ref_counted.h"
+#include "core/templates/local_vector.h"
 #include "scene/resources/theme.h"
 
 #include <functional>
@@ -132,19 +133,20 @@ private:
 
 	struct SharedItemKey {
 		const ThemeContext *context = nullptr;
+		uint64_t owner_themes = 0;
 		const void *theme_type = nullptr;
 		const void *type_variation = nullptr;
 		const void *item_name = nullptr;
 		Theme::DataType data_type = Theme::DATA_TYPE_MAX;
 
 		_FORCE_INLINE_ bool operator==(const SharedItemKey &p_key) const {
-			return item_name == p_key.item_name && theme_type == p_key.theme_type && type_variation == p_key.type_variation && context == p_key.context && data_type == p_key.data_type;
+			return item_name == p_key.item_name && theme_type == p_key.theme_type && type_variation == p_key.type_variation && context == p_key.context && owner_themes == p_key.owner_themes && data_type == p_key.data_type;
 		}
 		static _FORCE_INLINE_ uint32_t hash(const SharedItemKey &p_key) {
 			uint64_t h = uint64_t(uintptr_t(p_key.item_name));
 			h = h * 0x9E3779B97F4A7C15 + uint64_t(uintptr_t(p_key.theme_type));
 			h = h * 0x9E3779B97F4A7C15 + uint64_t(uintptr_t(p_key.type_variation));
-			h = h * 0x9E3779B97F4A7C15 + uint64_t(uintptr_t(p_key.context)) + uint64_t(p_key.data_type);
+			h = h * 0x9E3779B97F4A7C15 + uint64_t(uintptr_t(p_key.context)) + p_key.owner_themes * uint64_t(Theme::DATA_TYPE_MAX) + uint64_t(p_key.data_type);
 			return hash_one_uint64(h);
 		}
 	};
@@ -159,6 +161,16 @@ private:
 
 	HashMap<SharedItemKey, SharedItem, SharedItemKey> shared_items;
 	uint64_t shared_items_modification_count = 0;
+
+	// Themes of the owner nodes, from the closest one, and their identifier. An identifier is never used again for other themes.
+	struct OwnerThemes {
+		LocalVector<const Theme *> themes;
+		uint64_t id = 0;
+	};
+	LocalVector<OwnerThemes> owner_themes_ids;
+	uint64_t last_owner_themes_id = 0;
+
+	void _check_shared_items();
 
 protected:
 	static void _bind_methods();
@@ -210,8 +222,10 @@ public:
 	void bind_class_external_item(Theme::DataType p_data_type, const StringName &p_class_name, const StringName &p_prop_name, const StringName &p_item_name, const StringName &p_type_name, ThemeItemSetter p_setter);
 	void update_class_instance_items(Node *p_instance);
 
-	const Variant *get_shared_theme_item(const ThemeContext *p_context, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
-	const Variant *add_shared_theme_item(const ThemeContext *p_context, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value);
+	void clear_shared_theme_items();
+	uint64_t get_owner_themes_id(const LocalVector<const Theme *> &p_themes);
+	const Variant *get_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation);
+	const Variant *add_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value);
 
 	void get_class_items(const StringName &p_class_name, List<ThemeItemBind> *r_list, bool p_include_inherited = false, Theme::DataType p_filter_type = Theme::DATA_TYPE_MAX);
 

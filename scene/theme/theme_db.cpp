@@ -415,19 +415,47 @@ void ThemeDB::update_class_instance_items(Node *p_instance) {
 	}
 }
 
-const Variant *ThemeDB::get_shared_theme_item(const ThemeContext *p_context, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
+void ThemeDB::_check_shared_items() {
 	if (shared_items_modification_count != Theme::get_modification_count()) {
 		shared_items_modification_count = Theme::get_modification_count();
-		shared_items.clear();
-		return nullptr;
+		clear_shared_theme_items();
+	}
+}
+
+void ThemeDB::clear_shared_theme_items() {
+	// Freeing the items might get back here.
+	const HashMap<SharedItemKey, SharedItem, SharedItemKey> old_items = std::move(shared_items);
+	owner_themes_ids.clear();
+}
+
+uint64_t ThemeDB::get_owner_themes_id(const LocalVector<const Theme *> &p_themes) {
+	if (p_themes.is_empty()) {
+		return 0;
 	}
 
-	const SharedItem *item = shared_items.getptr({ p_context, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type });
+	_check_shared_items();
+	for (const OwnerThemes &E : owner_themes_ids) {
+		if (E.themes.size() == p_themes.size() && memcmp(E.themes.ptr(), p_themes.ptr(), p_themes.size() * sizeof(const Theme *)) == 0) {
+			return E.id;
+		}
+	}
+	if (owner_themes_ids.size() >= 256) {
+		owner_themes_ids.clear();
+	}
+
+	last_owner_themes_id++;
+	owner_themes_ids.push_back({ p_themes, last_owner_themes_id });
+	return last_owner_themes_id;
+}
+
+const Variant *ThemeDB::get_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation) {
+	_check_shared_items();
+	const SharedItem *item = shared_items.getptr({ p_context, p_owner_themes, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type });
 	return item ? &item->value : nullptr;
 }
 
-const Variant *ThemeDB::add_shared_theme_item(const ThemeContext *p_context, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value) {
-	const SharedItemKey key = { p_context, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type };
+const Variant *ThemeDB::add_shared_theme_item(const ThemeContext *p_context, uint64_t p_owner_themes, Theme::DataType p_data_type, const StringName &p_name, const StringName &p_theme_type, const StringName &p_type_variation, const Variant &p_value) {
+	const SharedItemKey key = { p_context, p_owner_themes, p_theme_type.data_unique_pointer(), p_type_variation.data_unique_pointer(), p_name.data_unique_pointer(), p_data_type };
 	return &shared_items.insert(key, { p_value, p_theme_type, p_type_variation, p_name })->value.value;
 }
 
