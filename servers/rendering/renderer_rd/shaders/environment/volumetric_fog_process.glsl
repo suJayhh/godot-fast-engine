@@ -808,14 +808,27 @@ void main() {
 	final_density = clamp(final_density, vec4(0.0), vec4(65504.0));
 
 	imageStore(density_map, pos, final_density);
+	// Clear what the fog volumes wrote, for the next frame. Where there are none, it's still 0.
 #ifdef NO_IMAGE_ATOMICS
-	density_only_map[lpos] = 0;
-	light_only_map[lpos] = 0;
-	emissive_only_map[lpos] = 0;
+	if (local_density != 0) {
+		density_only_map[lpos] = 0;
+	}
+	if (scattering_u != 0) {
+		light_only_map[lpos] = 0;
+	}
+	if (emission_u != 0) {
+		emissive_only_map[lpos] = 0;
+	}
 #else
-	imageStore(density_only_map, pos, uvec4(0));
-	imageStore(light_only_map, pos, uvec4(0));
-	imageStore(emissive_only_map, pos, uvec4(0));
+	if (local_density != 0) {
+		imageStore(density_only_map, pos, uvec4(0));
+	}
+	if (scattering_u != 0) {
+		imageStore(light_only_map, pos, uvec4(0));
+	}
+	if (emission_u != 0) {
+		imageStore(emissive_only_map, pos, uvec4(0));
+	}
 #endif
 #endif
 

@@ -185,7 +185,6 @@ float calculate_pixel_obscurance(vec3 p_pixel_normal, vec3 p_hit_delta, float p_
 void SSIL_tap_inner(const int p_quality_level, inout vec3 r_color_sum, inout float r_obscurance_sum, inout float r_weight_sum, const vec2 p_sampling_uv, const float p_mip_level, const vec3 p_pix_center_pos, vec3 p_pixel_normal, const float p_fallof_sq, const float p_weight_mod) {
 	// get depth at sample
 	float viewspace_sample_z = textureLod(source_depth_mipmaps, vec3(p_sampling_uv, params.pass), p_mip_level).x;
-	vec3 sample_normal = load_normal(ivec2(p_sampling_uv * vec2(params.screen_size)));
 
 	// convert to viewspace
 	vec3 hit_pos = NDC_to_view_space(p_sampling_uv.xy, viewspace_sample_z);
@@ -200,19 +199,24 @@ void SSIL_tap_inner(const int p_quality_level, inout vec3 r_color_sum, inout flo
 		weight = SSIL_HALOING_REDUCTION_AMOUNT * reduce + (1.0 - SSIL_HALOING_REDUCTION_AMOUNT);
 	}
 
-	// Translate sampling_uv to last screen's coordinates
-	const vec4 sample_pos = projection_constants.reprojection * vec4(p_sampling_uv * 2.0 - 1.0, (viewspace_sample_z - params.z_near) / (params.z_far - params.z_near) * 2.0 - 1.0, 1.0);
-	vec2 reprojected_sampling_uv = (sample_pos.xy / sample_pos.w) * 0.5 + 0.5;
-
 	weight *= p_weight_mod;
 
 	r_obscurance_sum += obscurance * weight;
-
-	vec3 sample_color = textureLod(last_frame, reprojected_sampling_uv, 5.0).rgb;
-	// Reduce impact of fireflies by tonemapping before averaging: http://graphicrants.blogspot.com/2013/12/tone-mapping.html
-	sample_color /= (1.0 + dot(sample_color, vec3(0.299, 0.587, 0.114)));
-	r_color_sum += sample_color * obscurance * weight * mix(1.0, smoothstep(0.0, 0.1, -dot(sample_normal, normalize(hit_delta))), params.normal_rejection_amount);
 	r_weight_sum += weight;
+
+	// The color is multiplied by the obscurance, so it's only needed if that isn't 0 (behind the surface or too far away).
+	if (obscurance > 0.0) {
+		vec3 sample_normal = load_normal(ivec2(p_sampling_uv * vec2(params.screen_size)));
+
+		// Translate sampling_uv to last screen's coordinates
+		const vec4 sample_pos = projection_constants.reprojection * vec4(p_sampling_uv * 2.0 - 1.0, (viewspace_sample_z - params.z_near) / (params.z_far - params.z_near) * 2.0 - 1.0, 1.0);
+		vec2 reprojected_sampling_uv = (sample_pos.xy / sample_pos.w) * 0.5 + 0.5;
+
+		vec3 sample_color = textureLod(last_frame, reprojected_sampling_uv, 5.0).rgb;
+		// Reduce impact of fireflies by tonemapping before averaging: http://graphicrants.blogspot.com/2013/12/tone-mapping.html
+		sample_color /= (1.0 + dot(sample_color, vec3(0.299, 0.587, 0.114)));
+		r_color_sum += sample_color * obscurance * weight * mix(1.0, smoothstep(0.0, 0.1, -dot(sample_normal, normalize(hit_delta))), params.normal_rejection_amount);
+	}
 }
 
 void SSILTap(const int p_quality_level, inout vec3 r_color_sum, inout float r_obscurance_sum, inout float r_weight_sum, const int p_tap_index, const mat2 p_rot_scale, const vec3 p_pix_center_pos, vec3 p_pixel_normal, const vec2 p_normalized_screen_pos, const float p_mip_offset, const float p_fallof_sq, float p_weight_mod, vec2 p_norm_xy, float p_norm_xy_length) {

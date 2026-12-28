@@ -312,8 +312,18 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 		edgesLRTB = calculate_edges(pix_z, pix_left_z, pix_right_z, pix_top_z, pix_bottom_z);
 	}
 
+	// calculate fadeout (1 close, gradient, 0 far)
+	float fade_out = clamp(pix_center_pos.z * params.fade_out_mul + params.fade_out_add, 0.0, 1.0);
+
+	// Where it's 0, there's no occlusion whatever the samples are, so only the edges are needed.
+#ifdef ADAPTIVE
+	const bool faded_out = false; // Has few samples of its own there, so checking costs as much as it saves.
+#else
+	const bool faded_out = !p_adaptive_base && fade_out <= 0.0; // The base pass is needed for the importance of other pixels too.
+#endif
+
 	// adds a more high definition sharp effect, which gets blurred out (reuses left/right/top/bottom samples that we used for edge detection)
-	if (!p_adaptive_base && (p_quality_level >= SSAO_DETAIL_AO_ENABLE_AT_QUALITY_PRESET)) {
+	if (!p_adaptive_base && !faded_out && (p_quality_level >= SSAO_DETAIL_AO_ENABLE_AT_QUALITY_PRESET)) {
 		// disable in case of quality level 4 (reference)
 		if (p_quality_level != 4) {
 			//approximate neighboring pixels positions (actually just deltas or "positions - pix_center_pos" )
@@ -352,6 +362,13 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 		normal_edgesLRTB.w = clamp((dot(pixel_normal, neighbour_normal_bottom) + dot_threshold), 0.0, 1.0);
 
 		edgesLRTB *= normal_edgesLRTB;
+	}
+
+	if (faded_out) {
+		r_shadow_term = 1.0;
+		r_edges = edgesLRTB;
+		r_weight = 0.0;
+		return;
 	}
 
 	const float global_mip_offset = SSAO_DEPTH_MIPS_GLOBAL_OFFSET;
@@ -421,9 +438,6 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 
 	// calculate weighted average
 	float obscurance = obscurance_sum / weight_sum;
-
-	// calculate fadeout (1 close, gradient, 0 far)
-	float fade_out = clamp(pix_center_pos.z * params.fade_out_mul + params.fade_out_add, 0.0, 1.0);
 
 	// Reduce the SSAO shadowing if we're on the edge to remove artifacts on edges (we don't care for the lower quality one)
 	if (!p_adaptive_base && (p_quality_level >= SSAO_DEPTH_BASED_EDGES_ENABLE_AT_QUALITY_PRESET)) {
