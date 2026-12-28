@@ -96,69 +96,75 @@ private:
 				id(p_id), pos(p_pos) {}
 	};
 
+	// The scores are always the same as the ones of the point, but having them here avoids accessing it to sort the list.
+	struct OpenPoint {
+		real_t f_score;
+		real_t g_score;
+		Point *point;
+	};
+
 	struct SortPoints {
-		_FORCE_INLINE_ bool operator()(const Point *A, const Point *B) const { // Returns true when the Point A is worse than Point B.
-			if (A->f_score > B->f_score) {
+		_FORCE_INLINE_ bool operator()(const OpenPoint &A, const OpenPoint &B) const { // Returns true when the Point A is worse than Point B.
+			if (A.f_score > B.f_score) {
 				return true;
-			} else if (A->f_score < B->f_score) {
+			} else if (A.f_score < B.f_score) {
 				return false;
 			} else {
-				return A->g_score < B->g_score; // If the f_costs are the same then prioritize the points that are further away from the start.
+				return A.g_score < B.g_score; // If the f_costs are the same then prioritize the points that are further away from the start.
 			}
 		}
 	};
 
+	// Both have a border of solid points around the region, so checking the neighbors of a point doesn't need to check the bounds.
 	LocalVector<bool> solid_mask;
-	LocalVector<LocalVector<Point>> points;
-	Point *end = nullptr;
+	LocalVector<Point> points;
 	Point *last_closest_point = nullptr;
 
 	uint64_t pass = 1;
 
 private: // Internal routines.
-	_FORCE_INLINE_ size_t _to_mask_index(int32_t p_x, int32_t p_y) const {
+	_FORCE_INLINE_ size_t _to_index(int32_t p_x, int32_t p_y) const {
 		return ((p_y - region.position.y + 1) * (region.size.x + 2)) + p_x - region.position.x + 1;
-	}
-
-	_FORCE_INLINE_ bool _is_walkable(int32_t p_x, int32_t p_y) const {
-		return !solid_mask[_to_mask_index(p_x, p_y)];
 	}
 
 	_FORCE_INLINE_ Point *_get_point(int32_t p_x, int32_t p_y) {
 		if (region.has_point(Vector2i(p_x, p_y))) {
-			return &points[p_y - region.position.y][p_x - region.position.x];
+			return &points[_to_index(p_x, p_y)];
 		}
 		return nullptr;
 	}
 
 	_FORCE_INLINE_ void _set_solid_unchecked(int32_t p_x, int32_t p_y, bool p_solid) {
-		solid_mask[_to_mask_index(p_x, p_y)] = p_solid;
+		solid_mask[_to_index(p_x, p_y)] = p_solid;
 	}
 
 	_FORCE_INLINE_ void _set_solid_unchecked(const Vector2i &p_id, bool p_solid) {
-		solid_mask[_to_mask_index(p_id.x, p_id.y)] = p_solid;
+		solid_mask[_to_index(p_id.x, p_id.y)] = p_solid;
 	}
 
 	_FORCE_INLINE_ bool _get_solid_unchecked(const Vector2i &p_id) const {
-		return solid_mask[_to_mask_index(p_id.x, p_id.y)];
+		return solid_mask[_to_index(p_id.x, p_id.y)];
 	}
 
 	_FORCE_INLINE_ Point *_get_point_unchecked(int32_t p_x, int32_t p_y) {
-		return &points[p_y - region.position.y][p_x - region.position.x];
+		return &points[_to_index(p_x, p_y)];
 	}
 
 	_FORCE_INLINE_ Point *_get_point_unchecked(const Vector2i &p_id) {
-		return &points[p_id.y - region.position.y][p_id.x - region.position.x];
+		return &points[_to_index(p_id.x, p_id.y)];
 	}
 
 	_FORCE_INLINE_ const Point *_get_point_unchecked(const Vector2i &p_id) const {
-		return &points[p_id.y - region.position.y][p_id.x - region.position.x];
+		return &points[_to_index(p_id.x, p_id.y)];
 	}
 
-	void _get_nbors(Point *p_point, LocalVector<Point *> &r_nbors);
-	Point *_jump(Point *p_from, Point *p_to);
+	// These get and return positions inside of the solid mask, which are null if there's none.
+	const bool *_jump(const bool *p_from, int32_t p_dx, int32_t p_dy, const bool *p_end) const;
+	template <bool INCLUSIVE>
+	static const bool *_forced_successor(const bool *p_from, ptrdiff_t p_step, ptrdiff_t p_side, const bool *p_end);
+
+	int _get_nbors(Point *p_point, Point **r_nbors, int &r_straight_count) const;
 	bool _solve(Point *p_begin_point, Point *p_end_point, bool p_allow_partial_path);
-	Point *_forced_successor(int32_t p_x, int32_t p_y, int32_t p_dx, int32_t p_dy, bool p_inclusive = false);
 
 protected:
 	static void _bind_methods();

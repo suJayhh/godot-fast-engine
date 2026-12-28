@@ -34,32 +34,45 @@
 #include "core/object/class_db.h"
 #include "core/variant/typed_array.h"
 
-static real_t heuristic_euclidean(const Vector2i &p_from, const Vector2i &p_to) {
+#include <typeinfo>
+
+_FORCE_INLINE_ static real_t heuristic_euclidean(const Vector2i &p_from, const Vector2i &p_to) {
 	real_t dx = (real_t)Math::abs(p_to.x - p_from.x);
 	real_t dy = (real_t)Math::abs(p_to.y - p_from.y);
 	return (real_t)Math::sqrt(dx * dx + dy * dy);
 }
 
-static real_t heuristic_manhattan(const Vector2i &p_from, const Vector2i &p_to) {
+_FORCE_INLINE_ static real_t heuristic_manhattan(const Vector2i &p_from, const Vector2i &p_to) {
 	real_t dx = (real_t)Math::abs(p_to.x - p_from.x);
 	real_t dy = (real_t)Math::abs(p_to.y - p_from.y);
 	return dx + dy;
 }
 
-static real_t heuristic_octile(const Vector2i &p_from, const Vector2i &p_to) {
+_FORCE_INLINE_ static real_t heuristic_octile(const Vector2i &p_from, const Vector2i &p_to) {
 	real_t dx = (real_t)Math::abs(p_to.x - p_from.x);
 	real_t dy = (real_t)Math::abs(p_to.y - p_from.y);
 	real_t F = Math::SQRT2 - 1;
 	return (dx < dy) ? F * dx + dy : F * dy + dx;
 }
 
-static real_t heuristic_chebyshev(const Vector2i &p_from, const Vector2i &p_to) {
+_FORCE_INLINE_ static real_t heuristic_chebyshev(const Vector2i &p_from, const Vector2i &p_to) {
 	real_t dx = (real_t)Math::abs(p_to.x - p_from.x);
 	real_t dy = (real_t)Math::abs(p_to.y - p_from.y);
 	return MAX(dx, dy);
 }
 
-static real_t (*heuristics[AStarGrid2D::HEURISTIC_MAX])(const Vector2i &, const Vector2i &) = { heuristic_euclidean, heuristic_manhattan, heuristic_octile, heuristic_chebyshev };
+_FORCE_INLINE_ static real_t _get_heuristic(AStarGrid2D::Heuristic p_heuristic, const Vector2i &p_from, const Vector2i &p_to) {
+	switch (p_heuristic) {
+		case AStarGrid2D::HEURISTIC_MANHATTAN:
+			return heuristic_manhattan(p_from, p_to);
+		case AStarGrid2D::HEURISTIC_OCTILE:
+			return heuristic_octile(p_from, p_to);
+		case AStarGrid2D::HEURISTIC_CHEBYSHEV:
+			return heuristic_chebyshev(p_from, p_to);
+		default:
+			return heuristic_euclidean(p_from, p_to);
+	}
+}
 
 void AStarGrid2D::set_region(const Rect2i &p_region) {
 	ERR_FAIL_COND(p_region.size.x < 0 || p_region.size.y < 0);
@@ -133,13 +146,16 @@ void AStarGrid2D::update() {
 	const int32_t end_x = region.get_end().x;
 	const int32_t end_y = region.get_end().y;
 	const Vector2 half_cell_size = cell_size / 2;
-	for (int32_t x = region.position.x; x < end_x + 2; x++) {
-		solid_mask.push_back(true);
-	}
+	const size_t size = size_t(region.size.x + 2) * size_t(region.size.y + 2);
+
+	solid_mask.resize(size);
+	memset(solid_mask.ptr(), true, size * sizeof(bool));
+	points.resize(size);
 
 	for (int32_t y = region.position.y; y < end_y; y++) {
-		LocalVector<Point> line;
-		solid_mask.push_back(true);
+		bool *solid_line = &solid_mask[_to_index(region.position.x, y)];
+		memset(solid_line, false, region.size.x * sizeof(bool));
+		Point *line = &points[_to_index(region.position.x, y)];
 		for (int32_t x = region.position.x; x < end_x; x++) {
 			Vector2 v = offset;
 			switch (cell_shape) {
@@ -155,15 +171,10 @@ void AStarGrid2D::update() {
 				default:
 					break;
 			}
-			line.push_back(Point(Vector2i(x, y), v));
-			solid_mask.push_back(false);
+			line->id = Vector2i(x, y);
+			line->pos = v;
+			line++;
 		}
-		solid_mask.push_back(true);
-		points.push_back(std::move(line));
-	}
-
-	for (int32_t x = region.position.x; x < end_x + 2; x++) {
-		solid_mask.push_back(true);
 	}
 
 	dirty = false;
@@ -270,226 +281,183 @@ void AStarGrid2D::fill_weight_scale_region(const Rect2i &p_region, real_t p_weig
 	}
 }
 
-AStarGrid2D::Point *AStarGrid2D::_jump(Point *p_from, Point *p_to) {
-	int32_t from_x = p_from->id.x;
-	int32_t from_y = p_from->id.y;
+// Goes straight from the given position until there's an obstacle next to the path that ends. `p_side` is the distance to one of
+// the sides, the other one is in the opposite direction.
+template <bool INCLUSIVE>
+const bool *AStarGrid2D::_forced_successor(const bool *p_from, ptrdiff_t p_step, ptrdiff_t p_side, const bool *p_end) {
+	const bool *current = INCLUSIVE ? p_from + p_step : p_from;
+	if (*current) {
+		return nullptr;
+	}
 
-	int32_t to_x = p_to->id.x;
-	int32_t to_y = p_to->id.y;
+	const bool *left = p_from - p_side;
+	const bool *right = p_from + p_side;
+	bool is_left_solid = *left;
+	bool is_right_solid = *right;
 
-	int32_t dx = to_x - from_x;
-	int32_t dy = to_y - from_y;
-
-	if (diagonal_mode == DIAGONAL_MODE_ALWAYS || diagonal_mode == DIAGONAL_MODE_AT_LEAST_ONE_WALKABLE) {
-		if (dx == 0 || dy == 0) {
-			return _forced_successor(to_x, to_y, dx, dy);
+	do {
+		if (current == p_end) {
+			return p_end;
 		}
 
-		while (_is_walkable(to_x, to_y) && (diagonal_mode == DIAGONAL_MODE_ALWAYS || _is_walkable(to_x, to_y - dy) || _is_walkable(to_x - dx, to_y))) {
-			if (end->id.x == to_x && end->id.y == to_y) {
-				return end;
+		left += p_step;
+		right += p_step;
+		const bool was_left_solid = is_left_solid;
+		const bool was_right_solid = is_right_solid;
+		is_left_solid = *left;
+		is_right_solid = *right;
+
+		if ((was_left_solid && !is_left_solid) || (was_right_solid && !is_right_solid)) {
+			return current;
+		}
+
+		current += p_step;
+	} while (!*current);
+
+	return nullptr;
+}
+
+const bool *AStarGrid2D::_jump(const bool *p_from, int32_t p_dx, int32_t p_dy, const bool *p_end) const {
+	const ptrdiff_t stride = region.size.x + 2;
+	const ptrdiff_t horizontal = p_dx;
+	const ptrdiff_t vertical = p_dy * stride;
+	const bool is_straight = p_dx == 0 || p_dy == 0;
+	const bool *to = p_from + horizontal + vertical;
+
+	if (diagonal_mode == DIAGONAL_MODE_ALWAYS || diagonal_mode == DIAGONAL_MODE_AT_LEAST_ONE_WALKABLE) {
+		if (is_straight) {
+			return _forced_successor<false>(to, horizontal + vertical, p_dx * stride + p_dy, p_end);
+		}
+
+		while (!*to && (diagonal_mode == DIAGONAL_MODE_ALWAYS || !to[-vertical] || !to[-horizontal])) {
+			if (to == p_end) {
+				return p_end;
 			}
 
-			if ((_is_walkable(to_x - dx, to_y + dy) && !_is_walkable(to_x - dx, to_y)) || (_is_walkable(to_x + dx, to_y - dy) && !_is_walkable(to_x, to_y - dy))) {
-				return _get_point_unchecked(to_x, to_y);
+			if ((!to[vertical - horizontal] && to[-horizontal]) || (!to[horizontal - vertical] && to[-vertical])) {
+				return to;
 			}
 
-			if (_forced_successor(to_x + dx, to_y, dx, 0) != nullptr || _forced_successor(to_x, to_y + dy, 0, dy) != nullptr) {
-				return _get_point_unchecked(to_x, to_y);
+			if (_forced_successor<false>(to + horizontal, horizontal, p_dx * stride, p_end) || _forced_successor<false>(to + vertical, vertical, p_dy, p_end)) {
+				return to;
 			}
 
-			to_x += dx;
-			to_y += dy;
+			to += horizontal + vertical;
 		}
 
 	} else if (diagonal_mode == DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES) {
-		if (dx == 0 || dy == 0) {
-			return _forced_successor(from_x, from_y, dx, dy, true);
+		if (is_straight) {
+			return _forced_successor<true>(p_from, horizontal + vertical, p_dx * stride + p_dy, p_end);
 		}
 
-		while (_is_walkable(to_x, to_y) && _is_walkable(to_x, to_y - dy) && _is_walkable(to_x - dx, to_y)) {
-			if (end->id.x == to_x && end->id.y == to_y) {
-				return end;
+		while (!*to && !to[-vertical] && !to[-horizontal]) {
+			if (to == p_end) {
+				return p_end;
 			}
 
-			if ((_is_walkable(to_x + dx, to_y + dy) && !_is_walkable(to_x, to_y + dy)) || !_is_walkable(to_x + dx, to_y)) {
-				return _get_point_unchecked(to_x, to_y);
+			if ((!to[horizontal + vertical] && to[vertical]) || to[horizontal]) {
+				return to;
 			}
 
-			if (_forced_successor(to_x, to_y, dx, 0) != nullptr || _forced_successor(to_x, to_y, 0, dy) != nullptr) {
-				return _get_point_unchecked(to_x, to_y);
+			if (_forced_successor<false>(to, horizontal, p_dx * stride, p_end) || _forced_successor<false>(to, vertical, p_dy, p_end)) {
+				return to;
 			}
 
-			to_x += dx;
-			to_y += dy;
+			to += horizontal + vertical;
 		}
 
 	} else { // DIAGONAL_MODE_NEVER
-		if (dy == 0) {
-			return _forced_successor(from_x, from_y, dx, 0, true);
+		if (p_dy == 0) {
+			return _forced_successor<true>(p_from, horizontal, p_dx * stride, p_end);
 		}
 
-		while (_is_walkable(to_x, to_y)) {
-			if (end->id.x == to_x && end->id.y == to_y) {
-				return end;
+		while (!*to) {
+			if (to == p_end) {
+				return p_end;
 			}
 
-			if ((_is_walkable(to_x - 1, to_y) && !_is_walkable(to_x - 1, to_y - dy)) || (_is_walkable(to_x + 1, to_y) && !_is_walkable(to_x + 1, to_y - dy))) {
-				return _get_point_unchecked(to_x, to_y);
+			if ((!to[-1] && to[-1 - vertical]) || (!to[1] && to[1 - vertical])) {
+				return to;
 			}
 
-			if (_forced_successor(to_x, to_y, 1, 0, true) != nullptr || _forced_successor(to_x, to_y, -1, 0, true) != nullptr) {
-				return _get_point_unchecked(to_x, to_y);
+			if (_forced_successor<true>(to, 1, stride, p_end) || _forced_successor<true>(to, -1, -stride, p_end)) {
+				return to;
 			}
 
-			to_y += dy;
+			to += vertical;
 		}
 	}
 
 	return nullptr;
 }
+// Returns how many there are. The ones in a straight line come first, then the diagonal ones.
+int AStarGrid2D::_get_nbors(Point *p_point, Point **r_nbors, int &r_straight_count) const {
+	const ptrdiff_t stride = region.size.x + 2;
+	const bool *solid = solid_mask.ptr() + (p_point - points.ptr());
+	int count = 0;
 
-AStarGrid2D::Point *AStarGrid2D::_forced_successor(int32_t p_x, int32_t p_y, int32_t p_dx, int32_t p_dy, bool p_inclusive) {
-	// Remembering previous results can improve performance.
-	bool l_prev = false, r_prev = false, l = false, r = false;
+	const bool top = !solid[-stride];
+	const bool right = !solid[1];
+	const bool bottom = !solid[stride];
+	const bool left = !solid[-1];
 
-	int32_t o_x = p_x, o_y = p_y;
-	if (p_inclusive) {
-		o_x += p_dx;
-		o_y += p_dy;
+	if (top) {
+		r_nbors[count++] = p_point - stride;
 	}
-
-	int32_t l_x = p_x - p_dy, l_y = p_y - p_dx;
-	int32_t r_x = p_x + p_dy, r_y = p_y + p_dx;
-
-	while (_is_walkable(o_x, o_y)) {
-		if (end->id.x == o_x && end->id.y == o_y) {
-			return end;
-		}
-
-		l_prev = l || _is_walkable(l_x, l_y);
-		r_prev = r || _is_walkable(r_x, r_y);
-
-		l_x += p_dx;
-		l_y += p_dy;
-		r_x += p_dx;
-		r_y += p_dy;
-
-		l = _is_walkable(l_x, l_y);
-		r = _is_walkable(r_x, r_y);
-
-		if ((l && !l_prev) || (r && !r_prev)) {
-			return _get_point_unchecked(o_x, o_y);
-		}
-
-		o_x += p_dx;
-		o_y += p_dy;
+	if (right) {
+		r_nbors[count++] = p_point + 1;
 	}
-	return nullptr;
-}
-
-void AStarGrid2D::_get_nbors(Point *p_point, LocalVector<Point *> &r_nbors) {
-	bool ts0 = false, td0 = false,
-		 ts1 = false, td1 = false,
-		 ts2 = false, td2 = false,
-		 ts3 = false, td3 = false;
-
-	Point *left = nullptr;
-	Point *right = nullptr;
-	Point *top = nullptr;
-	Point *bottom = nullptr;
-
-	Point *top_left = nullptr;
-	Point *top_right = nullptr;
-	Point *bottom_left = nullptr;
-	Point *bottom_right = nullptr;
-
-	{
-		bool has_left = false;
-		bool has_right = false;
-
-		if (p_point->id.x - 1 >= region.position.x) {
-			left = _get_point_unchecked(p_point->id.x - 1, p_point->id.y);
-			has_left = true;
-		}
-		if (p_point->id.x + 1 < region.position.x + region.size.width) {
-			right = _get_point_unchecked(p_point->id.x + 1, p_point->id.y);
-			has_right = true;
-		}
-		if (p_point->id.y - 1 >= region.position.y) {
-			top = _get_point_unchecked(p_point->id.x, p_point->id.y - 1);
-			if (has_left) {
-				top_left = _get_point_unchecked(p_point->id.x - 1, p_point->id.y - 1);
-			}
-			if (has_right) {
-				top_right = _get_point_unchecked(p_point->id.x + 1, p_point->id.y - 1);
-			}
-		}
-		if (p_point->id.y + 1 < region.position.y + region.size.height) {
-			bottom = _get_point_unchecked(p_point->id.x, p_point->id.y + 1);
-			if (has_left) {
-				bottom_left = _get_point_unchecked(p_point->id.x - 1, p_point->id.y + 1);
-			}
-			if (has_right) {
-				bottom_right = _get_point_unchecked(p_point->id.x + 1, p_point->id.y + 1);
-			}
-		}
+	if (bottom) {
+		r_nbors[count++] = p_point + stride;
 	}
+	if (left) {
+		r_nbors[count++] = p_point - 1;
+	}
+	r_straight_count = count;
 
-	if (top && !_get_solid_unchecked(top->id)) {
-		r_nbors.push_back(top);
-		ts0 = true;
-	}
-	if (right && !_get_solid_unchecked(right->id)) {
-		r_nbors.push_back(right);
-		ts1 = true;
-	}
-	if (bottom && !_get_solid_unchecked(bottom->id)) {
-		r_nbors.push_back(bottom);
-		ts2 = true;
-	}
-	if (left && !_get_solid_unchecked(left->id)) {
-		r_nbors.push_back(left);
-		ts3 = true;
-	}
+	bool top_left = false;
+	bool top_right = false;
+	bool bottom_right = false;
+	bool bottom_left = false;
 
 	switch (diagonal_mode) {
 		case DIAGONAL_MODE_ALWAYS: {
-			td0 = true;
-			td1 = true;
-			td2 = true;
-			td3 = true;
+			top_left = true;
+			top_right = true;
+			bottom_right = true;
+			bottom_left = true;
 		} break;
 		case DIAGONAL_MODE_NEVER: {
 		} break;
 		case DIAGONAL_MODE_AT_LEAST_ONE_WALKABLE: {
-			td0 = ts3 || ts0;
-			td1 = ts0 || ts1;
-			td2 = ts1 || ts2;
-			td3 = ts2 || ts3;
+			top_left = left || top;
+			top_right = top || right;
+			bottom_right = right || bottom;
+			bottom_left = bottom || left;
 		} break;
 		case DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES: {
-			td0 = ts3 && ts0;
-			td1 = ts0 && ts1;
-			td2 = ts1 && ts2;
-			td3 = ts2 && ts3;
+			top_left = left && top;
+			top_right = top && right;
+			bottom_right = right && bottom;
+			bottom_left = bottom && left;
 		} break;
 		default:
 			break;
 	}
 
-	if (td0 && (top_left && !_get_solid_unchecked(top_left->id))) {
-		r_nbors.push_back(top_left);
+	if (top_left && !solid[-stride - 1]) {
+		r_nbors[count++] = p_point - stride - 1;
 	}
-	if (td1 && (top_right && !_get_solid_unchecked(top_right->id))) {
-		r_nbors.push_back(top_right);
+	if (top_right && !solid[-stride + 1]) {
+		r_nbors[count++] = p_point - stride + 1;
 	}
-	if (td2 && (bottom_right && !_get_solid_unchecked(bottom_right->id))) {
-		r_nbors.push_back(bottom_right);
+	if (bottom_right && !solid[stride + 1]) {
+		r_nbors[count++] = p_point + stride + 1;
 	}
-	if (td3 && (bottom_left && !_get_solid_unchecked(bottom_left->id))) {
-		r_nbors.push_back(bottom_left);
+	if (bottom_left && !solid[stride - 1]) {
+		r_nbors[count++] = p_point + stride - 1;
 	}
+	return count;
 }
 
 bool AStarGrid2D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_partial_path) {
@@ -506,21 +474,29 @@ bool AStarGrid2D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_
 		return false;
 	}
 
+	// Calling the methods is only needed if a script, an extension or a native class inheriting this one may override them.
+	const bool is_base_class = typeid(*this) == typeid(AStarGrid2D);
+	const bool default_estimate_cost = is_base_class && !GDVIRTUAL_IS_OVERRIDDEN(_estimate_cost);
+	const bool default_compute_cost = is_base_class && !GDVIRTUAL_IS_OVERRIDDEN(_compute_cost);
+	const bool default_costs = default_estimate_cost && default_compute_cost;
+	// The default ones only depend on the distance.
+	const real_t straight_cost = _get_heuristic(default_compute_heuristic, Vector2i(), Vector2i(1, 0));
+	const real_t diagonal_cost = _get_heuristic(default_compute_heuristic, Vector2i(), Vector2i(1, 1));
+
+	const Vector2i end_id = p_end_point->id;
 	bool found_route = false;
 
-	LocalVector<Point *> open_list;
-	SortArray<Point *, SortPoints> sorter;
-	LocalVector<Point *> nbors;
+	LocalVector<OpenPoint> open_list;
+	SortArray<OpenPoint, SortPoints> sorter;
 
 	p_begin_point->g_score = 0;
 	p_begin_point->f_score = _estimate_cost(p_begin_point->id, p_end_point->id);
 	p_begin_point->abs_g_score = 0;
 	p_begin_point->abs_f_score = _estimate_cost(p_begin_point->id, p_end_point->id);
-	open_list.push_back(p_begin_point);
-	end = p_end_point;
+	open_list.push_back({ p_begin_point->f_score, p_begin_point->g_score, p_begin_point });
 
 	while (!open_list.is_empty()) {
-		Point *p = open_list[0]; // The currently processed point.
+		Point *p = open_list[0].point; // The currently processed point.
 
 		// Find point closer to end_point, or same distance to end_point but closer to begin_point.
 		if (last_closest_point == nullptr || last_closest_point->abs_f_score > p->abs_f_score || (last_closest_point->abs_f_score >= p->abs_f_score && last_closest_point->abs_g_score > p->abs_g_score)) {
@@ -533,34 +509,51 @@ bool AStarGrid2D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_
 		}
 
 		sorter.pop_heap(0, open_list.size(), open_list.ptr()); // Remove the current point from the open list.
-		open_list.remove_at(open_list.size() - 1);
+		open_list.resize(open_list.size() - 1);
 		p->closed_pass = pass; // Mark the point as closed.
 
-		nbors.clear();
-		_get_nbors(p, nbors);
+		Point *nbors[8];
+		int straight_count = 0;
+		const int nbor_count = _get_nbors(p, nbors, straight_count);
 
-		for (Point *e : nbors) {
+		for (int i = 0; i < nbor_count; i++) {
+			Point *e = nbors[i];
 			real_t weight_scale = 1.0;
+			real_t cost = 0.0;
 
 			if (jumping_enabled) {
 				// TODO: Make it works with weight_scale.
-				e = _jump(p, e);
-				if (!e || e->closed_pass == pass) {
+				const bool *solid = solid_mask.ptr();
+				const bool *target = _jump(solid + (p - points.ptr()), e->id.x - p->id.x, e->id.y - p->id.y, solid + (p_end_point - points.ptr()));
+				if (!target) {
 					continue;
 				}
-			} else {
-				if (_get_solid_unchecked(e->id) || e->closed_pass == pass) {
+				e = points.ptr() + (target - solid);
+				if (e->closed_pass == pass) {
 					continue;
+				}
+				cost = default_compute_cost ? _get_heuristic(default_compute_heuristic, p->id, e->id) : _compute_cost(p->id, e->id);
+			} else {
+				if (e->closed_pass == pass) {
+					continue;
+				}
+				if (!default_costs && _get_solid_unchecked(e->id)) { // The methods which calculate the costs may have changed it.
+					continue;
+				}
+				if (default_compute_cost) {
+					cost = i < straight_count ? straight_cost : diagonal_cost;
+				} else {
+					cost = _compute_cost(p->id, e->id);
 				}
 				weight_scale = e->weight_scale;
 			}
 
-			real_t tentative_g_score = p->g_score + _compute_cost(p->id, e->id) * weight_scale;
+			real_t tentative_g_score = p->g_score + cost * weight_scale;
 			bool new_point = false;
 
 			if (e->open_pass != pass) { // The point wasn't inside the open list.
 				e->open_pass = pass;
-				open_list.push_back(e);
+				open_list.push_back(OpenPoint());
 				new_point = true;
 			} else if (tentative_g_score >= e->g_score) { // The new path is worse than the previous.
 				continue;
@@ -568,16 +561,18 @@ bool AStarGrid2D::_solve(Point *p_begin_point, Point *p_end_point, bool p_allow_
 
 			e->prev_point = p;
 			e->g_score = tentative_g_score;
-			e->f_score = e->g_score + _estimate_cost(e->id, p_end_point->id);
+			e->f_score = e->g_score + (default_estimate_cost ? _get_heuristic(default_estimate_heuristic, e->id, end_id) : _estimate_cost(e->id, end_id));
 
 			e->abs_g_score = tentative_g_score;
 			e->abs_f_score = e->f_score - e->g_score;
 
-			if (new_point) { // The position of the new points is already known.
-				sorter.push_heap(0, open_list.size() - 1, 0, e, open_list.ptr());
-			} else {
-				sorter.push_heap(0, open_list.find(e), 0, e, open_list.ptr());
+			int64_t open_index = open_list.size() - 1;
+			if (!new_point) { // The position of the new points is already known.
+				while (open_list[open_index].point != e) {
+					open_index--;
+				}
 			}
+			sorter.push_heap(0, open_index, 0, { e->f_score, e->g_score, e }, open_list.ptr());
 		}
 	}
 
@@ -589,7 +584,7 @@ real_t AStarGrid2D::_estimate_cost(const Vector2i &p_from_id, const Vector2i &p_
 	if (GDVIRTUAL_CALL(_estimate_cost, p_from_id, p_end_id, scost)) {
 		return scost;
 	}
-	return heuristics[default_estimate_heuristic](p_from_id, p_end_id);
+	return _get_heuristic(default_estimate_heuristic, p_from_id, p_end_id);
 }
 
 real_t AStarGrid2D::_compute_cost(const Vector2i &p_from_id, const Vector2i &p_to_id) {
@@ -597,7 +592,7 @@ real_t AStarGrid2D::_compute_cost(const Vector2i &p_from_id, const Vector2i &p_t
 	if (GDVIRTUAL_CALL(_compute_cost, p_from_id, p_to_id, scost)) {
 		return scost;
 	}
-	return heuristics[default_compute_heuristic](p_from_id, p_to_id);
+	return _get_heuristic(default_compute_heuristic, p_from_id, p_to_id);
 }
 
 void AStarGrid2D::clear() {
@@ -615,16 +610,16 @@ TypedArray<Dictionary> AStarGrid2D::get_point_data_in_region(const Rect2i &p_reg
 	ERR_FAIL_COND_V_MSG(dirty, TypedArray<Dictionary>(), "Grid is not initialized. Call the update method.");
 	const Rect2i inter_region = region.intersection(p_region);
 
-	const int32_t start_x = inter_region.position.x - region.position.x;
-	const int32_t start_y = inter_region.position.y - region.position.y;
-	const int32_t end_x = inter_region.get_end().x - region.position.x;
-	const int32_t end_y = inter_region.get_end().y - region.position.y;
+	const int32_t start_x = inter_region.position.x;
+	const int32_t start_y = inter_region.position.y;
+	const int32_t end_x = inter_region.get_end().x;
+	const int32_t end_y = inter_region.get_end().y;
 
 	TypedArray<Dictionary> data;
 
 	for (int32_t y = start_y; y < end_y; y++) {
 		for (int32_t x = start_x; x < end_x; x++) {
-			const Point &p = points[y][x];
+			const Point &p = *_get_point_unchecked(Vector2i(x, y));
 
 			Dictionary dict;
 			dict["id"] = p.id;
