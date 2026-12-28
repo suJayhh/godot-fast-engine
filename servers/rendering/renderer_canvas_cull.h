@@ -42,6 +42,28 @@ class RendererCanvasCull {
 	static void _dependency_deleted(const RID &p_dependency, DependencyTracker *p_tracker);
 
 public:
+	// Items are often removed in the order they were added in, or in the opposite order.
+	template <typename T>
+	static int _find_from_both_ends(const T *p_items, int p_count, const T &p_item) {
+		for (int i = 0, j = p_count - 1; i <= j; i++, j--) {
+			if (p_items[i] == p_item) {
+				return i;
+			}
+			if (p_items[j] == p_item) {
+				return j;
+			}
+		}
+		return -1;
+	}
+
+	struct Item;
+
+	struct ItemIndexSort {
+		_FORCE_INLINE_ bool operator()(const Item *p_left, const Item *p_right) const {
+			return p_left->index < p_right->index;
+		}
+	};
+
 	struct Item : public RendererCanvasRender::Item {
 		struct VisibilityNotifierData {
 			Rect2 area;
@@ -91,6 +113,25 @@ public:
 			prefetch_read(&visibility_notifier);
 		}
 
+		void erase_child_item(Item *p_item) {
+			const int child_index = _find_from_both_ends(child_items.ptr(), child_items.size(), p_item);
+			if (child_index >= 0) {
+				child_items.remove_at(child_index);
+			}
+		}
+
+		void sort_child_items() {
+			// Adding and removing items often keeps the order.
+			const int child_count = child_items.size();
+			Item *const *children = child_items.ptr();
+			for (int i = 1; i < child_count; i++) {
+				if (children[i]->index <= children[i - 1]->index) {
+					child_items.sort_custom<ItemIndexSort>();
+					return;
+				}
+			}
+		}
+
 		Item() :
 				update_item(this) {
 			children_order_dirty = true;
@@ -115,12 +156,6 @@ public:
 
 	void _item_queue_update(Item *p_item, bool p_update_dependencies);
 	SelfList<Item>::List _item_update_list;
-
-	struct ItemIndexSort {
-		_FORCE_INLINE_ bool operator()(const Item *p_left, const Item *p_right) const {
-			return p_left->index < p_right->index;
-		}
-	};
 
 	struct ItemYSort {
 		_FORCE_INLINE_ bool operator()(const Item *p_left, const Item *p_right) const {
@@ -158,6 +193,9 @@ public:
 			bool operator<(const ChildItem &p_item) const {
 				return item->index < p_item.item->index;
 			}
+			bool operator==(const ChildItem &p_item) const {
+				return item == p_item.item;
+			}
 		};
 
 		HashSet<RendererCanvasRender::Light *> lights;
@@ -172,12 +210,7 @@ public:
 		float parent_scale;
 
 		int find_item(Item *p_item) {
-			for (int i = 0; i < child_items.size(); i++) {
-				if (child_items[i].item == p_item) {
-					return i;
-				}
-			}
-			return -1;
+			return _find_from_both_ends(child_items.ptr(), child_items.size(), ChildItem{ p_item });
 		}
 		void erase_item(Item *p_item) {
 			int idx = find_item(p_item);

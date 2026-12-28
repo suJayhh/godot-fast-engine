@@ -317,7 +317,7 @@ void RendererCanvasCull::_cull_canvas_item(Item *p_canvas_item, const Transform2
 	}
 
 	if (ci->children_order_dirty) {
-		ci->child_items.sort_custom<ItemIndexSort>();
+		ci->sort_child_items();
 		ci->children_order_dirty = false;
 	}
 
@@ -593,7 +593,7 @@ void RendererCanvasCull::canvas_item_set_parent(RID p_item, RID p_parent) {
 			canvas->erase_item(canvas_item);
 		} else if (canvas_item_owner.owns(canvas_item->parent)) {
 			Item *item_owner = canvas_item_owner.get_or_null(canvas_item->parent);
-			item_owner->child_items.erase(canvas_item);
+			item_owner->erase_child_item(canvas_item);
 
 			if (item_owner->sort_y) {
 				_mark_ysort_dirty(item_owner);
@@ -2012,6 +2012,10 @@ void RendererCanvasCull::canvas_item_set_draw_index(RID p_item, int p_index) {
 	Item *canvas_item = canvas_item_owner.get_or_null(p_item);
 	ERR_FAIL_NULL(canvas_item);
 
+	if (canvas_item->index == p_index) {
+		return; // The order stays the same. This is common, as the index of all siblings is set after adding or removing some.
+	}
+
 	canvas_item->index = p_index;
 
 	if (canvas_item_owner.owns(canvas_item->parent)) {
@@ -2698,7 +2702,7 @@ bool RendererCanvasCull::free(RID p_rid) {
 				canvas->erase_item(canvas_item);
 			} else if (canvas_item_owner.owns(canvas_item->parent)) {
 				Item *item_owner = canvas_item_owner.get_or_null(canvas_item->parent);
-				item_owner->child_items.erase(canvas_item);
+				item_owner->erase_child_item(canvas_item);
 
 				if (item_owner->sort_y) {
 					_mark_ysort_dirty(item_owner);
