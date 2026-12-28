@@ -764,6 +764,26 @@ _FORCE_INLINE_ static void _assign_element(Variant *r_dst, const Variant &p_elem
 	}
 }
 
+// Allows using a name as the key of a dictionary without counting another reference. The name has to outlive it.
+class NameKey {
+	union {
+		Variant variant;
+	};
+
+public:
+	_FORCE_INLINE_ explicit NameKey(const StringName &p_name) {
+		memnew_placement(&variant, Variant);
+		VariantInternal::init_generic<StringName>(&variant);
+		memcpy((void *)VariantInternal::get_string_name(&variant), (const void *)&p_name, sizeof(StringName));
+	}
+	_FORCE_INLINE_ ~NameKey() {} // Doesn't destroy the variant, as it doesn't own the name.
+
+	NameKey(const NameKey &) = delete;
+	void operator=(const NameKey &) = delete;
+
+	_FORCE_INLINE_ operator const Variant &() const { return variant; }
+};
+
 _FORCE_INLINE_ static void _assign_bool(Variant *r_dst, bool p_value) {
 	VariantInternal::clear_and_set_type(r_dst, Variant::BOOL);
 	VariantInternal::set_bool(r_dst, p_value);
@@ -2193,6 +2213,12 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 							cache.add_set(obj, *index);
 						}
 					}
+				} else if (dst->get_type() == Variant::DICTIONARY) {
+					valid = VariantInternal::get_dictionary(dst)->set(NameKey(*index), *value);
+					if (likely(valid)) {
+						ip += 6;
+						DISPATCH_OPCODE;
+					}
 				} else {
 					bool is_integer;
 					void *component = _get_component(dst, _code_ptr[ip + 5], is_integer);
@@ -2206,7 +2232,9 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 						DISPATCH_OPCODE;
 					}
 				}
-				dst->set_named(*index, *value, valid);
+				if (dst->get_type() != Variant::DICTIONARY) {
+					dst->set_named(*index, *value, valid);
+				}
 
 #ifdef DEBUG_ENABLED
 				if (!valid) {
@@ -2257,6 +2285,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 				GD_ERR_BREAK(indexname < 0 || indexname >= _global_names_count);
 				const StringName *index = &_global_names_ptr[indexname];
 
+				const bool is_dictionary = src->get_type() == Variant::DICTIONARY;
 				if (src->get_type() == Variant::OBJECT) {
 					Object *obj = src->get_validated_object();
 					if (likely(obj)) {
@@ -2301,6 +2330,13 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 						}
 						cache.add_get(obj, *index);
 					}
+				} else if (is_dictionary) {
+					const Variant *element = VariantInternal::get_dictionary((const Variant *)src)->getptr(NameKey(*index));
+					if (likely(element)) {
+						_assign_element(dst, *element);
+						ip += 6;
+						DISPATCH_OPCODE;
+					}
 				} else {
 					bool is_integer;
 					const void *component = _get_component(src, _code_ptr[ip + 5], is_integer);
@@ -2319,13 +2355,20 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 					}
 				}
 
-				bool valid;
+				bool valid = false;
 #ifdef DEBUG_ENABLED
 				//allow better error message in cases where src and dst are the same stack position
-				Variant ret = src->get_named(*index, valid);
+				Variant ret;
+				if (!is_dictionary) {
+					ret = src->get_named(*index, valid);
+				}
 
 #else
-				*dst = src->get_named(*index, valid);
+				if (is_dictionary) {
+					*dst = Variant();
+				} else {
+					*dst = src->get_named(*index, valid);
+				}
 #endif
 #ifdef DEBUG_ENABLED
 				if (!valid) {
