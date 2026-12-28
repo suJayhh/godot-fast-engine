@@ -33,6 +33,7 @@
 #include "core/error/error_macros.h"
 #include "core/variant/array.h"
 #include "core/variant/variant.h"
+#include "core/variant/variant_internal.h"
 
 #include <initializer_list>
 #include <type_traits>
@@ -317,4 +318,69 @@ void write_array_std140(const Vector<From> &p_values, To *p_write, int p_array_s
 			convert_item_std140(default_value, p_write + j);
 		}
 	}
+}
+
+// Returns true if both values are certain to be converted to the same uniform data.
+// Compares the bits, because `==` treats 0.0 and -0.0 as equal. Types which can be modified in place or refer to other objects are never considered to be the same.
+inline bool is_same_uniform_value(const Variant &p_a, const Variant &p_b) {
+	if (p_a.get_type() != p_b.get_type()) {
+		return false;
+	}
+	size_t size = 0;
+	switch (p_a.get_type()) {
+		case Variant::BOOL:
+			size = sizeof(bool);
+			break;
+		case Variant::INT:
+			size = sizeof(int64_t);
+			break;
+		case Variant::FLOAT:
+			size = sizeof(double);
+			break;
+		case Variant::VECTOR2:
+			size = sizeof(Vector2);
+			break;
+		case Variant::VECTOR2I:
+			size = sizeof(Vector2i);
+			break;
+		case Variant::RECT2:
+			size = sizeof(Rect2);
+			break;
+		case Variant::VECTOR3:
+			size = sizeof(Vector3);
+			break;
+		case Variant::VECTOR3I:
+			size = sizeof(Vector3i);
+			break;
+		case Variant::VECTOR4:
+			size = sizeof(Vector4);
+			break;
+		case Variant::VECTOR4I:
+			size = sizeof(Vector4i);
+			break;
+		case Variant::PLANE:
+			size = sizeof(Plane);
+			break;
+		case Variant::QUATERNION:
+			size = sizeof(Quaternion);
+			break;
+		case Variant::COLOR:
+			size = sizeof(Color);
+			break;
+		case Variant::TRANSFORM2D:
+			size = sizeof(Transform2D);
+			break;
+		case Variant::BASIS:
+			size = sizeof(Basis);
+			break;
+		case Variant::TRANSFORM3D:
+			size = sizeof(Transform3D);
+			break;
+		case Variant::PROJECTION:
+			size = sizeof(Projection);
+			break;
+		default:
+			return false;
+	}
+	return memcmp(VariantInternal::get_opaque_pointer(&p_a), VariantInternal::get_opaque_pointer(&p_b), size) == 0;
 }

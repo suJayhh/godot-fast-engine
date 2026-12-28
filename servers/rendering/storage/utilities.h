@@ -36,6 +36,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/list.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/pair.h"
 #include "core/templates/rid.h"
 #include "core/variant/callable.h"
@@ -70,7 +71,7 @@ public:
 
 private:
 	friend class DependencyTracker;
-	HashMap<DependencyTracker *, uint32_t> instances;
+	HashMap<DependencyTracker *, bool> instances; // Used as a set that keeps the insertion order, the values have no meaning.
 };
 
 class DependencyTracker {
@@ -87,36 +88,31 @@ public:
 	}
 
 	void update_dependency(Dependency *p_dependency) { //called internally, can't be used directly, use update functions in Storage
-		dependencies.insert(p_dependency);
-		p_dependency->instances[this] = instance_version;
+		for (TrackedDependency &E : dependencies) {
+			if (E.dependency == p_dependency) {
+				E.version = instance_version;
+				return;
+			}
+		}
+		dependencies.push_back({ p_dependency, instance_version });
+		p_dependency->instances.insert(this, true);
 	}
 
 	void update_end() { //call after updating dependencies
-		List<Pair<Dependency *, DependencyTracker *>> to_clean_up;
-
-		for (Dependency *E : dependencies) {
-			Dependency *dep = E;
-			HashMap<DependencyTracker *, uint32_t>::Iterator F = dep->instances.find(this);
-			ERR_CONTINUE(!F);
-			if (F->value != instance_version) {
-				Pair<Dependency *, DependencyTracker *> p;
-				p.first = dep;
-				p.second = F->key;
-				to_clean_up.push_back(p);
+		uint32_t i = 0;
+		while (i < dependencies.size()) {
+			if (dependencies[i].version != instance_version) {
+				dependencies[i].dependency->instances.erase(this);
+				dependencies.remove_at_unordered(i);
+			} else {
+				i++;
 			}
-		}
-
-		while (to_clean_up.size()) {
-			to_clean_up.front()->get().first->instances.erase(to_clean_up.front()->get().second);
-			dependencies.erase(to_clean_up.front()->get().first);
-			to_clean_up.pop_front();
 		}
 	}
 
 	void clear() { // clear all dependencies
-		for (Dependency *E : dependencies) {
-			Dependency *dep = E;
-			dep->instances.erase(this);
+		for (const TrackedDependency &E : dependencies) {
+			E.dependency->instances.erase(this);
 		}
 		dependencies.clear();
 	}
@@ -125,8 +121,24 @@ public:
 
 private:
 	friend class Dependency;
+
+	struct TrackedDependency {
+		Dependency *dependency = nullptr;
+		uint32_t version = 0;
+	};
+
 	uint32_t instance_version = 0;
-	HashSet<Dependency *> dependencies;
+	// There are usually only a few dependencies, so searching them is faster than using a hash table.
+	LocalVector<TrackedDependency> dependencies;
+
+	void dependency_deleted(Dependency *p_dependency) {
+		for (uint32_t i = 0; i < dependencies.size(); i++) {
+			if (dependencies[i].dependency == p_dependency) {
+				dependencies.remove_at_unordered(i);
+				return;
+			}
+		}
+	}
 };
 
 class RendererUtilities {

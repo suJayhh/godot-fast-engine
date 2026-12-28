@@ -633,11 +633,8 @@ void ShaderData::get_instance_param_list(List<RendererMaterialStorage::InstanceS
 }
 
 bool ShaderData::is_parameter_texture(const StringName &p_param) const {
-	if (!uniforms.has(p_param)) {
-		return false;
-	}
-
-	return uniforms[p_param].is_texture();
+	const ShaderLanguage::ShaderNode::Uniform *uniform = uniforms.getptr(p_param);
+	return uniform && uniform->is_texture();
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -2524,7 +2521,15 @@ void MaterialStorage::material_set_param(RID p_material, const StringName &p_par
 		material->params.erase(p_param);
 	} else {
 		ERR_FAIL_COND(p_value.get_type() == Variant::OBJECT); //object not allowed
-		material->params[p_param] = p_value;
+		Variant *param = material->params.getptr(p_param);
+		if (param) {
+			if (is_same_uniform_value(*param, p_value)) {
+				return; // Nothing changed, no need to update the material.
+			}
+			*param = p_value;
+		} else {
+			material->params.insert(p_param, p_value);
+		}
 	}
 
 	if (material->shader && material->shader->data) { //shader is valid
