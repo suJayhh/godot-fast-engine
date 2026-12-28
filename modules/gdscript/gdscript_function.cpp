@@ -121,8 +121,8 @@ Variant GDScriptFunction::get_constant(int p_idx) const {
 }
 
 StringName GDScriptFunction::get_global_name(int p_idx) const {
-	ERR_FAIL_INDEX_V(p_idx, global_names.size(), "<errgname>");
-	return global_names[p_idx];
+	ERR_FAIL_INDEX_V(p_idx, _names_count, "<errgname>");
+	return _global_names_ptr[p_idx];
 }
 
 struct _GDFKC {
@@ -141,9 +141,13 @@ struct _GDFKCS {
 };
 
 void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<StringName, int>> *r_stackvars) const {
+	if (!locals_info) {
+		return;
+	}
+
 	int oc = 0;
 	HashMap<StringName, _GDFKC> sdmap;
-	for (const StackDebug &sd : stack_debug) {
+	for (const StackDebug &sd : locals_info->stack_debug) {
 		if (sd.line >= p_line) {
 			break;
 		}
@@ -725,7 +729,47 @@ GDScriptFunction::InlineCache::~InlineCache() {
 
 // Moves what's read while running the function to a single block of memory. These are lots of small pieces which are rarely
 // in the CPU cache if there are many functions, and having them side by side makes it possible to load several of them at once.
-void GDScriptFunction::_move_data_together() {
+void GDScriptFunction::_set_tables(const Tables &p_tables, int p_inline_caches_count) {
+	_code_size = p_tables.code.size();
+	_constant_count = p_tables.constants.size();
+	_names_count = p_tables.global_names.size() + p_tables.constant_names.size();
+	_lambdas_count = p_tables.lambdas.size();
+	_temporary_slots_count = p_tables.temporary_slots.size();
+	_default_arg_count = MAX(0, p_tables.default_arguments.size() - 1);
+	_inline_caches_count = p_inline_caches_count;
+#ifdef DEBUG_ENABLED
+	_global_names_count = p_tables.global_names.size();
+	_operator_funcs_count = p_tables.operator_funcs.size();
+	_setters_count = p_tables.setters.size();
+	_getters_count = p_tables.getters.size();
+	_keyed_setters_count = p_tables.keyed_setters.size();
+	_keyed_getters_count = p_tables.keyed_getters.size();
+	_indexed_setters_count = p_tables.indexed_setters.size();
+	_indexed_getters_count = p_tables.indexed_getters.size();
+	_builtin_methods_count = p_tables.builtin_methods.size();
+	_constructors_count = p_tables.constructors.size();
+	_utilities_count = p_tables.utilities.size();
+	_utility_handles_count = p_tables.utility_handles.size();
+	_gds_utilities_count = p_tables.gds_utilities.size();
+	_methods_count = p_tables.methods.size();
+#endif
+
+	// Most of the functions don't have many arguments and temporaries. What begins running the function needs these, so they're next to the rest of that.
+	const bool few_arguments = p_tables.argument_fast_types.size() <= std_size(_few_argument_fast_types);
+	if (few_arguments) {
+		for (uint32_t i = 0; i < p_tables.argument_fast_types.size(); i++) {
+			_few_argument_fast_types[i] = p_tables.argument_fast_types[i];
+		}
+		_argument_fast_types_ptr = _few_argument_fast_types;
+	}
+	const bool few_temporary_slots = p_tables.temporary_slots.size() <= std_size(_few_temporary_slots);
+	if (few_temporary_slots) {
+		for (uint32_t i = 0; i < p_tables.temporary_slots.size(); i++) {
+			_few_temporary_slots[i] = p_tables.temporary_slots[i];
+		}
+		_temporary_slots_ptr = _few_temporary_slots;
+	}
+
 	constexpr size_t CACHE_LINE_SIZE = 64;
 	uint8_t *block = nullptr;
 	size_t offset = 0;
@@ -735,45 +779,47 @@ void GDScriptFunction::_move_data_together() {
 		offset = start + p_size;
 		return start;
 	};
-	const auto move_table = [&](auto &r_table, auto *&r_ptr) {
-		using Element = std::remove_reference_t<decltype(*r_table.ptrw())>;
-		static_assert(std::is_trivially_copyable_v<Element>);
-		const size_t start = reserve(r_table.size() * sizeof(Element), alignof(Element));
-		if (block && !r_table.is_empty()) {
-			memcpy(block + start, r_table.ptr(), r_table.size() * sizeof(Element));
-			r_ptr = reinterpret_cast<Element *>(block + start);
-			if constexpr (!std::is_same_v<Element, GDScriptFunction *>) {
-				r_table.clear();
+	const auto copy_table = [&](const auto &p_table, auto *&r_ptr) {
+		using Element = std::remove_const_t<std::remove_reference_t<decltype(*p_table.ptr())>>;
+		const size_t start = reserve(p_table.size() * sizeof(Element), alignof(Element));
+		if (block && !p_table.is_empty()) {
+			Element *elements = reinterpret_cast<Element *>(block + start);
+			for (decltype(p_table.size()) i = 0; i < p_table.size(); i++) {
+				memnew_placement(&elements[i], Element(p_table[i]));
 			}
+			r_ptr = elements;
 		}
 	};
-	const auto move_everything = [&]() {
-		move_table(code, _code_ptr);
-
-		const size_t constants_start = reserve(constants.size() * sizeof(Variant), alignof(Variant));
-		if (block && !constants.is_empty()) {
-			_constants_ptr = reinterpret_cast<Variant *>(block + constants_start);
-			for (int i = 0; i < constants.size(); i++) {
-				memnew_placement(&_constants_ptr[i], Variant(constants[i]));
-			}
-			constants.clear();
+	const auto copy_everything = [&]() {
+		copy_table(p_tables.code, _code_ptr);
+		copy_table(p_tables.constants, _constants_ptr);
+		copy_table(p_tables.operator_funcs, _operator_funcs_ptr);
+		copy_table(p_tables.constructors, _constructors_ptr);
+		copy_table(p_tables.utilities, _utilities_ptr);
+		copy_table(p_tables.builtin_methods, _builtin_methods_ptr);
+		copy_table(p_tables.methods, _methods_ptr);
+		copy_table(p_tables.setters, _setters_ptr);
+		copy_table(p_tables.getters, _getters_ptr);
+		copy_table(p_tables.keyed_setters, _keyed_setters_ptr);
+		copy_table(p_tables.keyed_getters, _keyed_getters_ptr);
+		copy_table(p_tables.indexed_setters, _indexed_setters_ptr);
+		copy_table(p_tables.indexed_getters, _indexed_getters_ptr);
+		copy_table(p_tables.utility_handles, _utility_handles_ptr);
+		copy_table(p_tables.gds_utilities, _gds_utilities_ptr);
+		copy_table(p_tables.lambdas, _lambdas_ptr);
+		copy_table(p_tables.default_arguments, _default_arg_ptr);
+		if (!few_temporary_slots) {
+			copy_table(p_tables.temporary_slots, _temporary_slots_ptr);
 		}
-
-		move_table(operator_funcs, _operator_funcs_ptr);
-		move_table(constructors, _constructors_ptr);
-		move_table(utilities, _utilities_ptr);
-		move_table(builtin_methods, _builtin_methods_ptr);
-		move_table(methods, _methods_ptr);
-		move_table(setters, _setters_ptr);
-		move_table(getters, _getters_ptr);
-		move_table(keyed_setters, _keyed_setters_ptr);
-		move_table(keyed_getters, _keyed_getters_ptr);
-		move_table(indexed_setters, _indexed_setters_ptr);
-		move_table(indexed_getters, _indexed_getters_ptr);
-		move_table(utility_handles, _utility_handles_ptr);
-		move_table(gds_utilities, _gds_utilities_ptr);
-		move_table(lambdas, _lambdas_ptr);
-		move_table(default_arguments, _default_arg_ptr);
+		if (!few_arguments) {
+			copy_table(p_tables.argument_fast_types, _argument_fast_types_ptr);
+		}
+		copy_table(p_tables.global_names, _global_names_ptr);
+		const StringName *constant_names = nullptr;
+		copy_table(p_tables.constant_names, constant_names);
+		if (!_global_names_ptr) {
+			_global_names_ptr = constant_names;
+		}
 
 		static_assert(sizeof(InlineCache) == CACHE_LINE_SIZE || sizeof(void *) != 8);
 		const int cache_count = _get_allocated_inline_cache_count();
@@ -786,22 +832,22 @@ void GDScriptFunction::_move_data_together() {
 		}
 	};
 
-	move_everything(); // Only finds out the size.
+	copy_everything(); // Only finds out the size.
 	if (offset == 0) {
 		return;
 	}
 	_data_block = Memory::alloc_aligned_static(offset, CACHE_LINE_SIZE);
 	block = static_cast<uint8_t *>(_data_block);
-	ERR_FAIL_NULL(block);
+	CRASH_COND_MSG(!block, "Out of memory");
 	offset = 0;
-	move_everything();
+	copy_everything();
 }
 
 GDScriptFunction::~GDScriptFunction() {
 	get_script()->member_functions.erase(name);
 
-	for (int i = 0; i < lambdas.size(); i++) {
-		memdelete(lambdas[i]);
+	for (int i = 0; i < _lambdas_count; i++) {
+		memdelete(_lambdas_ptr[i]);
 	}
 
 	for (int i = 0; i < argument_types.size(); i++) {
@@ -816,6 +862,10 @@ GDScriptFunction::~GDScriptFunction() {
 	}
 #endif
 
+	if (locals_info) {
+		memdelete(locals_info);
+	}
+
 	// This has to be the last thing, as a constant can be what's keeping the script alive, and the lambdas still need it.
 	if (_data_block) {
 		for (int i = 0; i < _get_allocated_inline_cache_count(); i++) {
@@ -823,6 +873,9 @@ GDScriptFunction::~GDScriptFunction() {
 		}
 		for (int i = 0; i < _constant_count; i++) {
 			_constants_ptr[i].~Variant();
+		}
+		for (int i = 0; i < _names_count; i++) {
+			_global_names_ptr[i].~StringName();
 		}
 		Memory::free_aligned_static(_data_block);
 	}

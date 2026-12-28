@@ -163,12 +163,12 @@ void GDScriptByteCodeGenerator::pop_temporary() {
 void GDScriptByteCodeGenerator::start_parameters() {
 	if (function->_default_arg_count > 0) {
 		append(GDScriptFunction::OPCODE_JUMP_TO_DEF_ARGUMENT);
-		function->default_arguments.push_back(opcodes.size());
+		tables.default_arguments.push_back(opcodes.size());
 	}
 }
 
 void GDScriptByteCodeGenerator::end_parameters() {
-	function->default_arguments.reverse();
+	tables.default_arguments.reverse();
 }
 
 void GDScriptByteCodeGenerator::write_start(GDScript *p_script, const StringName &p_function_name, bool p_static, Variant p_rpc_config, const GDScriptDataType &p_return_type) {
@@ -185,7 +185,6 @@ void GDScriptByteCodeGenerator::write_start(GDScript *p_script, const StringName
 
 	function->_static = p_static;
 	function->return_type = p_return_type;
-	function->rpc_config = p_rpc_config;
 	function->_argument_count = 0;
 }
 
@@ -203,280 +202,78 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 			opcodes.write[temporaries[i].bytecode_indices[j]] = GDScriptFunction::make_address(GDScriptFunction::ADDR_TYPE_STACK, stack_index);
 		}
 		if (temporaries[i].type != Variant::NIL) {
-			function->temporary_slots.push_back(Pair(stack_index, temporaries[i].type));
+			tables.temporary_slots.push_back(Pair(stack_index, temporaries[i].type));
 		}
 	}
-	function->_temporary_slots_count = function->temporary_slots.size();
-	if (function->temporary_slots.size() <= std_size(function->_few_temporary_slots)) {
-		for (uint32_t i = 0; i < function->temporary_slots.size(); i++) {
-			function->_few_temporary_slots[i] = function->temporary_slots[i];
+
+	tables.code = opcodes;
+
+	tables.constants.resize(constant_map.size() + exact_constant_map.size());
+	for (const KeyValue<Variant, int> &K : constant_map) {
+		constexpr int MAX_NAME_LENGTH = 32;
+		const String *string = K.key.get_type() == Variant::STRING ? VariantInternal::get_string(&K.key) : nullptr;
+		if (string && !string->is_empty() && string->length() <= MAX_NAME_LENGTH) {
+			// Likely a key of a dictionary, which can be used in many places.
+			const StringName constant_name = *string;
+			tables.constants.write[K.value] = constant_name.get_string();
+			tables.constant_names.push_back(constant_name);
+		} else {
+			tables.constants.write[K.value] = K.key;
 		}
-		function->temporary_slots.reset();
-		function->_temporary_slots_ptr = function->_few_temporary_slots;
-	} else {
-		function->_temporary_slots_ptr = function->temporary_slots.ptr();
+	}
+	for (const KeyValue<Variant, int> &K : exact_constant_map) {
+		tables.constants.write[K.value] = K.key;
 	}
 
-	if (constant_map.size() || exact_constant_map.size()) {
-		function->_constant_count = constant_map.size() + exact_constant_map.size();
-		function->constants.resize(function->_constant_count);
-		function->_constants_ptr = function->constants.ptrw();
-		for (const KeyValue<Variant, int> &K : constant_map) {
-			constexpr int MAX_NAME_LENGTH = 32;
-			const String *string = K.key.get_type() == Variant::STRING ? VariantInternal::get_string(&K.key) : nullptr;
-			if (string && !string->is_empty() && string->length() <= MAX_NAME_LENGTH) {
-				// Likely a key of a dictionary, which can be used in many places.
-				const StringName constant_name = *string;
-				function->constants.write[K.value] = constant_name.get_string();
-				function->constant_names.push_back(constant_name);
-			} else {
-				function->constants.write[K.value] = K.key;
-			}
+	const auto fill_table = [](auto &r_table, const auto &p_map) {
+		r_table.resize(p_map.size());
+		for (const auto &E : p_map) {
+			r_table.write[E.value] = E.key;
 		}
-		for (const KeyValue<Variant, int> &K : exact_constant_map) {
-			function->constants.write[K.value] = K.key;
-		}
-		for (const KeyValue<StringName, int> &K : local_constants) {
-			function->constant_map.insert(K.key, function->constants[K.value]);
-		}
-	} else {
-		function->_constants_ptr = nullptr;
-		function->_constant_count = 0;
-	}
+	};
+	fill_table(tables.global_names, name_map);
+	fill_table(tables.operator_funcs, operator_func_map);
+	fill_table(tables.setters, setters_map);
+	fill_table(tables.getters, getters_map);
+	fill_table(tables.keyed_setters, keyed_setters_map);
+	fill_table(tables.keyed_getters, keyed_getters_map);
+	fill_table(tables.indexed_setters, indexed_setters_map);
+	fill_table(tables.indexed_getters, indexed_getters_map);
+	fill_table(tables.builtin_methods, builtin_method_map);
+	fill_table(tables.constructors, constructors_map);
+	fill_table(tables.utility_handles, utility_handles_map);
+	fill_table(tables.utilities, utilities_map);
+	fill_table(tables.gds_utilities, gds_utilities_map);
+	fill_table(tables.methods, method_bind_map);
+	fill_table(tables.lambdas, lambdas_map);
 
-	if (name_map.size()) {
-		function->global_names.resize(name_map.size());
-		function->_global_names_ptr = &function->global_names[0];
-		for (const KeyValue<StringName, int> &E : name_map) {
-			function->global_names.write[E.value] = E.key;
-		}
-		function->_global_names_count = function->global_names.size();
-
-	} else {
-		function->_global_names_ptr = nullptr;
-		function->_global_names_count = 0;
-	}
-
-	if (opcodes.size()) {
-		function->code = opcodes;
-		function->_code_ptr = &function->code.write[0];
-		function->_code_size = opcodes.size();
-
-	} else {
-		function->_code_ptr = nullptr;
-		function->_code_size = 0;
-	}
-
-	if (function->default_arguments.size()) {
-		function->_default_arg_count = function->default_arguments.size() - 1;
-		function->_default_arg_ptr = &function->default_arguments[0];
-	} else {
-		function->_default_arg_count = 0;
-		function->_default_arg_ptr = nullptr;
-	}
-
-	if (operator_func_map.size()) {
-		function->operator_funcs.resize(operator_func_map.size());
-		function->_operator_funcs_count = function->operator_funcs.size();
-		function->_operator_funcs_ptr = function->operator_funcs.ptr();
-		for (const KeyValue<Variant::ValidatedOperatorEvaluator, int> &E : operator_func_map) {
-			function->operator_funcs.write[E.value] = E.key;
-		}
-	} else {
-		function->_operator_funcs_count = 0;
-		function->_operator_funcs_ptr = nullptr;
-	}
-
-	if (setters_map.size()) {
-		function->setters.resize(setters_map.size());
-		function->_setters_count = function->setters.size();
-		function->_setters_ptr = function->setters.ptr();
-		for (const KeyValue<Variant::ValidatedSetter, int> &E : setters_map) {
-			function->setters.write[E.value] = E.key;
-		}
-	} else {
-		function->_setters_count = 0;
-		function->_setters_ptr = nullptr;
-	}
-
-	if (getters_map.size()) {
-		function->getters.resize(getters_map.size());
-		function->_getters_count = function->getters.size();
-		function->_getters_ptr = function->getters.ptr();
-		for (const KeyValue<Variant::ValidatedGetter, int> &E : getters_map) {
-			function->getters.write[E.value] = E.key;
-		}
-	} else {
-		function->_getters_count = 0;
-		function->_getters_ptr = nullptr;
-	}
-
-	if (keyed_setters_map.size()) {
-		function->keyed_setters.resize(keyed_setters_map.size());
-		function->_keyed_setters_count = function->keyed_setters.size();
-		function->_keyed_setters_ptr = function->keyed_setters.ptr();
-		for (const KeyValue<Variant::ValidatedKeyedSetter, int> &E : keyed_setters_map) {
-			function->keyed_setters.write[E.value] = E.key;
-		}
-	} else {
-		function->_keyed_setters_count = 0;
-		function->_keyed_setters_ptr = nullptr;
-	}
-
-	if (keyed_getters_map.size()) {
-		function->keyed_getters.resize(keyed_getters_map.size());
-		function->_keyed_getters_count = function->keyed_getters.size();
-		function->_keyed_getters_ptr = function->keyed_getters.ptr();
-		for (const KeyValue<Variant::ValidatedKeyedGetter, int> &E : keyed_getters_map) {
-			function->keyed_getters.write[E.value] = E.key;
-		}
-	} else {
-		function->_keyed_getters_count = 0;
-		function->_keyed_getters_ptr = nullptr;
-	}
-
-	if (indexed_setters_map.size()) {
-		function->indexed_setters.resize(indexed_setters_map.size());
-		function->_indexed_setters_count = function->indexed_setters.size();
-		function->_indexed_setters_ptr = function->indexed_setters.ptr();
-		for (const KeyValue<Variant::ValidatedIndexedSetter, int> &E : indexed_setters_map) {
-			function->indexed_setters.write[E.value] = E.key;
-		}
-	} else {
-		function->_indexed_setters_count = 0;
-		function->_indexed_setters_ptr = nullptr;
-	}
-
-	if (indexed_getters_map.size()) {
-		function->indexed_getters.resize(indexed_getters_map.size());
-		function->_indexed_getters_count = function->indexed_getters.size();
-		function->_indexed_getters_ptr = function->indexed_getters.ptr();
-		for (const KeyValue<Variant::ValidatedIndexedGetter, int> &E : indexed_getters_map) {
-			function->indexed_getters.write[E.value] = E.key;
-		}
-	} else {
-		function->_indexed_getters_count = 0;
-		function->_indexed_getters_ptr = nullptr;
-	}
-
-	if (builtin_method_map.size()) {
-		function->builtin_methods.resize(builtin_method_map.size());
-		function->_builtin_methods_ptr = function->builtin_methods.ptr();
-		function->_builtin_methods_count = builtin_method_map.size();
-		for (const KeyValue<Variant::ValidatedBuiltInMethod, int> &E : builtin_method_map) {
-			function->builtin_methods.write[E.value] = E.key;
-		}
-	} else {
-		function->_builtin_methods_ptr = nullptr;
-		function->_builtin_methods_count = 0;
-	}
-
-	if (constructors_map.size()) {
-		function->constructors.resize(constructors_map.size());
-		function->_constructors_ptr = function->constructors.ptr();
-		function->_constructors_count = constructors_map.size();
-		for (const KeyValue<Variant::ValidatedConstructor, int> &E : constructors_map) {
-			function->constructors.write[E.value] = E.key;
-		}
-	} else {
-		function->_constructors_ptr = nullptr;
-		function->_constructors_count = 0;
-	}
-
-	if (utility_handles_map.size()) {
-		function->utility_handles.resize(utility_handles_map.size());
-		function->_utility_handles_ptr = function->utility_handles.ptr();
-		function->_utility_handles_count = utility_handles_map.size();
-		for (const KeyValue<const void *, int> &E : utility_handles_map) {
-			function->utility_handles.write[E.value] = E.key;
-		}
-	} else {
-		function->_utility_handles_ptr = nullptr;
-		function->_utility_handles_count = 0;
-	}
-
-	if (utilities_map.size()) {
-		function->utilities.resize(utilities_map.size());
-		function->_utilities_ptr = function->utilities.ptr();
-		function->_utilities_count = utilities_map.size();
-		for (const KeyValue<Variant::ValidatedUtilityFunction, int> &E : utilities_map) {
-			function->utilities.write[E.value] = E.key;
-		}
-	} else {
-		function->_utilities_ptr = nullptr;
-		function->_utilities_count = 0;
-	}
-
-	if (gds_utilities_map.size()) {
-		function->gds_utilities.resize(gds_utilities_map.size());
-		function->_gds_utilities_ptr = function->gds_utilities.ptr();
-		function->_gds_utilities_count = gds_utilities_map.size();
-		for (const KeyValue<GDScriptUtilityFunctions::FunctionPtr, int> &E : gds_utilities_map) {
-			function->gds_utilities.write[E.value] = E.key;
-		}
-	} else {
-		function->_gds_utilities_ptr = nullptr;
-		function->_gds_utilities_count = 0;
-	}
-
-	if (method_bind_map.size()) {
-		function->methods.resize(method_bind_map.size());
-		function->_methods_ptr = function->methods.ptrw();
-		function->_methods_count = method_bind_map.size();
-		for (const KeyValue<MethodBind *, int> &E : method_bind_map) {
-			function->methods.write[E.value] = E.key;
-		}
-	} else {
-		function->_methods_ptr = nullptr;
-		function->_methods_count = 0;
-	}
-
-	if (lambdas_map.size()) {
-		function->lambdas.resize(lambdas_map.size());
-		function->_lambdas_ptr = function->lambdas.ptrw();
-		function->_lambdas_count = lambdas_map.size();
-		for (const KeyValue<GDScriptFunction *, int> &E : lambdas_map) {
-			function->lambdas.write[E.value] = E.key;
-		}
-	} else {
-		function->_lambdas_ptr = nullptr;
-		function->_lambdas_count = 0;
-	}
-
-	function->_inline_caches_count = inline_cache_count;
-
-	for (const StringName &global_name : function->global_names) {
+	for (const StringName &global_name : tables.global_names) {
 		const_cast<StringName &>(global_name).make_immortal(); // These get copied quite often.
 	}
 
-	function->argument_fast_types.resize(function->argument_types.size());
+	tables.argument_fast_types.resize(function->argument_types.size());
 	for (int i = 0; i < function->argument_types.size(); i++) {
 		const GDScriptDataType &type = function->argument_types[i];
 		if (!type.has_type()) {
-			function->argument_fast_types[i] = Variant::VARIANT_MAX;
+			tables.argument_fast_types[i] = Variant::VARIANT_MAX;
 		} else if (type.kind == GDScriptDataType::BUILTIN && !type.has_container_element_types()) {
-			function->argument_fast_types[i] = type.builtin_type;
+			tables.argument_fast_types[i] = type.builtin_type;
 		} else {
-			function->argument_fast_types[i] = Variant::NIL;
+			tables.argument_fast_types[i] = Variant::NIL;
 		}
-	}
-	if (function->argument_fast_types.size() <= std_size(function->_few_argument_fast_types)) {
-		for (uint32_t i = 0; i < function->argument_fast_types.size(); i++) {
-			function->_few_argument_fast_types[i] = function->argument_fast_types[i];
-		}
-		function->argument_fast_types.reset();
-		function->_argument_fast_types_ptr = function->_few_argument_fast_types;
-	} else {
-		function->_argument_fast_types_ptr = function->argument_fast_types.ptr();
 	}
 
 	if (GDScriptLanguage::get_singleton()->should_track_locals()) {
-		function->stack_debug = stack_debug;
+		function->locals_info = memnew(GDScriptFunction::LocalsInfo);
+		function->locals_info->stack_debug = stack_debug;
+		for (const KeyValue<StringName, int> &K : local_constants) {
+			function->locals_info->constant_map.insert(K.key, tables.constants[K.value]);
+		}
 	}
 	function->_stack_size = GDScriptFunction::FIXED_ADDRESSES_MAX + max_locals + temporaries.size();
 	function->_instruction_args_size = instr_args_max;
 
-	function->_move_data_together();
+	function->_set_tables(tables, inline_cache_count);
 
 #ifdef DEBUG_ENABLED
 	function->operator_names = operator_names;
@@ -1359,7 +1156,7 @@ void GDScriptByteCodeGenerator::write_assign_default_parameter(const Address &p_
 	} else {
 		write_assign(p_dst, p_src);
 	}
-	function->default_arguments.push_back(opcodes.size());
+	tables.default_arguments.push_back(opcodes.size());
 }
 
 void GDScriptByteCodeGenerator::write_store_global(const Address &p_dst, int p_global_index) {

@@ -78,6 +78,7 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 
 	bool ended = false;
 	GDScriptFunction *function = nullptr;
+	GDScriptFunction::Tables tables;
 
 	Vector<int> opcodes;
 	List<int> stack_identifiers_counts;

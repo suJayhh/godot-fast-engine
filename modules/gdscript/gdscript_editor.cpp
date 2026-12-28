@@ -343,8 +343,9 @@ void GDScriptLanguage::debug_get_stack_level_locals(int p_level, List<String> *p
 	for (const Pair<StringName, int> &E : locals) {
 		p_locals->push_back(E.first);
 
-		if (f->constant_map.has(E.first)) {
-			p_values->push_back(f->constant_map[E.first]);
+		// There can only be locals if this exists.
+		if (f->locals_info->constant_map.has(E.first)) {
+			p_values->push_back(f->locals_info->constant_map[E.first]);
 		} else {
 			p_values->push_back(cl->stack[E.second]);
 		}
