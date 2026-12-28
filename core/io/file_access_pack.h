@@ -150,6 +150,11 @@ private:
 
 	static PathHash _hash_path(const String &p_path);
 
+	// Unknown UIDs are reported even if there are no packs.
+	_FORCE_INLINE_ bool _can_skip_lookup(const String &p_path) const {
+		return files.is_empty() && !p_path.begins_with("uid://");
+	}
+
 	static _FORCE_INLINE_ PathHash _hash_path_or_uid(const String &p_path) {
 		if (p_path.begins_with("uid://")) {
 			return _hash_path(ResourceUID::uid_to_path(p_path));
@@ -276,7 +281,7 @@ public:
 };
 
 int64_t PackedData::get_size(const String &p_path) {
-	if (files.is_empty()) {
+	if (_can_skip_lookup(p_path)) {
 		return -1; // File not found.
 	}
 
@@ -291,7 +296,7 @@ int64_t PackedData::get_size(const String &p_path) {
 }
 
 Ref<FileAccess> PackedData::try_open_path(const String &p_path, const Vector<uint8_t> &p_decryption_key) {
-	if (files.is_empty()) {
+	if (_can_skip_lookup(p_path)) {
 		return nullptr; // Not found.
 	}
 
@@ -304,7 +309,7 @@ Ref<FileAccess> PackedData::try_open_path(const String &p_path, const Vector<uin
 }
 
 bool PackedData::has_path(const String &p_path) {
-	return !files.is_empty() && files.has(_hash_path_or_uid(p_path));
+	return !_can_skip_lookup(p_path) && files.has(_hash_path_or_uid(p_path));
 }
 
 bool PackedData::has_directory(const String &p_path) {

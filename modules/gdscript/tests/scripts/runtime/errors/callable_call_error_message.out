@@ -1,0 +1,3 @@
+GDTEST_RUNTIME_ERROR
+>> SCRIPT ERROR at runtime/errors/callable_call_error_message.gd:2 on call_without_result(): Invalid call function '@GDScript::range (Callable)': Range too big.
+>> SCRIPT ERROR at runtime/errors/callable_call_error_message.gd:5 on call_with_result(): Invalid call function '@GDScript::range (Callable)': Range too big.

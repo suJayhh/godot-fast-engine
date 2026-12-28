@@ -2085,6 +2085,9 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						InlineCache &cache = _inline_caches_ptr[_code_ptr[ip + 4]];
 						const InlineCache::Entry *entry = cache.find(obj);
 						if (likely(entry && (entry->value_type == Variant::VARIANT_MAX || entry->value_type == value->get_type()))) {
+#ifdef TOOLS_ENABLED
+							obj->mark_property_edited(); // First, since the setter could free the object.
+#endif
 							switch (entry->kind) {
 								case InlineCache::Entry::MEMBER_VARIABLE: {
 									GDScriptInstance *instance = static_cast<GDScriptInstance *>(obj->get_script_instance());
@@ -2107,9 +2110,6 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 									valid = false; // Never added by `add_set()`.
 								} break;
 							}
-#ifdef TOOLS_ENABLED
-							obj->mark_property_edited();
-#endif
 							ip += 6;
 							DISPATCH_OPCODE;
 						}
@@ -2930,7 +2930,14 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (call_ret) {
 					GET_INSTRUCTION_ARG(ret, argc + 1);
 					_call_method(base, *methodname, _inline_caches_ptr[_code_ptr[ip + 3]], (const Variant **)argptrs, argc, temp_ret, err);
-					*ret = std::move(temp_ret);
+#ifdef DEBUG_ENABLED
+					if (unlikely(err.error != Callable::CallError::CALL_OK)) {
+						*ret = temp_ret; // It can contain the error message, which is needed below.
+					} else
+#endif
+					{
+						*ret = std::move(temp_ret);
+					}
 #ifdef DEBUG_ENABLED
 					if (ret->get_type() == Variant::NIL) {
 						if (base_type == Variant::OBJECT) {
