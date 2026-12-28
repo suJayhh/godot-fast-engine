@@ -46,6 +46,8 @@ class GDScriptInstance;
 class GDScript;
 
 class GDScriptDataType {
+	bool _is_container_element_type(const ContainerTypeValidate &p_type, int p_index) const;
+
 public:
 	Vector<GDScriptDataType> container_element_types;
 
