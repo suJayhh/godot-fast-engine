@@ -460,7 +460,7 @@ template <typename A, typename B>
 class OperatorEvaluatorEqual : public CommonEvaluate<OperatorEvaluatorEqual<A, B>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) == VariantInternalAccessor<B>::get(right);
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) == VariantInternalAccessor<B>::get(right));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) == PtrToArg<B>::convert(right), r_ret);
@@ -473,7 +473,7 @@ public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Object *a = left->get_validated_object();
 		const Object *b = right->get_validated_object();
-		VariantInternalAccessor<bool>::get(r_ret) = a == b;
+		VariantInternal::set_bool(r_ret, a == b);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Object *>::convert(left) == PtrToArg<Object *>::convert(right), r_ret);
@@ -485,7 +485,7 @@ class OperatorEvaluatorEqualObjectNil : public CommonEvaluate<OperatorEvaluatorE
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Object *a = left->get_validated_object();
-		VariantInternalAccessor<bool>::get(r_ret) = a == nullptr;
+		VariantInternal::set_bool(r_ret, a == nullptr);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Object *>::convert(left) == nullptr, r_ret);
@@ -497,7 +497,7 @@ class OperatorEvaluatorEqualNilObject : public CommonEvaluate<OperatorEvaluatorE
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Object *b = right->get_validated_object();
-		VariantInternalAccessor<bool>::get(r_ret) = nullptr == b;
+		VariantInternal::set_bool(r_ret, nullptr == b);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(nullptr == PtrToArg<Object *>::convert(right), r_ret);
@@ -509,7 +509,7 @@ template <typename A, typename B>
 class OperatorEvaluatorNotEqual : public CommonEvaluate<OperatorEvaluatorNotEqual<A, B>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) != VariantInternalAccessor<B>::get(right);
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) != VariantInternalAccessor<B>::get(right));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) != PtrToArg<B>::convert(right), r_ret);
@@ -522,7 +522,7 @@ public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		Object *a = left->get_validated_object();
 		Object *b = right->get_validated_object();
-		VariantInternalAccessor<bool>::get(r_ret) = a != b;
+		VariantInternal::set_bool(r_ret, a != b);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Object *>::convert(left) != PtrToArg<Object *>::convert(right), r_ret);
@@ -534,7 +534,7 @@ class OperatorEvaluatorNotEqualObjectNil : public CommonEvaluate<OperatorEvaluat
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		Object *a = left->get_validated_object();
-		VariantInternalAccessor<bool>::get(r_ret) = a != nullptr;
+		VariantInternal::set_bool(r_ret, a != nullptr);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Object *>::convert(left) != nullptr, r_ret);
@@ -546,7 +546,7 @@ class OperatorEvaluatorNotEqualNilObject : public CommonEvaluate<OperatorEvaluat
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		Object *b = right->get_validated_object();
-		VariantInternalAccessor<bool>::get(r_ret) = nullptr != b;
+		VariantInternal::set_bool(r_ret, nullptr != b);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(nullptr != PtrToArg<Object *>::convert(right), r_ret);
@@ -558,7 +558,7 @@ template <typename A, typename B>
 class OperatorEvaluatorLess : public CommonEvaluate<OperatorEvaluatorLess<A, B>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) < VariantInternalAccessor<B>::get(right);
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) < VariantInternalAccessor<B>::get(right));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) < PtrToArg<B>::convert(right), r_ret);
@@ -570,7 +570,7 @@ template <typename A, typename B>
 class OperatorEvaluatorLessEqual : public CommonEvaluate<OperatorEvaluatorLessEqual<A, B>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) <= VariantInternalAccessor<B>::get(right);
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) <= VariantInternalAccessor<B>::get(right));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) <= PtrToArg<B>::convert(right), r_ret);
@@ -582,7 +582,7 @@ template <typename A, typename B>
 class OperatorEvaluatorGreater : public CommonEvaluate<OperatorEvaluatorGreater<A, B>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) > VariantInternalAccessor<B>::get(right);
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) > VariantInternalAccessor<B>::get(right));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) > PtrToArg<B>::convert(right), r_ret);
@@ -594,7 +594,7 @@ template <typename A, typename B>
 class OperatorEvaluatorGreaterEqual : public CommonEvaluate<OperatorEvaluatorGreaterEqual<A, B>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) >= VariantInternalAccessor<B>::get(right);
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) >= VariantInternalAccessor<B>::get(right));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) >= PtrToArg<B>::convert(right), r_ret);
@@ -606,7 +606,7 @@ template <typename A, typename B>
 class OperatorEvaluatorAnd : public CommonEvaluate<OperatorEvaluatorAnd<A, B>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) && VariantInternalAccessor<B>::get(right);
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) && VariantInternalAccessor<B>::get(right));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) && PtrToArg<B>::convert(right), r_ret);
@@ -618,7 +618,7 @@ template <typename A, typename B>
 class OperatorEvaluatorOr : public CommonEvaluate<OperatorEvaluatorOr<A, B>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) || VariantInternalAccessor<B>::get(right);
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) || VariantInternalAccessor<B>::get(right));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) || PtrToArg<B>::convert(right), r_ret);
@@ -634,7 +634,7 @@ public:
 		return ((a) || (b)) && !((a) && (b));
 	}
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = xor_op(VariantInternalAccessor<A>::get(left), VariantInternalAccessor<B>::get(right));
+		VariantInternal::set_bool(r_ret, xor_op(VariantInternalAccessor<A>::get(left), VariantInternalAccessor<B>::get(right)));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(xor_op(PtrToArg<A>::convert(left), PtrToArg<B>::convert(right)), r_ret);
@@ -646,7 +646,7 @@ template <typename A>
 class OperatorEvaluatorNot : public CommonEvaluate<OperatorEvaluatorNot<A>> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = VariantInternalAccessor<A>::get(left) == A();
+		VariantInternal::set_bool(r_ret, VariantInternalAccessor<A>::get(left) == A());
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<A>::convert(left) == A(), r_ret);
@@ -833,7 +833,7 @@ public:
 class OperatorEvaluatorAlwaysTrue : public CommonEvaluate<OperatorEvaluatorAlwaysTrue> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = true;
+		VariantInternal::set_bool(r_ret, true);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(true, r_ret);
@@ -844,7 +844,7 @@ public:
 class OperatorEvaluatorAlwaysFalse : public CommonEvaluate<OperatorEvaluatorAlwaysFalse> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = false;
+		VariantInternal::set_bool(r_ret, false);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(false, r_ret);
@@ -910,7 +910,7 @@ _FORCE_INLINE_ static bool _operate_get_ptr_object(const void *p_ptr) {
 	class m_class_name : public CommonEvaluate<m_class_name> { \
 	public: \
 		static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) { \
-			VariantInternalAccessor<bool>::get(r_ret) = m_op(_operate_get_##m_left(left), _operate_get_##m_right(right)); \
+			VariantInternal::set_bool(r_ret, m_op(_operate_get_##m_left(left), _operate_get_##m_right(right))); \
 		} \
 \
 		static void ptr_evaluate(const void *left, const void *right, void *r_ret) { \
@@ -1058,7 +1058,7 @@ OP_EVALUATOR(OperatorEvaluatorObjectXObjectXor, object, object, _operate_xor)
 class OperatorEvaluatorNotBool : public CommonEvaluate<OperatorEvaluatorNotBool> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = !VariantInternalAccessor<bool>::get(left);
+		VariantInternal::set_bool(r_ret, !VariantInternalAccessor<bool>::get(left));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(!PtrToArg<bool>::convert(left), r_ret);
@@ -1069,7 +1069,7 @@ public:
 class OperatorEvaluatorNotInt : public CommonEvaluate<OperatorEvaluatorNotInt> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = !VariantInternalAccessor<int64_t>::get(left);
+		VariantInternal::set_bool(r_ret, !VariantInternalAccessor<int64_t>::get(left));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(!PtrToArg<int64_t>::convert(left), r_ret);
@@ -1080,7 +1080,7 @@ public:
 class OperatorEvaluatorNotFloat : public CommonEvaluate<OperatorEvaluatorNotFloat> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = !VariantInternalAccessor<double>::get(left);
+		VariantInternal::set_bool(r_ret, !VariantInternalAccessor<double>::get(left));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(!PtrToArg<double>::convert(left), r_ret);
@@ -1091,7 +1091,7 @@ public:
 class OperatorEvaluatorNotObject : public CommonEvaluate<OperatorEvaluatorNotObject> {
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
-		VariantInternalAccessor<bool>::get(r_ret) = left->get_validated_object() == nullptr;
+		VariantInternal::set_bool(r_ret, left->get_validated_object() == nullptr);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Object *>::convert(left) == nullptr, r_ret);
@@ -1110,7 +1110,7 @@ public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Left &str_a = VariantInternalAccessor<Left>::get(left);
 		const String &str_b = VariantInternalAccessor<String>::get(right);
-		VariantInternalAccessor<bool>::get(r_ret) = str_b.find(str_a) != -1;
+		VariantInternal::set_bool(r_ret, str_b.find(str_a) != -1);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<String>::convert(right).find(PtrToArg<Left>::convert(left)) != -1, r_ret);
@@ -1124,7 +1124,7 @@ public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Left &str_a = VariantInternalAccessor<Left>::get(left);
 		const String str_b = VariantInternalAccessor<StringName>::get(right).operator String();
-		VariantInternalAccessor<bool>::get(r_ret) = str_b.find(str_a) != -1;
+		VariantInternal::set_bool(r_ret, str_b.find(str_a) != -1);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<StringName>::convert(right).operator String().find(PtrToArg<Left>::convert(left)) != -1, r_ret);
@@ -1138,7 +1138,7 @@ public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const A &a = VariantInternalAccessor<A>::get(left);
 		const B &b = VariantInternalAccessor<B>::get(right);
-		VariantInternalAccessor<bool>::get(r_ret) = b.find(a) != -1;
+		VariantInternal::set_bool(r_ret, b.find(a) != -1);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<B>::convert(right).find(PtrToArg<A>::convert(left)) != -1, r_ret);
@@ -1150,7 +1150,7 @@ class OperatorEvaluatorInArrayFindNil : public CommonEvaluate<OperatorEvaluatorI
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Array &b = VariantInternalAccessor<Array>::get(right);
-		VariantInternalAccessor<bool>::get(r_ret) = b.find(Variant()) != -1;
+		VariantInternal::set_bool(r_ret, b.find(Variant()) != -1);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Array>::convert(right).find(Variant()) != -1, r_ret);
@@ -1162,7 +1162,7 @@ class OperatorEvaluatorInArrayFindObject : public CommonEvaluate<OperatorEvaluat
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Array &b = VariantInternalAccessor<Array>::get(right);
-		VariantInternalAccessor<bool>::get(r_ret) = b.find(*left) != -1;
+		VariantInternal::set_bool(r_ret, b.find(*left) != -1);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Array>::convert(right).find(PtrToArg<Object *>::convert(left)) != -1, r_ret);
@@ -1176,7 +1176,7 @@ public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Dictionary &b = VariantInternalAccessor<Dictionary>::get(right);
 		const A &a = VariantInternalAccessor<A>::get(left);
-		VariantInternalAccessor<bool>::get(r_ret) = b.has(a);
+		VariantInternal::set_bool(r_ret, b.has(a));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Dictionary>::convert(right).has(PtrToArg<A>::convert(left)), r_ret);
@@ -1188,7 +1188,7 @@ class OperatorEvaluatorInDictionaryHasNil : public CommonEvaluate<OperatorEvalua
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Dictionary &b = VariantInternalAccessor<Dictionary>::get(right);
-		VariantInternalAccessor<bool>::get(r_ret) = b.has(Variant());
+		VariantInternal::set_bool(r_ret, b.has(Variant()));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Dictionary>::convert(right).has(Variant()), r_ret);
@@ -1200,7 +1200,7 @@ class OperatorEvaluatorInDictionaryHasObject : public CommonEvaluate<OperatorEva
 public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		const Dictionary &b = VariantInternalAccessor<Dictionary>::get(right);
-		VariantInternalAccessor<bool>::get(r_ret) = b.has(*left);
+		VariantInternal::set_bool(r_ret, b.has(*left));
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		PtrToArg<bool>::encode(PtrToArg<Dictionary>::convert(right).has(PtrToArg<Object *>::convert(left)), r_ret);
@@ -1228,14 +1228,14 @@ public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		Object *l = right->get_validated_object();
 		if (unlikely(!l)) {
-			VariantInternalAccessor<bool>::get(r_ret) = false;
+			VariantInternal::set_bool(r_ret, false);
 			ERR_FAIL_MSG("Invalid base object for 'in'.");
 		}
 		const String &a = VariantInternalAccessor<String>::get(left);
 
 		bool valid;
 		l->get(a, &valid);
-		VariantInternalAccessor<bool>::get(r_ret) = valid;
+		VariantInternal::set_bool(r_ret, valid);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		bool valid;
@@ -1265,14 +1265,14 @@ public:
 	static inline void validated_evaluate(const Variant *left, const Variant *right, Variant *r_ret) {
 		Object *l = right->get_validated_object();
 		if (unlikely(!l)) {
-			VariantInternalAccessor<bool>::get(r_ret) = false;
+			VariantInternal::set_bool(r_ret, false);
 			ERR_FAIL_MSG("Invalid base object for 'in'.");
 		}
 		const StringName &a = VariantInternalAccessor<StringName>::get(left);
 
 		bool valid;
 		l->get(a, &valid);
-		VariantInternalAccessor<bool>::get(r_ret) = valid;
+		VariantInternal::set_bool(r_ret, valid);
 	}
 	static void ptr_evaluate(const void *left, const void *right, void *r_ret) {
 		bool valid;
