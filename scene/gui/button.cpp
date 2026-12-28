@@ -57,6 +57,15 @@ String Button::_get_translated_text(const String &p_text) const {
 }
 
 void Button::_update_theme_item_cache() {
+	if (!_are_only_theme_colors_outdated()) {
+		if (shape_skipped) {
+			// The font may have changed, so the text has to be shaped again when it's used.
+			text_buf->set_preserve_control(true);
+			text_buf->set_preserve_control(false);
+			shape_skipped = false;
+		}
+		theme_items_changed = true;
+	}
 	Control::_update_theme_item_cache();
 
 	theme_cache.max_style_size = Vector2();
@@ -193,7 +202,12 @@ void Button::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_THEME_CHANGED: {
-			_shape();
+			// The layout direction may have changed without shaping the text again.
+			if (_are_only_theme_colors_changed() && !theme_items_changed && text_direction != TEXT_DIRECTION_INHERITED) {
+				shape_skipped = true;
+			} else {
+				_shape();
+			}
 
 			update_minimum_size();
 			queue_redraw();
@@ -215,6 +229,7 @@ void Button::_notification(int p_what) {
 
 				update_minimum_size();
 			}
+			shape_skipped = false;
 
 			const RID ci = get_canvas_item();
 			const Size2 size = get_size();
@@ -492,6 +507,7 @@ Size2 Button::get_minimum_size_for_text_and_icon(const String &p_text, Ref<Textu
 	Ref<TextParagraph> paragraph;
 	if (p_text.is_empty()) {
 		paragraph = text_buf;
+		shape_skipped = false;
 	} else {
 		paragraph.instantiate();
 		_shape(paragraph, p_text);
@@ -536,6 +552,8 @@ Size2 Button::get_minimum_size_for_text_and_icon(const String &p_text, Ref<Textu
 void Button::_shape(Ref<TextParagraph> p_paragraph, String p_text) const {
 	if (p_paragraph.is_null()) {
 		p_paragraph = text_buf;
+		shape_skipped = false;
+		theme_items_changed = false;
 	}
 
 	if (p_text.is_empty()) {

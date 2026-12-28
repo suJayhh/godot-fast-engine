@@ -312,8 +312,37 @@ void DynamicBVH::optimize_incremental(int passes) {
 	if (passes < 0) {
 		passes = total_leaves;
 	}
+	// The passes start with different branches, so most of the nodes have to be loaded from memory.
+	// Follow the paths of several passes at the same time first, so that this happens in parallel.
+	constexpr int MAX_PREFETCHED_PASSES = 16;
+	constexpr int MAX_PREFETCHED_DEPTH = 32;
+	int prefetched_passes = 0;
+
 	if (passes > 0) {
 		do {
+			if (prefetched_passes == 0 && bvh_root) {
+				prefetched_passes = MIN(passes, MAX_PREFETCHED_PASSES);
+				const Node *nodes[MAX_PREFETCHED_PASSES];
+				for (int i = 0; i < prefetched_passes; i++) {
+					nodes[i] = bvh_root;
+				}
+				bool found = true;
+				for (int depth = 0; found && depth < MAX_PREFETCHED_DEPTH; depth++) {
+					found = false;
+					for (int i = 0; i < prefetched_passes; i++) {
+						if (nodes[i]->is_internal()) {
+							const int child = ((opath + i) >> depth) & 1;
+							// The volume of the other child is also used when updating the parent.
+							prefetch_read(nodes[i]->children[1 - child]);
+							nodes[i] = nodes[i]->children[child];
+							prefetch_read(nodes[i]);
+							found = true;
+						}
+					}
+				}
+			}
+			prefetched_passes--;
+
 			if (!bvh_root) {
 				break;
 			}

@@ -1758,20 +1758,35 @@ void TextServer::font_draw_glyphs(const RID &p_font, const RID &p_canvas, int64_
 	}
 }
 
+void TextServer::shaped_text_get_draw_info(const RID &p_shaped, ShapedTextDrawInfo &r_info) const {
+	r_info.orientation = shaped_text_get_orientation(p_shaped);
+	r_info.draw_hex_codes = shaped_text_get_preserve_control(p_shaped) || shaped_text_get_preserve_invalid(p_shaped);
+	r_info.direction = shaped_text_get_direction(p_shaped);
+	r_info.inferred_direction = shaped_text_get_inferred_direction(p_shaped);
+	r_info.ellipsis_pos = shaped_text_get_ellipsis_pos(p_shaped);
+	r_info.trim_pos = shaped_text_get_trim_pos(p_shaped);
+	r_info.ellipsis_glyphs = shaped_text_get_ellipsis_glyphs(p_shaped);
+	r_info.ellipsis_glyph_count = shaped_text_get_ellipsis_glyph_count(p_shaped);
+	r_info.glyph_count = shaped_text_get_glyph_count(p_shaped);
+	r_info.glyphs = shaped_text_get_glyphs(p_shaped);
+	r_info.width = shaped_text_get_width(p_shaped);
+	r_info.ascent = shaped_text_get_ascent(p_shaped);
+	r_info.descent = shaped_text_get_descent(p_shaped);
+}
+
 void TextServer::shaped_text_draw(const RID &p_shaped, const RID &p_canvas, const Vector2 &p_pos, double p_clip_l, double p_clip_r, const Color &p_color, float p_oversampling) const {
-	TextServer::Orientation orientation = shaped_text_get_orientation(p_shaped);
-	bool hex_codes = shaped_text_get_preserve_control(p_shaped) || shaped_text_get_preserve_invalid(p_shaped);
+	ShapedTextDrawInfo info;
+	shaped_text_get_draw_info(p_shaped, info);
 
-	bool rtl = shaped_text_get_direction(p_shaped) == DIRECTION_RTL;
-
-	int ellipsis_pos = shaped_text_get_ellipsis_pos(p_shaped);
-	int trim_pos = shaped_text_get_trim_pos(p_shaped);
-
-	const Glyph *ellipsis_glyphs = shaped_text_get_ellipsis_glyphs(p_shaped);
-	int ellipsis_gl_size = shaped_text_get_ellipsis_glyph_count(p_shaped);
-
-	int v_size = shaped_text_get_glyph_count(p_shaped);
-	const Glyph *glyphs = shaped_text_get_glyphs(p_shaped);
+	const TextServer::Orientation orientation = info.orientation;
+	const bool hex_codes = info.draw_hex_codes;
+	const bool rtl = info.direction == DIRECTION_RTL;
+	const int ellipsis_pos = info.ellipsis_pos;
+	const int trim_pos = info.trim_pos;
+	const Glyph *ellipsis_glyphs = info.ellipsis_glyphs;
+	const int ellipsis_gl_size = info.ellipsis_glyph_count;
+	const int v_size = info.glyph_count;
+	const Glyph *glyphs = info.glyphs;
 
 	GlyphDrawBatch batch(this, p_canvas, p_oversampling);
 
@@ -1859,18 +1874,17 @@ void TextServer::shaped_text_draw(const RID &p_shaped, const RID &p_canvas, cons
 }
 
 void TextServer::shaped_text_draw_outline(const RID &p_shaped, const RID &p_canvas, const Vector2 &p_pos, double p_clip_l, double p_clip_r, int64_t p_outline_size, const Color &p_color, float p_oversampling) const {
-	TextServer::Orientation orientation = shaped_text_get_orientation(p_shaped);
+	ShapedTextDrawInfo info;
+	shaped_text_get_draw_info(p_shaped, info);
 
-	bool rtl = (shaped_text_get_inferred_direction(p_shaped) == DIRECTION_RTL);
-
-	int ellipsis_pos = shaped_text_get_ellipsis_pos(p_shaped);
-	int trim_pos = shaped_text_get_trim_pos(p_shaped);
-
-	const Glyph *ellipsis_glyphs = shaped_text_get_ellipsis_glyphs(p_shaped);
-	int ellipsis_gl_size = shaped_text_get_ellipsis_glyph_count(p_shaped);
-
-	int v_size = shaped_text_get_glyph_count(p_shaped);
-	const Glyph *glyphs = shaped_text_get_glyphs(p_shaped);
+	const TextServer::Orientation orientation = info.orientation;
+	const bool rtl = info.inferred_direction == DIRECTION_RTL;
+	const int ellipsis_pos = info.ellipsis_pos;
+	const int trim_pos = info.trim_pos;
+	const Glyph *ellipsis_glyphs = info.ellipsis_glyphs;
+	const int ellipsis_gl_size = info.ellipsis_glyph_count;
+	const int v_size = info.glyph_count;
+	const Glyph *glyphs = info.glyphs;
 
 	GlyphDrawBatch batch(this, p_canvas, p_oversampling);
 

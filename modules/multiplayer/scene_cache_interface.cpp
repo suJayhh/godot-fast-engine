@@ -41,10 +41,11 @@
 SceneCacheInterface::NodeCache &SceneCacheInterface::_track(Node *p_node) {
 	const ObjectID oid = p_node->get_instance_id();
 	NodeCache *nc = nodes_cache.getptr(oid);
-	if (!nc) {
-		nodes_cache[oid] = NodeCache();
-		p_node->connect(SceneStringName(tree_exited), callable_mp(this, &SceneCacheInterface::_remove_node_cache).bind(oid), Object::CONNECT_ONE_SHOT);
+	if (likely(nc)) {
+		return *nc;
 	}
+	nodes_cache[oid] = NodeCache();
+	p_node->connect(SceneStringName(tree_exited), callable_mp(this, &SceneCacheInterface::_remove_node_cache).bind(oid), Object::CONNECT_ONE_SHOT);
 	return nodes_cache[oid];
 }
 
@@ -235,6 +236,14 @@ bool SceneCacheInterface::send_object_cache(Object *p_obj, int p_peer_id, int &r
 		assigned_ids[cache.cache_id] = p_obj->get_instance_id();
 	}
 	r_id = cache.cache_id;
+
+	if (p_peer_id > 0) {
+		// Only existing peers can be confirmed.
+		const bool *confirmed = cache.confirmed_peers.getptr(p_peer_id);
+		if (likely(confirmed && *confirmed)) {
+			return true;
+		}
+	}
 
 	bool has_all_peers = true;
 	List<int> peers_to_add; // If one is missing, take note to add it.

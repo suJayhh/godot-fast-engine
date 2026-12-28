@@ -63,9 +63,10 @@ private:
 	};
 
 	List<ReplicationProperty> properties;
-	List<NodePath> spawn_props;
-	List<NodePath> sync_props;
-	List<NodePath> watch_props;
+	// Copying these for iterating is cheap, and scripts can change the properties in the meantime.
+	Vector<NodePath> spawn_props;
+	Vector<NodePath> sync_props;
+	Vector<NodePath> watch_props;
 	bool dirty = false;
 
 	void _update();
@@ -99,9 +100,9 @@ public:
 	ReplicationMode property_get_replication_mode(const NodePath &p_path);
 	void property_set_replication_mode(const NodePath &p_path, ReplicationMode p_mode);
 
-	const List<NodePath> &get_spawn_properties();
-	const List<NodePath> &get_sync_properties();
-	const List<NodePath> &get_watch_properties();
+	const Vector<NodePath> &get_spawn_properties();
+	const Vector<NodePath> &get_sync_properties();
+	const Vector<NodePath> &get_watch_properties();
 
 	SceneReplicationConfig() {}
 };

@@ -145,6 +145,18 @@ private:
 	static void _bind_methods();
 
 public:
+	static bool are_uniforms_equal(const LocalVector<RD::Uniform> &p_a, const LocalVector<RD::Uniform> &p_b, uint32_t p_from = 0) {
+		if (p_a.size() != p_b.size()) {
+			return false;
+		}
+		for (uint32_t i = p_from; i < p_a.size(); i++) {
+			if (!_compare_uniform(p_a[i], p_b[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	template <typename... Args>
 	RID get_cache(RID p_shader, uint32_t p_set, Args... args) {
 		uint32_t h = hash_murmur3_one_64(p_shader.get_id());
