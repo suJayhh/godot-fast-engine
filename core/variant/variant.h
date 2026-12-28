@@ -452,7 +452,11 @@ public:
 	static Variant::Type get_type_by_name(const String &p_type_name);
 	static bool can_convert(Type p_type_from, Type p_type_to);
 	static bool can_convert_strict(Type p_type_from, Type p_type_to);
-	static bool is_type_shared(Variant::Type p_type);
+	_FORCE_INLINE_ static bool is_type_shared(Variant::Type p_type) {
+		// NOTE: Packed array constructors **do** copies (unlike `Array()` and `Dictionary()`),
+		// whereas they pass by reference when inside a `Variant`.
+		return p_type == OBJECT || (p_type >= DICTIONARY && p_type <= PACKED_VECTOR4_ARRAY);
+	}
 
 	bool is_ref_counted() const;
 	_FORCE_INLINE_ bool is_num() const {

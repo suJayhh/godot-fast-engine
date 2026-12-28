@@ -587,6 +587,11 @@ public:
 		}
 	}
 
+	// Same as `insert()`, but without checking if the key already exists. It must not.
+	Iterator insert_new(const TKey &p_key, const TValue &p_value) {
+		return Iterator(_insert(p_key, p_value, _hash(p_key)));
+	}
+
 	/* Constructors */
 
 	explicit HashMap(const HashMap &p_other) {
@@ -597,7 +602,7 @@ public:
 		}
 
 		for (const KeyValue<TKey, TValue> &E : p_other) {
-			insert(E.key, E.value);
+			insert_new(E.key, E.value);
 		}
 	}
 
@@ -632,7 +637,7 @@ public:
 		}
 
 		for (const KeyValue<TKey, TValue> &E : p_other) {
-			insert(E.key, E.value);
+			insert_new(E.key, E.value);
 		}
 	}
 
