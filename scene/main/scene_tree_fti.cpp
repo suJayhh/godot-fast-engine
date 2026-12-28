@@ -54,6 +54,28 @@
 
 #endif
 
+bool SceneTreeFTI::_is_in_list(const LocalVector<Node3D *> &p_list, const Node3D &p_node, uint32_t p_list_type) {
+	const uint32_t index = p_node.data.fti_list_indices[p_list_type];
+	return index < p_list.size() && p_list[index] == &p_node;
+}
+
+void SceneTreeFTI::_add_to_list(LocalVector<Node3D *> &r_list, Node3D &r_node, uint32_t p_list_type) {
+	r_node.data.fti_list_indices[p_list_type] = r_list.size();
+	r_list.push_back(&r_node);
+}
+
+// Same as `erase_unordered()`, but without having to look for the node.
+void SceneTreeFTI::_remove_from_list(LocalVector<Node3D *> &r_list, Node3D &r_node, uint32_t p_list_type) {
+	if (!_is_in_list(r_list, r_node, p_list_type)) {
+		return;
+	}
+	const uint32_t index = r_node.data.fti_list_indices[p_list_type];
+	r_list.remove_at_unordered(index);
+	if (index < r_list.size()) {
+		r_list[index]->data.fti_list_indices[p_list_type] = index; // The one that was the last.
+	}
+}
+
 void SceneTreeFTI::_reset_node3d_flags(Node3D &r_node) {
 	r_node.data.fti_on_tick_xform_list = false;
 	r_node.data.fti_on_tick_property_list = false;
@@ -185,7 +207,15 @@ void SceneTreeFTI::tick_update() {
 	}
 
 	// Now pump all on the current list.
+	constexpr uint32_t PREFETCH_DISTANCE = 6;
 	for (uint32_t n = 0; n < curr.size(); n++) {
+		if (n + PREFETCH_DISTANCE < curr.size()) {
+			const Node3D *upcoming = curr[n + PREFETCH_DISTANCE];
+			prefetch_read(upcoming);
+			prefetch_read(&upcoming->data.local_transform);
+			prefetch_read(&upcoming->data.local_transform_prev);
+			prefetch_read(&upcoming->data.fti_list_indices); // The flags are right before this.
+		}
 		Node3D *s = curr[n];
 
 		// Reset, needs to be marked each tick.
@@ -229,7 +259,10 @@ void SceneTreeFTI::node_3d_request_reset(Node3D *p_node) {
 #ifdef GODOT_SCENE_TREE_FTI_EXTRA_CHECKS
 		DEV_CHECK_ONCE(data.request_reset_list.find(p_node) == -1);
 #endif
-		data.request_reset_list.push_back(p_node);
+		// It's still there if the request was withdrawn in the meantime.
+		if (!_is_in_list(data.request_reset_list, *p_node, Node3D::Data::FTI_LIST_REQUEST_RESET)) {
+			_add_to_list(data.request_reset_list, *p_node, Node3D::Data::FTI_LIST_REQUEST_RESET);
+		}
 	}
 }
 
@@ -344,7 +377,7 @@ void SceneTreeFTI::_node_add_to_frame_list(Node3D &r_node, bool p_forced) {
 			ERR_FAIL_COND(found != -1);
 		}
 #endif
-		data.frame_xform_list_forced.push_back(&r_node);
+		_add_to_list(data.frame_xform_list_forced, r_node, Node3D::Data::FTI_LIST_FRAME_XFORM_FORCED);
 		r_node.data.fti_frame_xform_force_update = true;
 	} else {
 		DEV_ASSERT(!r_node.data.fti_on_frame_xform_list);
@@ -354,7 +387,7 @@ void SceneTreeFTI::_node_add_to_frame_list(Node3D &r_node, bool p_forced) {
 			ERR_FAIL_COND(found != -1);
 		}
 #endif
-		data.frame_xform_list.push_back(&r_node);
+		_add_to_list(data.frame_xform_list, r_node, Node3D::Data::FTI_LIST_FRAME_XFORM);
 		r_node.data.fti_on_frame_xform_list = true;
 	}
 }
@@ -362,11 +395,11 @@ void SceneTreeFTI::_node_add_to_frame_list(Node3D &r_node, bool p_forced) {
 void SceneTreeFTI::_node_remove_from_frame_list(Node3D &r_node, bool p_forced) {
 	if (p_forced) {
 		DEV_ASSERT(r_node.data.fti_frame_xform_force_update);
-		data.frame_xform_list_forced.erase_unordered(&r_node);
+		_remove_from_list(data.frame_xform_list_forced, r_node, Node3D::Data::FTI_LIST_FRAME_XFORM_FORCED);
 		r_node.data.fti_frame_xform_force_update = false;
 	} else {
 		DEV_ASSERT(r_node.data.fti_on_frame_xform_list);
-		data.frame_xform_list.erase_unordered(&r_node);
+		_remove_from_list(data.frame_xform_list, r_node, Node3D::Data::FTI_LIST_FRAME_XFORM);
 		r_node.data.fti_on_frame_xform_list = false;
 	}
 }
@@ -397,7 +430,7 @@ void SceneTreeFTI::_node_3d_notify_set_xform(Node3D &r_node) {
 #ifdef GODOT_SCENE_TREE_FTI_EXTRA_CHECKS
 		DEV_CHECK_ONCE(data.tick_xform_list[data.mirror].find(&r_node) == -1);
 #endif
-		data.tick_xform_list[data.mirror].push_back(&r_node);
+		_add_to_list(data.tick_xform_list[data.mirror], r_node, Node3D::Data::FTI_LIST_TICK_XFORM_0 + data.mirror);
 
 		// The following flag could have been previously set
 		// (for removal from the tick list).
@@ -447,16 +480,15 @@ void SceneTreeFTI::node_3d_notify_delete(Node3D *p_node) {
 	// because this node may re-enter the scene tree.
 	_reset_node3d_flags(*p_node);
 
-	// This can potentially be optimized for large scenes with large churn,
-	// as it will be doing a linear search through the lists.
-	data.tick_xform_list[0].erase_unordered(p_node);
-	data.tick_xform_list[1].erase_unordered(p_node);
+	_remove_from_list(data.tick_xform_list[0], *p_node, Node3D::Data::FTI_LIST_TICK_XFORM_0);
+	_remove_from_list(data.tick_xform_list[1], *p_node, Node3D::Data::FTI_LIST_TICK_XFORM_1);
+	_remove_from_list(data.request_reset_list, *p_node, Node3D::Data::FTI_LIST_REQUEST_RESET);
 
+	// These have to be searched, but only very few nodes have interpolated properties.
 	data.tick_property_list[0].erase_unordered(p_node);
 	data.tick_property_list[1].erase_unordered(p_node);
 
 	data.frame_property_list.erase_unordered(p_node);
-	data.request_reset_list.erase_unordered(p_node);
 
 #ifdef GODOT_SCENE_TREE_FTI_EXTRA_CHECKS
 	// There should only be one occurrence on the lists.

@@ -131,6 +131,11 @@ class SceneTreeFTI {
 	void _node_3d_notify_set_xform(Node3D &r_node);
 	void _node_3d_notify_set_property(Node3D &r_node);
 
+	// `p_list_type` is the `Node3D::Data::FTIList` that corresponds to the list.
+	static bool _is_in_list(const LocalVector<Node3D *> &p_list, const Node3D &p_node, uint32_t p_list_type);
+	static void _add_to_list(LocalVector<Node3D *> &r_list, Node3D &r_node, uint32_t p_list_type);
+	static void _remove_from_list(LocalVector<Node3D *> &r_list, Node3D &r_node, uint32_t p_list_type);
+
 	void _node_add_to_frame_list(Node3D &r_node, bool p_forced);
 	void _node_remove_from_frame_list(Node3D &r_node, bool p_forced);
 
