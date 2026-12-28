@@ -2023,8 +2023,11 @@ void RendererSceneCull::_update_instance_aabb(Instance *p_instance) const {
 	if (p_instance->base_type == RSE::INSTANCE_MESH && p_instance->skeleton.is_null()) {
 		// Instances are notified when the AABB of their mesh changes, except when it's updated for the skeleton of another instance.
 		const uint64_t update_count = RSG::mesh_storage->get_skeleton_aabb_update_count();
-		if (!p_instance->update_base_aabb && p_instance->skeleton_aabb_update_count == update_count) {
+		if (!p_instance->update_base_aabb && (!p_instance->base_has_bone_weights || p_instance->skeleton_aabb_update_count == update_count)) {
 			return;
+		}
+		if (p_instance->update_base_aabb) {
+			p_instance->base_has_bone_weights = RSG::mesh_storage->mesh_has_bone_weights(p_instance->base);
 		}
 		p_instance->skeleton_aabb_update_count = update_count;
 	}

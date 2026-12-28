@@ -741,6 +741,7 @@ public:
 		//aabb stuff
 		bool update_aabb;
 		bool update_base_aabb = true; // Also set when the AABB can change because of something other than the transform.
+		bool base_has_bone_weights = false;
 		uint64_t skeleton_aabb_update_count = 0;
 		bool update_dependencies;
 
