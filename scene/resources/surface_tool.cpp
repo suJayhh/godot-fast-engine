@@ -79,6 +79,38 @@ void SurfaceTool::strip_mesh_arrays(PackedVector3Array &r_vertices, PackedInt32A
 	r_indices.resize(filtered_indices_count * 3);
 }
 
+// Finds equal elements of a list that already exists, by their hash, without keeping copies of them.
+class SurfaceToolIndexTable {
+	struct Slot {
+		uint32_t hash = 0;
+		uint32_t index = UINT32_MAX;
+	};
+	LocalVector<Slot> slots;
+	uint32_t mask = 0;
+
+public:
+	// Returns the index of the element that is equal, or adds `p_new_index` and returns it.
+	template <typename F>
+	_FORCE_INLINE_ uint32_t find_or_add(uint32_t p_hash, uint32_t p_new_index, const F &p_is_equal) {
+		uint32_t position = p_hash & mask;
+		while (slots[position].index != UINT32_MAX) {
+			if (slots[position].hash == p_hash && p_is_equal(slots[position].index)) {
+				return slots[position].index;
+			}
+			position = (position + 1) & mask;
+		}
+		slots[position].hash = p_hash;
+		slots[position].index = p_new_index;
+		return p_new_index;
+	}
+
+	SurfaceToolIndexTable(uint32_t p_max_elements) {
+		const uint32_t slot_count = Math::next_power_of_2(MAX(p_max_elements, 4u) * 2);
+		slots.resize(slot_count);
+		mask = slot_count - 1;
+	}
+};
+
 bool SurfaceTool::Vertex::operator==(const Vertex &p_vertex) const {
 	if (vertex != p_vertex.vertex) {
 		return false;
@@ -778,22 +810,17 @@ void SurfaceTool::index() {
 		return; //already indexed
 	}
 
-	AHashMap<Vertex &, int, VertexHasher> indices = vertex_array.size();
+	SurfaceToolIndexTable table(vertex_array.size());
 	index_array.reserve(vertex_array.size());
 
 	uint32_t new_size = 0;
 	for (Vertex &vertex : vertex_array) {
-		int *idxptr = indices.getptr(vertex);
-		int idx;
-		if (!idxptr) {
-			idx = indices.size();
+		const uint32_t idx = table.find_or_add(VertexHasher::hash(vertex), new_size, [&](uint32_t p_index) { return vertex_array[p_index] == vertex; });
+		if (idx == new_size) {
 			if (&vertex_array[new_size] != &vertex) {
 				vertex_array[new_size] = std::move(vertex);
 			}
-			indices.insert_new(vertex_array[new_size], idx);
 			new_size++;
-		} else {
-			idx = *idxptr;
 		}
 
 		index_array.push_back(idx);
@@ -1222,16 +1249,117 @@ void SurfaceTool::generate_tangents() {
 	format |= Mesh::ARRAY_FORMAT_TANGENT;
 }
 
+// Does the same as removing the indices, generating the normals and indexing again, without having to
+// create a vertex for every index. Returns `false`, if that's not possible.
+bool SurfaceTool::_generate_indexed_normals(bool p_flip) {
+	const uint32_t vertex_count = vertex_array.size();
+	const uint32_t index_count = index_array.size();
+	if (index_count % 3 != 0) {
+		return false;
+	}
+	for (const int &index : index_array) {
+		// Without a smooth group, vertices have the normals of their faces.
+		if (uint32_t(index) >= vertex_count || vertex_array[index].smooth_group == UINT32_MAX) {
+			return false;
+		}
+	}
+
+	LocalVector<uint32_t> smooth_indices;
+	smooth_indices.resize_uninitialized(vertex_count);
+	for (uint32_t &smooth_index : smooth_indices) {
+		smooth_index = UINT32_MAX;
+	}
+	LocalVector<SmoothGroupVertex> smooth_vertices;
+	smooth_vertices.reserve(vertex_count);
+	LocalVector<Vector3> smooth_normals;
+	smooth_normals.reserve(vertex_count);
+
+	{
+		SurfaceToolIndexTable table(vertex_count);
+		for (uint32_t i = 0; i < index_count; i += 3) {
+			const int *triangle = &index_array[i];
+			const Vector3 &a = vertex_array[triangle[0]].vertex;
+			const Vector3 &b = vertex_array[triangle[1]].vertex;
+			const Vector3 &c = vertex_array[triangle[2]].vertex;
+			const Vector3 normal = p_flip ? Plane(c, b, a).normal : Plane(a, b, c).normal;
+
+			for (int j = 0; j < 3; j++) {
+				uint32_t &smooth_index = smooth_indices[triangle[j]];
+				if (smooth_index == UINT32_MAX) {
+					const SmoothGroupVertex key = vertex_array[triangle[j]];
+					if (!(key == key)) {
+						return false; // It has NaNs, so it's not equal to anything.
+					}
+					const uint32_t new_index = smooth_vertices.size();
+					smooth_index = table.find_or_add(SmoothGroupVertexHasher::hash(key), new_index, [&](uint32_t p_index) { return smooth_vertices[p_index] == key; });
+					if (smooth_index == new_index) {
+						smooth_vertices.push_back(key);
+						smooth_normals.push_back(normal);
+						continue;
+					}
+				}
+				smooth_normals[smooth_index] += normal;
+			}
+		}
+	}
+
+	for (Vector3 &normal : smooth_normals) {
+		normal.normalize();
+	}
+	for (uint32_t i = 0; i < vertex_count; i++) {
+		if (smooth_indices[i] != UINT32_MAX) {
+			Vertex &vertex = vertex_array[i];
+			vertex.normal = smooth_normals[smooth_indices[i]];
+			if (!(vertex == vertex)) {
+				return false; // It has NaNs too. The normals are generated again.
+			}
+		}
+	}
+
+	// Vertices that are equal are merged, and they are in the order in which the indices use them.
+	LocalVector<Vertex> new_vertex_array;
+	new_vertex_array.reserve(vertex_count);
+	LocalVector<int> new_indices;
+	new_indices.resize_uninitialized(vertex_count);
+	for (int &new_index : new_indices) {
+		new_index = -1;
+	}
+	SurfaceToolIndexTable table(vertex_count);
+	for (int &index : index_array) {
+		int &new_index = new_indices[index];
+		if (new_index < 0) {
+			Vertex &vertex = vertex_array[index];
+			const uint32_t next_index = new_vertex_array.size();
+			new_index = table.find_or_add(VertexHasher::hash(vertex), next_index, [&](uint32_t p_index) { return new_vertex_array[p_index] == vertex; });
+			if (uint32_t(new_index) == next_index) {
+				new_vertex_array.push_back(std::move(vertex));
+			}
+		}
+		index = new_index;
+	}
+
+	vertex_array = std::move(new_vertex_array);
+	format |= Mesh::ARRAY_FORMAT_NORMAL | Mesh::ARRAY_FORMAT_INDEX;
+	return true;
+}
+
 void SurfaceTool::generate_normals(bool p_flip) {
 	ERR_FAIL_COND(primitive != Mesh::PRIMITIVE_TRIANGLES);
 
 	bool was_indexed = index_array.size();
+	if (was_indexed && _generate_indexed_normals(p_flip)) {
+		return;
+	}
 
 	deindex();
 
 	ERR_FAIL_COND((vertex_array.size() % 3) != 0);
 
-	AHashMap<SmoothGroupVertex, Vector3, SmoothGroupVertexHasher> smooth_hash = vertex_array.size();
+	SurfaceToolIndexTable table(vertex_array.size());
+	LocalVector<uint32_t> smooth_indices;
+	smooth_indices.resize_uninitialized(vertex_array.size());
+	LocalVector<SmoothGroupVertex> smooth_vertices;
+	LocalVector<Vector3> smooth_normals;
 
 	for (uint32_t vi = 0; vi < vertex_array.size(); vi += 3) {
 		Vertex *v = &vertex_array[vi];
@@ -1246,11 +1374,19 @@ void SurfaceTool::generate_normals(bool p_flip) {
 		for (int i = 0; i < 3; i++) {
 			// Add face normal to smooth vertex influence if vertex is member of a smoothing group
 			if (v[i].smooth_group != UINT32_MAX) {
-				Vector3 *lv = smooth_hash.getptr(v[i]);
-				if (!lv) {
-					smooth_hash.insert_new(v[i], normal);
+				const SmoothGroupVertex key = v[i];
+				if (!(key == key)) {
+					smooth_indices[vi + i] = UINT32_MAX; // It has NaNs, so it's not equal to anything.
+					continue;
+				}
+				const uint32_t new_index = smooth_vertices.size();
+				const uint32_t smooth_index = table.find_or_add(SmoothGroupVertexHasher::hash(key), new_index, [&](uint32_t p_index) { return smooth_vertices[p_index] == key; });
+				smooth_indices[vi + i] = smooth_index;
+				if (smooth_index == new_index) {
+					smooth_vertices.push_back(key);
+					smooth_normals.push_back(normal);
 				} else {
-					(*lv) += normal;
+					smooth_normals[smooth_index] += normal;
 				}
 			} else {
 				v[i].normal = normal;
@@ -1258,14 +1394,13 @@ void SurfaceTool::generate_normals(bool p_flip) {
 		}
 	}
 
-	for (Vertex &vertex : vertex_array) {
+	for (Vector3 &normal : smooth_normals) {
+		normal.normalize();
+	}
+	for (uint32_t i = 0; i < vertex_array.size(); i++) {
+		Vertex &vertex = vertex_array[i];
 		if (vertex.smooth_group != UINT32_MAX) {
-			Vector3 *lv = smooth_hash.getptr(vertex);
-			if (!lv) {
-				vertex.normal = Vector3();
-			} else {
-				vertex.normal = lv->normalized();
-			}
+			vertex.normal = smooth_indices[i] == UINT32_MAX ? Vector3() : smooth_normals[smooth_indices[i]];
 		}
 	}
 
