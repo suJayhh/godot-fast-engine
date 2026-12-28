@@ -1412,9 +1412,11 @@ GDScript::UpdatableFuncPtr::~UpdatableFuncPtr() {
 	if (previous.load(std::memory_order_relaxed)) {
 		script->func_ptrs_to_update_lock.lock();
 		UpdatableFuncPtr **previous_ptr = previous.load(std::memory_order_relaxed);
-		*previous_ptr = next;
-		if (next) {
-			next->previous.store(previous_ptr, std::memory_order_relaxed);
+		if (previous_ptr) { // The script could have been deleted while waiting for the lock.
+			*previous_ptr = next;
+			if (next) {
+				next->previous.store(previous_ptr, std::memory_order_relaxed);
+			}
 		}
 		script->func_ptrs_to_update_lock.unlock();
 	}
