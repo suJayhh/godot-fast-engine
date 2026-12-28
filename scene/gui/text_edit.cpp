@@ -43,6 +43,7 @@
 #include "core/os/os.h"
 #include "core/string/alt_codes.h"
 #include "core/string/string_builder.h"
+#include "core/templates/local_vector.h"
 #include "scene/gui/label.h"
 #include "scene/main/window.h"
 #include "scene/theme/theme_db.h"
@@ -521,17 +522,38 @@ bool TextEdit::Text::is_hidden(int p_line) const {
 	return text[p_line].hidden;
 }
 
+// Swaps the lines from `p_from` to `p_middle` with the ones from `p_middle` to the end, keeping their order.
+void TextEdit::Text::_rotate_lines(int p_from, int p_middle) {
+	if (p_from >= p_middle || p_middle >= text.size()) {
+		return;
+	}
+	const size_t before = p_middle - p_from;
+	const size_t after = text.size() - p_middle;
+
+	// Lines can be moved in memory without copying them, which also happens when the vector is resized.
+	uint8_t *lines = reinterpret_cast<uint8_t *>(text.ptrw() + p_from);
+	LocalVector<uint8_t> buffer;
+	if (before < after) {
+		buffer.resize_uninitialized(before * sizeof(Line));
+		memcpy(buffer.ptr(), lines, before * sizeof(Line));
+		memmove(lines, lines + before * sizeof(Line), after * sizeof(Line));
+		memcpy(lines + after * sizeof(Line), buffer.ptr(), before * sizeof(Line));
+	} else {
+		buffer.resize_uninitialized(after * sizeof(Line));
+		memcpy(buffer.ptr(), lines + before * sizeof(Line), after * sizeof(Line));
+		memmove(lines + after * sizeof(Line), lines, before * sizeof(Line));
+		memcpy(lines, buffer.ptr(), after * sizeof(Line));
+	}
+}
+
 void TextEdit::Text::insert(int p_at, const Vector<String> &p_text, const Vector<Array> &p_bidi_override) {
 	ERR_FAIL_INDEX(p_at, text.size() + 1);
 
 	int new_line_count = p_text.size() - 1;
 	if (new_line_count > 0) {
 		text.resize(text.size() + new_line_count);
-		// Move the lines after the inserted ones, the new lines end up in their place.
-		Line *lines = text.ptrw();
-		for (int i = (text.size() - 1); i > p_at + new_line_count; i--) {
-			SWAP(lines[i], lines[i - new_line_count]);
-		}
+		// Move the new lines in front of the ones after the insertion.
+		_rotate_lines(p_at + 1, text.size() - new_line_count);
 	}
 
 	const Vector<float> tab_stops = _get_tab_stops();
@@ -569,10 +591,8 @@ void TextEdit::Text::remove_range(int p_from_line, int p_to_line) {
 	}
 
 	int diff = p_to_line - p_from_line;
-	Line *lines = text.ptrw();
-	for (int i = p_to_line + 1; i < text.size(); i++) {
-		SWAP(lines[i - diff], lines[i]);
-	}
+	// Move the removed lines to the end.
+	_rotate_lines(p_from_line + 1, p_to_line + 1);
 	text.resize(text.size() - diff);
 
 	ERR_FAIL_COND(total_visible_line_count < 0); // BUG

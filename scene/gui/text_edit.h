@@ -198,6 +198,7 @@ private:
 		int gutter_count = 0;
 		bool indent_wrapped_lines = false;
 
+		void _rotate_lines(int p_from, int p_middle);
 		Vector<float> _get_tab_stops() const;
 		void _invalidate_cache(int p_line, bool p_text_changed, const Vector<float> &p_tab_stops);
 
