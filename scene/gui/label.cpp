@@ -115,7 +115,7 @@ bool Label::is_uppercase() const {
 }
 
 int Label::get_line_height(int p_line) const {
-	Ref<Font> font = (settings.is_valid() && settings->get_font().is_valid()) ? settings->get_font() : theme_cache.font;
+	const Font *font = _get_used_font();
 	int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 	int font_h = font->get_height(font_size);
 	if (p_line >= 0 && p_line < total_line_count) {
@@ -141,21 +141,47 @@ int Label::get_line_height(int p_line) const {
 	}
 }
 
+const Font *Label::_get_used_font() const {
+	if (settings.is_valid()) {
+		const Ref<Font> font = settings->get_font();
+		if (font.is_valid()) {
+			return font.ptr(); // Kept alive by the settings.
+		}
+	}
+	return theme_cache.font.ptr();
+}
+
+int Label::_get_layout_width(bool &r_is_maximum) const {
+	const Ref<StyleBox> &style = theme_cache.normal_style;
+	const float style_width = style->get_minimum_size().width;
+	const float combined_maximum_width = get_combined_maximum_size().x;
+	r_is_maximum = autowrap_mode != TextServer::AUTOWRAP_OFF && combined_maximum_width > 0;
+	if (r_is_maximum) {
+		const int maximum_width = int(combined_maximum_width - style_width);
+		return maximum_width <= 0 ? 1 : maximum_width;
+	}
+	return get_size().width - style_width;
+}
+
+bool Label::_is_layout_affected_by_size() const {
+	if (dirty || font_dirty || text_dirty || overrun_behavior != TextServer::OVERRUN_NO_TRIMMING) {
+		return true;
+	}
+	if (autowrap_mode == TextServer::AUTOWRAP_OFF && horizontal_alignment != HORIZONTAL_ALIGNMENT_FILL) {
+		return false;
+	}
+	// The height is only used to find the line to trim.
+	bool is_maximum;
+	return _get_layout_width(is_maximum) != layout_width;
+}
+
 void Label::_shape() const {
 	const String &lang = language.is_empty() ? _get_locale() : language;
 
-	Ref<StyleBox> style = theme_cache.normal_style;
-	int width = (get_size().width - style->get_minimum_size().width);
-	float combined_maximum_width = get_combined_maximum_size().x;
-	bool wrap_with_max_width = autowrap_mode != TextServer::AUTOWRAP_OFF && combined_maximum_width > 0;
-	int maximum_width = -1;
-	if (wrap_with_max_width) {
-		maximum_width = int(combined_maximum_width - style->get_minimum_size().width);
-		if (maximum_width <= 0) {
-			maximum_width = 1;
-		}
-		width = maximum_width;
-	}
+	bool wrap_with_max_width;
+	const int width = _get_layout_width(wrap_with_max_width);
+	const int maximum_width = wrap_with_max_width ? width : -1;
+	layout_width = width;
 
 	if (text_dirty) {
 		for (Paragraph &para : paragraphs) {
@@ -257,7 +283,8 @@ void Label::_shape() const {
 		return;
 	}
 
-	int visible_lines = get_visible_line_count();
+	// Only the lines of wrapped text can be hidden by the size.
+	int visible_lines = (autowrap_mode != TextServer::AUTOWRAP_OFF) ? get_visible_line_count() : 0;
 	bool lines_hidden = visible_lines > 0 && visible_lines < total_line_count;
 
 	int line_index = 0;
@@ -342,7 +369,7 @@ void Label::_shape() const {
 						TS->shaped_text_set_custom_ellipsis(para.lines_rid[i], (el_char.length() > 0) ? el_char[0] : 0x2026);
 						TS->shaped_text_overrun_trim_to_width(para.lines_rid[i], width, overrun_flags);
 						TS->shaped_text_fit_to_width(para.lines_rid[i], width, line_jst_flags | TextServer::JUSTIFICATION_CONSTRAIN_ELLIPSIS);
-					} else {
+					} else if (overrun_behavior != TextServer::OVERRUN_NO_TRIMMING) {
 						TS->shaped_text_set_custom_ellipsis(para.lines_rid[i], (el_char.length() > 0) ? el_char[0] : 0x2026);
 						TS->shaped_text_overrun_trim_to_width(para.lines_rid[i], width, overrun_flags);
 					}
@@ -366,8 +393,8 @@ void Label::_shape() const {
 void Label::_update_visible() const {
 	int line_spacing = settings.is_valid() ? settings->get_line_spacing() : theme_cache.line_spacing;
 	int paragraph_spacing = settings.is_valid() ? settings->get_paragraph_spacing() : theme_cache.paragraph_spacing;
-	Ref<StyleBox> style = theme_cache.normal_style;
-	Ref<Font> font = (settings.is_valid() && settings->get_font().is_valid()) ? settings->get_font() : theme_cache.font;
+	const Ref<StyleBox> &style = theme_cache.normal_style;
+	const Font *font = _get_used_font();
 	int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 	int font_h = font->get_height(font_size);
 	int lines_visible = total_line_count;
@@ -390,8 +417,10 @@ void Label::_update_visible() const {
 				break;
 			}
 			for (int i = start; i < end; i++) {
-				double asc = TS->shaped_text_get_ascent(para.lines_rid[i]);
-				double dsc = TS->shaped_text_get_descent(para.lines_rid[i]);
+				TextServer::ShapedTextDrawInfo line;
+				TS->shaped_text_get_draw_info(para.lines_rid[i], line);
+				double asc = line.ascent;
+				double dsc = line.descent;
 				if (asc + dsc < font_h) {
 					double diff = font_h - (asc + dsc);
 					asc += diff / 2;
@@ -479,29 +508,27 @@ Rect2 Label::get_line_rect(int p_line) const {
 		if (line_index + para.lines_rid.size() <= p_line) {
 			line_index += para.lines_rid.size();
 		} else {
-			return _get_line_rect(p, p_line - line_index);
+			const int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
+			return _get_line_rect(p, p_line - line_index, _get_used_font()->get_height(font_size));
 		}
 	}
 
 	return Rect2();
 }
 
-Rect2 Label::_get_line_rect(int p_para, int p_line) const {
+Rect2 Label::_get_line_rect(int p_para, int p_line, int p_font_height) const {
 	// Returns a rect providing the line's horizontal offset and total size. To determine the vertical
 	// offset, use r_offset and r_line_spacing from get_layout_data.
 	bool rtl = TS->shaped_text_get_inferred_direction(paragraphs[p_para].text_rid) == TextServer::DIRECTION_RTL;
 	bool rtl_layout = is_layout_rtl();
-	Ref<StyleBox> style = theme_cache.normal_style;
-	Ref<Font> font = (settings.is_valid() && settings->get_font().is_valid()) ? settings->get_font() : theme_cache.font;
-	int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
-	int font_h = font->get_height(font_size);
+	const Ref<StyleBox> &style = theme_cache.normal_style;
 	Size2 size = get_size();
 	RID rid = paragraphs[p_para].lines_rid[p_line];
 	Size2 line_size = TS->shaped_text_get_size(rid);
 	double asc = TS->shaped_text_get_ascent(rid);
 	double dsc = TS->shaped_text_get_descent(rid);
-	if (asc + dsc < font_h) {
-		double diff = font_h - (asc + dsc);
+	if (asc + dsc < p_font_height) {
+		double diff = p_font_height - (asc + dsc);
 		asc += diff / 2;
 		dsc += diff - (diff / 2);
 	}
@@ -541,8 +568,8 @@ int Label::get_layout_data(Vector2 &r_offset, int &r_last_line, int &r_line_spac
 	// Only vertical margin is considered in r_offset: use get_line_rect to get the horizontal offset
 	// for a given line of text.
 	Size2 size = get_size();
-	Ref<StyleBox> style = theme_cache.normal_style;
-	Ref<Font> font = (settings.is_valid() && settings->get_font().is_valid()) ? settings->get_font() : theme_cache.font;
+	const Ref<StyleBox> &style = theme_cache.normal_style;
+	const Font *font = _get_used_font();
 	int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 	int font_h = font->get_height(font_size);
 	int line_spacing = settings.is_valid() ? settings->get_line_spacing() : theme_cache.line_spacing;
@@ -558,8 +585,10 @@ int Label::get_layout_data(Vector2 &r_offset, int &r_last_line, int &r_line_spac
 		} else {
 			int start = (line_index < lines_skipped) ? lines_skipped - line_index : 0;
 			for (int i = start; i < para.lines_rid.size(); i++) {
-				double asc = TS->shaped_text_get_ascent(para.lines_rid[i]);
-				double dsc = TS->shaped_text_get_descent(para.lines_rid[i]);
+				TextServer::ShapedTextDrawInfo line;
+				TS->shaped_text_get_draw_info(para.lines_rid[i], line);
+				double asc = line.ascent;
+				double dsc = line.descent;
 				if (asc + dsc < font_h) {
 					double diff = font_h - (asc + dsc);
 					asc += diff / 2;
@@ -596,15 +625,17 @@ int Label::get_layout_data(Vector2 &r_offset, int &r_last_line, int &r_line_spac
 				break;
 			}
 			for (int i = start; i < end; i++) {
-				double asc = TS->shaped_text_get_ascent(para.lines_rid[i]);
-				double dsc = TS->shaped_text_get_descent(para.lines_rid[i]);
+				TextServer::ShapedTextDrawInfo line;
+				TS->shaped_text_get_draw_info(para.lines_rid[i], line);
+				double asc = line.ascent;
+				double dsc = line.descent;
 				if (asc + dsc < font_h) {
 					double diff = font_h - (asc + dsc);
 					asc += diff / 2;
 					dsc += diff - (diff / 2);
 				}
 				total_h += asc + dsc + line_spacing;
-				total_glyphs += TS->shaped_text_get_glyph_count(para.lines_rid[i]) + TS->shaped_text_get_ellipsis_glyph_count(para.lines_rid[i]);
+				total_glyphs += line.glyph_count + line.ellipsis_glyph_count;
 			}
 			total_h += paragraph_spacing;
 			line_index += para.lines_rid.size();
@@ -772,8 +803,8 @@ void Label::_notification(int p_what) {
 
 			bool has_settings = settings.is_valid();
 
-			Ref<StyleBox> style = theme_cache.normal_style;
-			Ref<Font> font = (settings.is_valid() && settings->get_font().is_valid()) ? settings->get_font() : theme_cache.font;
+			const Ref<StyleBox> &style = theme_cache.normal_style;
+			const Font *font = _get_used_font();
 			int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 			int font_h = font->get_height(font_size);
 			Color font_color = has_settings ? settings->get_font_color() : theme_cache.font_color;
@@ -818,25 +849,28 @@ void Label::_notification(int p_what) {
 					bool rtl = (TS->shaped_text_get_inferred_direction(para.text_rid) == TextServer::DIRECTION_RTL);
 					for (int i = start; i < end; i++) {
 						RID line_rid = para.lines_rid[i];
-						Vector2 line_offset = _get_line_rect(p, i).position;
+						Vector2 line_offset = _get_line_rect(p, i, font_h).position;
 						ofs.x = line_offset.x;
 
-						double asc = TS->shaped_text_get_ascent(line_rid);
-						double dsc = TS->shaped_text_get_descent(line_rid);
+						TextServer::ShapedTextDrawInfo line;
+						TS->shaped_text_get_draw_info(line_rid, line);
+
+						double asc = line.ascent;
+						double dsc = line.descent;
 						if (asc + dsc < font_h) {
 							double diff = font_h - (asc + dsc);
 							asc += diff / 2;
 							dsc += diff - (diff / 2);
 						}
 
-						const Glyph *glyphs = TS->shaped_text_get_glyphs(line_rid);
-						int gl_size = TS->shaped_text_get_glyph_count(line_rid);
+						const Glyph *glyphs = line.glyphs;
+						int gl_size = line.glyph_count;
 
-						int ellipsis_pos = TS->shaped_text_get_ellipsis_pos(line_rid);
-						int trim_pos = TS->shaped_text_get_trim_pos(line_rid);
+						int ellipsis_pos = line.ellipsis_pos;
+						int trim_pos = line.trim_pos;
 
-						const Glyph *ellipsis_glyphs = TS->shaped_text_get_ellipsis_glyphs(line_rid);
-						int ellipsis_gl_size = TS->shaped_text_get_ellipsis_glyph_count(line_rid);
+						const Glyph *ellipsis_glyphs = line.ellipsis_glyphs;
+						int ellipsis_gl_size = line.ellipsis_glyph_count;
 
 						ofs.y += asc;
 
@@ -918,8 +952,10 @@ void Label::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_RESIZED: {
-			for (Paragraph &para : paragraphs) {
-				para.lines_dirty = true;
+			if (_is_layout_affected_by_size()) {
+				for (Paragraph &para : paragraphs) {
+					para.lines_dirty = true;
+				}
 			}
 		} break;
 	}
@@ -929,7 +965,7 @@ Rect2 Label::get_character_bounds(int p_pos) const {
 	_ensure_shaped();
 
 	int paragraph_spacing = settings.is_valid() ? settings->get_paragraph_spacing() : theme_cache.paragraph_spacing;
-	Ref<Font> font = (settings.is_valid() && settings->get_font().is_valid()) ? settings->get_font() : theme_cache.font;
+	const Font *font = _get_used_font();
 	int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 	int font_h = font->get_height(font_size);
 
@@ -951,7 +987,7 @@ Rect2 Label::get_character_bounds(int p_pos) const {
 			}
 			for (int i = start; i < end; i++) {
 				RID line_rid = para.lines_rid[i];
-				Rect2 line_rect = _get_line_rect(p, i);
+				Rect2 line_rect = _get_line_rect(p, i, font_h);
 				ofs.x = line_rect.position.x;
 
 				int v_size = TS->shaped_text_get_glyph_count(line_rid);
@@ -994,7 +1030,7 @@ Size2 Label::get_minimum_size() const {
 
 	Size2 min_size = minsize;
 
-	const Ref<Font> &font = (settings.is_valid() && settings->get_font().is_valid()) ? settings->get_font() : theme_cache.font;
+	const Font *font = _get_used_font();
 	int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 
 	min_size.height = MAX(min_size.height, font->get_height(font_size));
@@ -1053,8 +1089,8 @@ int Label::get_line_count() const {
 }
 
 int Label::get_visible_line_count() const {
-	Ref<StyleBox> style = theme_cache.normal_style;
-	Ref<Font> font = (settings.is_valid() && settings->get_font().is_valid()) ? settings->get_font() : theme_cache.font;
+	const Ref<StyleBox> &style = theme_cache.normal_style;
+	const Font *font = _get_used_font();
 	int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 	int font_h = font->get_height(font_size);
 	int line_spacing = settings.is_valid() ? settings->get_line_spacing() : theme_cache.line_spacing;
@@ -1069,8 +1105,10 @@ int Label::get_visible_line_count() const {
 		} else {
 			int start = (line_index < lines_skipped) ? lines_skipped - line_index : 0;
 			for (int i = start; i < para.lines_rid.size(); i++) {
-				double asc = TS->shaped_text_get_ascent(para.lines_rid[i]);
-				double dsc = TS->shaped_text_get_descent(para.lines_rid[i]);
+				TextServer::ShapedTextDrawInfo line;
+				TS->shaped_text_get_draw_info(para.lines_rid[i], line);
+				double asc = line.ascent;
+				double dsc = line.descent;
 				if (asc + dsc < font_h) {
 					double diff = font_h - (asc + dsc);
 					asc += diff / 2;

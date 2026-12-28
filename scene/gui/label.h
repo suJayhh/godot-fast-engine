@@ -64,6 +64,7 @@ private:
 	mutable bool text_dirty = true;
 	mutable Vector<Paragraph> paragraphs;
 	mutable int total_line_count = 0;
+	mutable int layout_width = 0; // Width used to lay out the lines.
 	String paragraph_separator = "\\n";
 	String unescaped_paragraph_separator = "\n";
 
@@ -97,9 +98,12 @@ private:
 		int font_shadow_outline_size;
 	} theme_cache;
 
-	Rect2 _get_line_rect(int p_para, int p_line) const;
+	Rect2 _get_line_rect(int p_para, int p_line, int p_font_height) const;
 	void _ensure_shaped() const;
 	void _update_visible() const;
+	const Font *_get_used_font() const;
+	int _get_layout_width(bool &r_is_maximum) const;
+	bool _is_layout_affected_by_size() const;
 	void _shape() const;
 	void _invalidate();
 	void _maximum_size_changed();
