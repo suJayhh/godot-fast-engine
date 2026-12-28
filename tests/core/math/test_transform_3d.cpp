@@ -136,4 +136,16 @@ TEST_CASE("[Transform3D] Rotate in-place (local rotation)") {
 	CHECK_MESSAGE(rotated_transform.is_equal_approx(expected), "The rotated transform should have a new orientation but still be based on the same origin.");
 }
 
+#ifdef MATH_CHECKS
+TEST_CASE("[Transform3D] Affine inverse of a flat transform") {
+	// The basis can't be inverted and stays the same, but it's still applied to the origin.
+	const Transform3D transform = Transform3D(Basis::from_scale(Vector3(1, 1, 0)), Vector3(5, 6, 7));
+	ERR_PRINT_OFF;
+	const Transform3D inverse = transform.affine_inverse();
+	ERR_PRINT_ON;
+	CHECK(inverse.basis == transform.basis);
+	CHECK(inverse.origin == Vector3(-5, -6, 0));
+}
+#endif
+
 } // namespace TestTransform3D

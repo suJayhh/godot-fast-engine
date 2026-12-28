@@ -38,9 +38,12 @@ void Transform3D::affine_invert() {
 	const __m128 last_block = _mm_loadu_ps(values + 8);
 	__m128 columns[3];
 	const real_t determinant = SIMDMatrix3::invert_unscaled(_mm_loadu_ps(values), _mm_loadu_ps(values + 4), last_block, columns[0], columns[1], columns[2]);
-#ifdef MATH_CHECKS
-	ERR_FAIL_COND(determinant == 0);
-#endif
+	if (unlikely(determinant == 0)) {
+		// The basis can't be inverted, but the origin still has to change.
+		basis.invert();
+		origin = basis.xform(-origin);
+		return;
+	}
 	const __m128 scale = _mm_set1_ps(1.0f / determinant);
 	for (__m128 &column : columns) {
 		column = _mm_mul_ps(column, scale);
