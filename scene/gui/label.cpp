@@ -393,7 +393,6 @@ void Label::_shape() const {
 void Label::_update_visible() const {
 	int line_spacing = settings.is_valid() ? settings->get_line_spacing() : theme_cache.line_spacing;
 	int paragraph_spacing = settings.is_valid() ? settings->get_paragraph_spacing() : theme_cache.paragraph_spacing;
-	const Ref<StyleBox> &style = theme_cache.normal_style;
 	const Font *font = _get_used_font();
 	int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 	int font_h = font->get_height(font_size);
@@ -803,7 +802,6 @@ void Label::_notification(int p_what) {
 
 			bool has_settings = settings.is_valid();
 
-			const Ref<StyleBox> &style = theme_cache.normal_style;
 			const Font *font = _get_used_font();
 			int font_size = settings.is_valid() ? settings->get_font_size() : theme_cache.font_size;
 			int font_h = font->get_height(font_size);
