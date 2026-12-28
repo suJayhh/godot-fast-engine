@@ -1013,10 +1013,14 @@ void fragment() {
 }
 
 void SceneShaderForwardClustered::set_default_specialization(const ShaderSpecialization &p_specialization) {
+	if (p_specialization.packed_0 == default_specialization.packed_0 && p_specialization.packed_1 == default_specialization.packed_1 && p_specialization.packed_2 == default_specialization.packed_2) {
+		return; // Games often set the quality settings again without changing them.
+	}
+
 	default_specialization = p_specialization;
 
 	for (SelfList<ShaderData> *E = shader_list.first(); E; E = E->next()) {
-		E->self()->pipeline_hash_map.clear_pipelines();
+		E->self()->pipeline_hash_map.clear_specialized_pipelines();
 	}
 }
 

@@ -54,6 +54,7 @@ private:
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
 	RBSet<uint32_t> compilation_set;
+	RBSet<uint32_t> ubershader_set;
 	HashMap<uint32_t, WorkerThreadPool::TaskID> compilation_tasks;
 	Mutex local_mutex;
 
@@ -118,6 +119,9 @@ public:
 
 		// Record the pipeline as submitted, a task can't be started for it again.
 		compilation_set.insert(p_key_hash);
+		if (p_key.ubershader) {
+			ubershader_set.insert(p_key_hash);
+		}
 
 		if (compilations_mutex != nullptr) {
 			MutexLock compilations_lock(*compilations_mutex);
@@ -221,6 +225,28 @@ public:
 
 		hash_map.clear();
 		compilation_set.clear();
+		ubershader_set.clear();
+	}
+
+	// Delete the finished pipelines that were compiled for certain specialization constants, for when these aren't used anymore.
+	// The ones of ubershaders get the constants while drawing, so they're still valid. They must be kept, because they're only
+	// compiled in advance once, and drawing would have to wait for each of them otherwise.
+	void clear_specialized_pipelines() {
+		_add_new_pipelines_to_map();
+
+		MutexLock local_lock(local_mutex);
+		RBMap<uint32_t, RID>::Element *e = hash_map.front();
+		while (e != nullptr) {
+			RBMap<uint32_t, RID>::Element *next = e->next();
+			if (!ubershader_set.has(e->key())) {
+				if (e->value().is_valid()) {
+					RD::get_singleton()->free_rid(e->value());
+				}
+				compilation_set.erase(e->key());
+				hash_map.erase(e);
+			}
+			e = next;
+		}
 	}
 
 	// Set the external pipeline compilations array to increase the counters on every time a pipeline is compiled.
