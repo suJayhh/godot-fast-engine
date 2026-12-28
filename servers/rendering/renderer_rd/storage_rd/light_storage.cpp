@@ -1565,6 +1565,9 @@ void LightStorage::_reflection_atlas_clear(ReflectionAtlas *p_reflection_atlas) 
 	RD::get_singleton()->free_rid(p_reflection_atlas->depth_buffer);
 	p_reflection_atlas->depth_buffer = RID();
 
+	RD::get_singleton()->free_rid(p_reflection_atlas->color_buffer);
+	p_reflection_atlas->color_buffer = RID();
+
 	for (int i = 0; i < p_reflection_atlas->reflections.size(); i++) {
 		p_reflection_atlas->reflections.write[i].data.clear_reflection_data();
 		if (p_reflection_atlas->reflections[i].owner.is_null()) {
@@ -1575,6 +1578,44 @@ void LightStorage::_reflection_atlas_clear(ReflectionAtlas *p_reflection_atlas) 
 	}
 
 	p_reflection_atlas->reflections.clear();
+}
+
+// The maximum of reflections needs hundreds of megabytes, so only make space for the probes that exist.
+// They usually exist before the first one is rendered, so the atlas rarely has to grow.
+int LightStorage::_reflection_atlas_get_required_layers(const ReflectionAtlas *p_reflection_atlas) const {
+	return MIN(p_reflection_atlas->count, (int)Math::next_power_of_2(MAX(reflection_probe_instance_owner.get_rid_count(), 1u)));
+}
+
+void LightStorage::_reflection_atlas_grow(ReflectionAtlas *p_reflection_atlas) {
+	const int old_layers = p_reflection_atlas->reflections.size();
+	const int new_layers = _reflection_atlas_get_required_layers(p_reflection_atlas);
+	if (new_layers <= old_layers) {
+		return;
+	}
+
+	const RID old_texture = p_reflection_atlas->reflection;
+	RD::TextureFormat tf = RD::get_singleton()->texture_get_format(old_texture);
+	tf.array_layers = new_layers;
+	tf.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	const RID new_texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
+	ERR_FAIL_COND(new_texture.is_null());
+
+	for (int i = 0; i < old_layers; i++) {
+		// Copy all of them, the ones without an owner aren't used but there are only a few.
+		for (uint32_t j = 0; j < tf.mipmaps; j++) {
+			const Vector3 size(MAX(1u, tf.width >> j), MAX(1u, tf.height >> j), 1);
+			RD::get_singleton()->texture_copy(old_texture, new_texture, Vector3(), Vector3(), size, j, j, i, i);
+		}
+		p_reflection_atlas->reflections.write[i].data.replace_base_texture(new_texture, i);
+	}
+
+	p_reflection_atlas->reflections.resize(new_layers);
+	for (int i = old_layers; i < new_layers; i++) {
+		p_reflection_atlas->reflections.write[i].data.update_reflection_data(p_reflection_atlas->reflection_texture_size, tf.mipmaps, false, new_texture, i, p_reflection_atlas->update_always, RendererSceneRenderRD::get_singleton()->get_sky()->roughness_layers, RendererSceneRenderRD::get_singleton()->_render_buffers_get_preferred_color_format(), p_reflection_atlas->uv_border_size);
+	}
+
+	p_reflection_atlas->reflection = new_texture;
+	RD::get_singleton()->free_rid(old_texture); // The old views and framebuffers get freed as dependencies.
 }
 
 void LightStorage::reflection_atlas_set_size(RID p_ref_atlas, int p_reflection_size, int p_reflection_count) {
@@ -1742,16 +1783,21 @@ bool LightStorage::reflection_probe_instance_begin_render(RID p_instance, RID p_
 		atlas->reflection_texture_size = atlas->size * 2 + padding_pixels * 2;
 		atlas->uv_border_size = float(padding_pixels) / float(atlas->reflection_texture_size);
 
+		const int layers = _reflection_atlas_get_required_layers(atlas);
+
 		bool use_storage = !copy_effects->get_raster_effects().has_flag(CopyEffects::RASTER_EFFECT_OCTMAP);
 		{
 			RD::TextureFormat tf;
-			tf.array_layers = atlas->count;
+			tf.array_layers = layers;
 			tf.format = get_reflection_probe_color_format();
 			tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
 			tf.mipmaps = mipmaps;
 			tf.width = atlas->reflection_texture_size;
 			tf.height = atlas->reflection_texture_size;
 			tf.usage_bits = get_reflection_probe_color_usage_bits(use_storage);
+			if (layers < atlas->count) {
+				tf.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT; // It can grow.
+			}
 			atlas->reflection = RD::get_singleton()->texture_create(tf, RD::TextureView());
 		}
 		{
@@ -1772,8 +1818,8 @@ bool LightStorage::reflection_probe_instance_begin_render(RID p_instance, RID p_
 			tf.usage_bits = get_reflection_probe_depth_usage_bits();
 			atlas->depth_buffer = RD::get_singleton()->texture_create(tf, RD::TextureView());
 		}
-		atlas->reflections.resize(atlas->count);
-		for (int i = 0; i < atlas->count; i++) {
+		atlas->reflections.resize(layers);
+		for (int i = 0; i < layers; i++) {
 			atlas->reflections.write[i].data.update_reflection_data(atlas->reflection_texture_size, mipmaps, false, atlas->reflection, i, update_always, RendererSceneRenderRD::get_singleton()->get_sky()->roughness_layers, RendererSceneRenderRD::get_singleton()->_render_buffers_get_preferred_color_format(), atlas->uv_border_size);
 		}
 
@@ -1791,11 +1837,15 @@ bool LightStorage::reflection_probe_instance_begin_render(RID p_instance, RID p_
 	}
 
 	if (rpi->atlas_index == -1) {
-		for (int i = 0; i < atlas->reflections.size(); i++) {
-			if (atlas->reflections[i].owner.is_null()) {
-				rpi->atlas_index = i;
-				break;
-			}
+		int free_index = 0;
+		while (free_index < atlas->reflections.size() && atlas->reflections[free_index].owner.is_valid()) {
+			free_index++;
+		}
+		if (free_index == atlas->reflections.size()) {
+			_reflection_atlas_grow(atlas);
+		}
+		if (free_index < atlas->reflections.size()) {
+			rpi->atlas_index = free_index;
 		}
 		//find the one used last
 		if (rpi->atlas_index == -1) {

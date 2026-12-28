@@ -373,6 +373,23 @@ void SkyRD::ReflectionData::update_reflection_data(int p_size, int p_mipmaps, bo
 	}
 }
 
+// Use a copy of the texture. Only for data that doesn't use an array. The downsampled texture is kept, because it's used over several frames.
+void SkyRD::ReflectionData::replace_base_texture(RID p_base_oct, int p_base_layer) {
+	ERR_FAIL_COND(layers.size() != 1);
+
+	LocalVector<Layer::Mipmap> &mipmaps = layers[0].mipmaps;
+	for (uint32_t i = 0; i < mipmaps.size(); i++) {
+		mipmaps[i].view = RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), p_base_oct, p_base_layer, i);
+
+		Vector<RID> fbtex;
+		fbtex.push_back(mipmaps[i].view);
+		mipmaps[i].framebuffer = RD::get_singleton()->framebuffer_create(fbtex);
+	}
+
+	radiance_base_octmap = RD::get_singleton()->texture_create_shared_from_slice(RD::TextureView(), p_base_oct, p_base_layer, 0);
+	RD::get_singleton()->set_resource_name(radiance_base_octmap, "Radiance Base Octmap");
+}
+
 void SkyRD::ReflectionData::create_reflection_fast_filter(bool p_use_arrays) {
 	RendererRD::CopyEffects *copy_effects = RendererRD::CopyEffects::get_singleton();
 	ERR_FAIL_NULL_MSG(copy_effects, "Effects haven't been initialized");
