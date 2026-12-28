@@ -1338,7 +1338,8 @@ RenderingDevice::BufferReadback *RenderingDevice::_buffer_readback_begin(Span<Bu
 	LocalVector<Buffer *> buffers;
 	LocalVector<RDD::BufferCopyRegion> regions;
 	uint64_t size = 0;
-	bool only_initial_data = true;
+	// Drivers which transition the buffers when they are used can't copy them in a different queue at the same time.
+	bool only_initial_data = driver_honors_pipeline_barriers;
 	for (const BufferReadRegion &read_region : p_regions) {
 		RDD::BufferCopyRegion region;
 		Buffer *buffer = nullptr;
