@@ -312,23 +312,21 @@ public:
 		return true;
 	}
 
-	_FORCE_INLINE_ bool test_cast() {
+	_FORCE_INLINE_ bool queue_cast_axes() {
 		if (castA) {
-			Vector2 na = motion_A.normalized();
-			if (!test_axis(na)) {
+			if (!queue_axis(motion_A)) {
 				return false;
 			}
-			if (!test_axis(na.orthogonal())) {
+			if (!queue_axis(motion_A.orthogonal())) {
 				return false;
 			}
 		}
 
 		if (castB) {
-			Vector2 nb = motion_B.normalized();
-			if (!test_axis(nb)) {
+			if (!queue_axis(motion_B)) {
 				return false;
 			}
-			if (!test_axis(nb.orthogonal())) {
+			if (!queue_axis(motion_B.orthogonal())) {
 				return false;
 			}
 		}
@@ -474,12 +472,6 @@ public:
 
 /****** SAT TESTS *******/
 
-#define TEST_POINT(m_a, m_b) \
-	((!separator.test_axis(((m_a) - (m_b)).normalized())) || \
-			(castA && !separator.test_axis(((m_a) + p_motion_a - (m_b)).normalized())) || \
-			(castB && !separator.test_axis(((m_a) - ((m_b) + p_motion_b)).normalized())) || \
-			(castA && castB && !separator.test_axis(((m_a) + p_motion_a - ((m_b) + p_motion_b)).normalized())))
-
 #define QUEUE_POINT(m_a, m_b) \
 	((!separator.queue_axis((m_a) - (m_b))) || \
 			(castA && !separator.queue_axis((m_a) + p_motion_a - (m_b))) || \
@@ -500,32 +492,36 @@ static void _collision_segment_segment(const GodotShape2D *p_a, const Transform2
 	}
 	//this collision is kind of pointless
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
-	if (!separator.test_axis(segment_A->get_xformed_normal(p_transform_a))) {
+	if (!separator.queue_axis(segment_A->get_xformed_normal(p_transform_a))) {
 		return;
 	}
-	if (!separator.test_axis(segment_B->get_xformed_normal(p_transform_b))) {
+	if (!separator.queue_axis(segment_B->get_xformed_normal(p_transform_b))) {
 		return;
 	}
 
 	if (withMargin) {
 		//points grow to circles
 
-		if (TEST_POINT(p_transform_a.xform(segment_A->get_a()), p_transform_b.xform(segment_B->get_a()))) {
+		if (QUEUE_POINT(p_transform_a.xform(segment_A->get_a()), p_transform_b.xform(segment_B->get_a()))) {
 			return;
 		}
-		if (TEST_POINT(p_transform_a.xform(segment_A->get_a()), p_transform_b.xform(segment_B->get_b()))) {
+		if (QUEUE_POINT(p_transform_a.xform(segment_A->get_a()), p_transform_b.xform(segment_B->get_b()))) {
 			return;
 		}
-		if (TEST_POINT(p_transform_a.xform(segment_A->get_b()), p_transform_b.xform(segment_B->get_a()))) {
+		if (QUEUE_POINT(p_transform_a.xform(segment_A->get_b()), p_transform_b.xform(segment_B->get_a()))) {
 			return;
 		}
-		if (TEST_POINT(p_transform_a.xform(segment_A->get_b()), p_transform_b.xform(segment_B->get_b()))) {
+		if (QUEUE_POINT(p_transform_a.xform(segment_A->get_b()), p_transform_b.xform(segment_B->get_b()))) {
 			return;
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -542,22 +538,26 @@ static void _collision_segment_circle(const GodotShape2D *p_a, const Transform2D
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
 	//segment normal
-	if (!separator.test_axis(
-				(p_transform_a.xform(segment_A->get_b()) - p_transform_a.xform(segment_A->get_a())).normalized().orthogonal())) {
+	if (!separator.queue_axis(
+				(p_transform_a.xform(segment_A->get_b()) - p_transform_a.xform(segment_A->get_a())).orthogonal())) {
 		return;
 	}
 
 	//endpoint a vs circle
-	if (TEST_POINT(p_transform_a.xform(segment_A->get_a()), p_transform_b.get_origin())) {
+	if (QUEUE_POINT(p_transform_a.xform(segment_A->get_a()), p_transform_b.get_origin())) {
 		return;
 	}
 	//endpoint b vs circle
-	if (TEST_POINT(p_transform_a.xform(segment_A->get_b()), p_transform_b.get_origin())) {
+	if (QUEUE_POINT(p_transform_a.xform(segment_A->get_b()), p_transform_b.get_origin())) {
+		return;
+	}
+
+	if (!separator.test_queued_axes()) {
 		return;
 	}
 
@@ -575,19 +575,19 @@ static void _collision_segment_rectangle(const GodotShape2D *p_a, const Transfor
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
-	if (!separator.test_axis(segment_A->get_xformed_normal(p_transform_a))) {
+	if (!separator.queue_axis(segment_A->get_xformed_normal(p_transform_a))) {
 		return;
 	}
 
-	if (!separator.test_axis(p_transform_b.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_b.columns[0])) {
 		return;
 	}
 
-	if (!separator.test_axis(p_transform_b.columns[1].normalized())) {
+	if (!separator.queue_axis(p_transform_b.columns[1])) {
 		return;
 	}
 
@@ -597,39 +597,43 @@ static void _collision_segment_rectangle(const GodotShape2D *p_a, const Transfor
 		Vector2 a = p_transform_a.xform(segment_A->get_a());
 		Vector2 b = p_transform_a.xform(segment_A->get_b());
 
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a).normalized())) {
+		if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a))) {
 			return;
 		}
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b).normalized())) {
+		if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b))) {
 			return;
 		}
 
 		if constexpr (castA) {
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a + p_motion_a).normalized())) {
+			if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a + p_motion_a))) {
 				return;
 			}
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b + p_motion_a).normalized())) {
+			if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b + p_motion_a))) {
 				return;
 			}
 		}
 
 		if constexpr (castB) {
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a - p_motion_b).normalized())) {
+			if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a - p_motion_b))) {
 				return;
 			}
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b - p_motion_b).normalized())) {
+			if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b - p_motion_b))) {
 				return;
 			}
 		}
 
 		if constexpr (castA && castB) {
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a - p_motion_b + p_motion_a).normalized())) {
+			if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, inv, a - p_motion_b + p_motion_a))) {
 				return;
 			}
-			if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b - p_motion_b + p_motion_a).normalized())) {
+			if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, inv, b - p_motion_b + p_motion_a))) {
 				return;
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -646,15 +650,15 @@ static void _collision_segment_capsule(const GodotShape2D *p_a, const Transform2
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
-	if (!separator.test_axis(segment_A->get_xformed_normal(p_transform_a))) {
+	if (!separator.queue_axis(segment_A->get_xformed_normal(p_transform_a))) {
 		return;
 	}
 
-	if (!separator.test_axis(p_transform_b.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_b.columns[0])) {
 		return;
 	}
 
@@ -691,11 +695,11 @@ static void _collision_segment_convex_polygon(const GodotShape2D *p_a, const Tra
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
-	if (!separator.test_axis(segment_A->get_xformed_normal(p_transform_a))) {
+	if (!separator.queue_axis(segment_A->get_xformed_normal(p_transform_a))) {
 		return;
 	}
 
@@ -734,12 +738,23 @@ static void _collision_circle_circle(const GodotShape2D *p_a, const Transform2D 
 		return;
 	}
 
-	if (!separator.test_cast()) {
-		return;
-	}
+	if constexpr (castA || castB) {
+		if (!separator.queue_cast_axes()) {
+			return;
+		}
 
-	if (TEST_POINT(p_transform_a.get_origin(), p_transform_b.get_origin())) {
-		return;
+		if (QUEUE_POINT(p_transform_a.get_origin(), p_transform_b.get_origin())) {
+			return;
+		}
+
+		if (!separator.test_queued_axes()) {
+			return;
+		}
+	} else {
+		// There's only one.
+		if (!separator.test_axis((p_transform_a.get_origin() - p_transform_b.get_origin()).normalized())) {
+			return;
+		}
 	}
 
 	separator.generate_contacts();
@@ -756,7 +771,7 @@ static void _collision_circle_rectangle(const GodotShape2D *p_a, const Transform
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
@@ -764,40 +779,44 @@ static void _collision_circle_rectangle(const GodotShape2D *p_a, const Transform
 	const Vector2 *axis = &p_transform_b.columns[0];
 	//const Vector2& half_extents = rectangle_B->get_half_extents();
 
-	if (!separator.test_axis(axis[0].normalized())) {
+	if (!separator.queue_axis(axis[0])) {
 		return;
 	}
 
-	if (!separator.test_axis(axis[1].normalized())) {
+	if (!separator.queue_axis(axis[1])) {
 		return;
 	}
 
 	Transform2D binv = p_transform_b.affine_inverse();
 	{
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphere).normalized())) {
+		if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphere))) {
 			return;
 		}
 	}
 
 	if constexpr (castA) {
 		Vector2 sphereofs = sphere + p_motion_a;
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs).normalized())) {
+		if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs))) {
 			return;
 		}
 	}
 
 	if constexpr (castB) {
 		Vector2 sphereofs = sphere - p_motion_b;
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs).normalized())) {
+		if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs))) {
 			return;
 		}
 	}
 
 	if constexpr (castA && castB) {
 		Vector2 sphereofs = sphere - p_motion_b + p_motion_a;
-		if (!separator.test_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs).normalized())) {
+		if (!separator.queue_axis(rectangle_B->get_circle_axis(p_transform_b, binv, sphereofs))) {
 			return;
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -814,22 +833,26 @@ static void _collision_circle_capsule(const GodotShape2D *p_a, const Transform2D
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
 	//capsule axis
-	if (!separator.test_axis(p_transform_b.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_b.columns[0])) {
 		return;
 	}
 
 	real_t capsule_dir = capsule_B->get_height() * 0.5 - capsule_B->get_radius();
 
 	//capsule endpoints
-	if (TEST_POINT(p_transform_a.get_origin(), (p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir))) {
+	if (QUEUE_POINT(p_transform_a.get_origin(), (p_transform_b.get_origin() + p_transform_b.columns[1] * capsule_dir))) {
 		return;
 	}
-	if (TEST_POINT(p_transform_a.get_origin(), (p_transform_b.get_origin() - p_transform_b.columns[1] * capsule_dir))) {
+	if (QUEUE_POINT(p_transform_a.get_origin(), (p_transform_b.get_origin() - p_transform_b.columns[1] * capsule_dir))) {
+		return;
+	}
+
+	if (!separator.test_queued_axes()) {
 		return;
 	}
 
@@ -847,7 +870,7 @@ static void _collision_circle_convex_polygon(const GodotShape2D *p_a, const Tran
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
@@ -882,25 +905,25 @@ static void _collision_rectangle_rectangle(const GodotShape2D *p_a, const Transf
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
 	//box faces A
-	if (!separator.test_axis(p_transform_a.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_a.columns[0])) {
 		return;
 	}
 
-	if (!separator.test_axis(p_transform_a.columns[1].normalized())) {
+	if (!separator.queue_axis(p_transform_a.columns[1])) {
 		return;
 	}
 
 	//box faces B
-	if (!separator.test_axis(p_transform_b.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_b.columns[0])) {
 		return;
 	}
 
-	if (!separator.test_axis(p_transform_b.columns[1].normalized())) {
+	if (!separator.queue_axis(p_transform_b.columns[1])) {
 		return;
 	}
 
@@ -908,7 +931,7 @@ static void _collision_rectangle_rectangle(const GodotShape2D *p_a, const Transf
 		Transform2D invA = p_transform_a.affine_inverse();
 		Transform2D invB = p_transform_b.affine_inverse();
 
-		if (!separator.test_axis(rectangle_A->get_box_axis(p_transform_a, invA, rectangle_B, p_transform_b, invB))) {
+		if (!separator.queue_axis(rectangle_A->get_box_axis(p_transform_a, invA, rectangle_B, p_transform_b, invB))) {
 			return;
 		}
 
@@ -923,23 +946,27 @@ static void _collision_rectangle_rectangle(const GodotShape2D *p_a, const Transf
 			[[maybe_unused]] Transform2D bofsinv = bofs.affine_inverse();
 
 			if constexpr (castA) {
-				if (!separator.test_axis(rectangle_A->get_box_axis(aofs, aofsinv, rectangle_B, p_transform_b, invB))) {
+				if (!separator.queue_axis(rectangle_A->get_box_axis(aofs, aofsinv, rectangle_B, p_transform_b, invB))) {
 					return;
 				}
 			}
 
 			if constexpr (castB) {
-				if (!separator.test_axis(rectangle_A->get_box_axis(p_transform_a, invA, rectangle_B, bofs, bofsinv))) {
+				if (!separator.queue_axis(rectangle_A->get_box_axis(p_transform_a, invA, rectangle_B, bofs, bofsinv))) {
 					return;
 				}
 			}
 
 			if constexpr (castA && castB) {
-				if (!separator.test_axis(rectangle_A->get_box_axis(aofs, aofsinv, rectangle_B, bofs, bofsinv))) {
+				if (!separator.queue_axis(rectangle_A->get_box_axis(aofs, aofsinv, rectangle_B, bofs, bofsinv))) {
 					return;
 				}
 			}
 		}
+	}
+
+	if (!separator.test_queued_axes()) {
+		return;
 	}
 
 	separator.generate_contacts();
@@ -956,21 +983,21 @@ static void _collision_rectangle_capsule(const GodotShape2D *p_a, const Transfor
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
 	//box faces
-	if (!separator.test_axis(p_transform_a.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_a.columns[0])) {
 		return;
 	}
 
-	if (!separator.test_axis(p_transform_a.columns[1].normalized())) {
+	if (!separator.queue_axis(p_transform_a.columns[1])) {
 		return;
 	}
 
 	//capsule axis
-	if (!separator.test_axis(p_transform_b.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_b.columns[0])) {
 		return;
 	}
 
@@ -1038,16 +1065,16 @@ static void _collision_rectangle_convex_polygon(const GodotShape2D *p_a, const T
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
 	//box faces
-	if (!separator.test_axis(p_transform_a.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_a.columns[0])) {
 		return;
 	}
 
-	if (!separator.test_axis(p_transform_a.columns[1].normalized())) {
+	if (!separator.queue_axis(p_transform_a.columns[1])) {
 		return;
 	}
 
@@ -1104,17 +1131,17 @@ static void _collision_capsule_capsule(const GodotShape2D *p_a, const Transform2
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
 	//capsule axis
 
-	if (!separator.test_axis(p_transform_b.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_b.columns[0])) {
 		return;
 	}
 
-	if (!separator.test_axis(p_transform_a.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_a.columns[0])) {
 		return;
 	}
 
@@ -1156,13 +1183,13 @@ static void _collision_capsule_convex_polygon(const GodotShape2D *p_a, const Tra
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
 	//capsule axis
 
-	if (!separator.test_axis(p_transform_a.columns[0].normalized())) {
+	if (!separator.queue_axis(p_transform_a.columns[0])) {
 		return;
 	}
 
@@ -1206,7 +1233,7 @@ static void _collision_convex_polygon_convex_polygon(const GodotShape2D *p_a, co
 		return;
 	}
 
-	if (!separator.test_cast()) {
+	if (!separator.queue_cast_axes()) {
 		return;
 	}
 
