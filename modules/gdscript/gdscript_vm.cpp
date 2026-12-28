@@ -535,6 +535,15 @@ void (*type_init_function_table[])(Variant *) = {
 #define METHOD_CALL_ON_NULL_VALUE_ERROR(method_pointer) "Cannot call method '" + (method_pointer)->get_name() + "' on a null value."
 #define METHOD_CALL_ON_FREED_INSTANCE_ERROR(method_pointer) "Cannot call method '" + (method_pointer)->get_name() + "' on a previously freed instance."
 
+// Same as `Variant::get_validated_object()`, for a variant which certainly is an object.
+_FORCE_INLINE_ static Object *_get_validated_object(const Variant *p_variant) {
+	const ObjectID id = VariantInternal::get_object_id(p_variant);
+	if (likely(id.is_ref_counted() || ObjectDB::get_instance(id))) {
+		return const_cast<Object *>(*VariantInternal::get_object(p_variant));
+	}
+	return nullptr;
+}
+
 _FORCE_INLINE_ bool GDScriptFunction::InlineCache::_get_layout_id(const Object *p_object, uint64_t &r_layout_id) {
 	r_layout_id = 0;
 	const ScriptInstance *script_instance = p_object->get_script_instance();
@@ -2238,7 +2247,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				bool valid;
 				if (dst->get_type() == Variant::OBJECT) {
-					Object *obj = dst->get_validated_object();
+					Object *obj = _get_validated_object(dst);
 					if (likely(obj)) {
 						InlineCache &cache = _inline_caches_ptr[_code_ptr[ip + 4]];
 						const InlineCache::Entry *entry = cache.find(obj);
@@ -2356,7 +2365,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 				const bool is_dictionary = src->get_type() == Variant::DICTIONARY;
 				if (src->get_type() == Variant::OBJECT) {
-					Object *obj = src->get_validated_object();
+					Object *obj = _get_validated_object(src);
 					if (likely(obj)) {
 						InlineCache &cache = _inline_caches_ptr[_code_ptr[ip + 4]];
 						const InlineCache::Entry *entry = cache.find(obj);
