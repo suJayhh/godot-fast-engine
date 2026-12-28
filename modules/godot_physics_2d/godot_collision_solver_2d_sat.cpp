@@ -255,11 +255,13 @@ public:
 			max_B += margin_B;
 		}
 
-		min_B -= (max_A - min_A) * 0.5;
-		max_B += (max_A - min_A) * 0.5;
+		const real_t half_A = (max_A - min_A) * (real_t)0.5;
+		min_B -= half_A;
+		max_B += half_A;
 
-		real_t dmin = min_B - (min_A + max_A) * 0.5;
-		real_t dmax = max_B - (min_A + max_A) * 0.5;
+		const real_t center_A = (min_A + max_A) * (real_t)0.5;
+		real_t dmin = min_B - center_A;
+		real_t dmax = max_B - center_A;
 
 		if (dmin > 0.0 || dmax < 0.0) {
 			if (callback && callback->sep_axis) {
