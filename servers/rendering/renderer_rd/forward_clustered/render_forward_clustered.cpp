@@ -351,6 +351,20 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
 		const RenderElementInfo &element_info = p_params->element_info[i];
 
+		// Request the memory of the next draws in advance, as it's spread all over the place.
+		// First the element of the second one, and once it's the next one, what it points to.
+		const uint32_t next_draw = i + element_info.repeat;
+		if (next_draw < p_to_element) {
+			const GeometryInstanceSurfaceDataCache *next_surf = p_params->elements[next_draw];
+			next_surf->owner->prefetch_for_draw();
+			mesh_storage->mesh_surface_prefetch((shadow_pass || p_pass_mode == PASS_MODE_DEPTH) ? next_surf->surface_shadow : next_surf->surface);
+
+			const uint32_t second_draw = next_draw + p_params->element_info[next_draw].repeat;
+			if (second_draw < p_to_element) {
+				p_params->elements[second_draw]->prefetch_for_draw();
+			}
+		}
+
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
 			// Some surfaces can be repeated in multiple render lists. We exclude them from being rendered on the color pass based on the
 			// features supported by the pass compared to the exclusion mask.

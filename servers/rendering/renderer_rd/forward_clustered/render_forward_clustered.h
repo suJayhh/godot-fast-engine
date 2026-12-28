@@ -561,6 +561,11 @@ private:
 		GeometryInstanceSurfaceDataCache() :
 				compilation_dirty_element(this), compilation_all_element(this) {}
 
+		_FORCE_INLINE_ void prefetch_for_draw() const {
+			prefetch_read(this);
+			prefetch_read(&owner);
+		}
+
 		// The shadow passes don't use anything that's specific to the color pass, and most of the materials share the same one.
 		// All the surfaces that cast shadows are drawn with depth testing and writing, so their order doesn't change the result.
 		_FORCE_INLINE_ RenderListSorter<GeometryInstanceSurfaceDataCache>::SortKey get_shadow_sort_key() const {
@@ -614,6 +619,13 @@ private:
 				prefetch_read(address);
 			}
 			prefetch_read(end - 1);
+		}
+
+		_FORCE_INLINE_ void prefetch_for_draw() const {
+			prefetch_read(&base_flags);
+			prefetch_read(&mirror);
+			prefetch_read(&instance_count);
+			prefetch_read(&transforms_uniform_set);
 		}
 
 		SelfList<GeometryInstanceForwardClustered> dirty_list_element;

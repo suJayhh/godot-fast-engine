@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/prefetch.h"
 #include "core/os/spin_lock.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
@@ -505,6 +506,13 @@ public:
 			r_index_count = s->lods[current_lod].index_count;
 			return current_lod + 1;
 		}
+	}
+
+	// Requests the memory that's used for drawing in advance.
+	_FORCE_INLINE_ void mesh_surface_prefetch(const void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		prefetch_read(&s->versions);
+		prefetch_read(&s->index_array);
 	}
 
 	_FORCE_INLINE_ RID mesh_surface_get_index_array(void *p_surface, uint32_t p_lod) const {
