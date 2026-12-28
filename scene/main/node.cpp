@@ -1670,8 +1670,6 @@ Node::InternalMode Node::get_internal_mode() const {
 void Node::_add_child_nocheck(Node *p_child, const StringName &p_name, InternalMode p_internal_mode) {
 	//add a child node quickly, without name validation
 
-	_update_children_index();
-
 	p_child->data.name = p_name;
 	data.children.insert(p_name, p_child);
 
@@ -1680,19 +1678,33 @@ void Node::_add_child_nocheck(Node *p_child, const StringName &p_name, InternalM
 	bool can_push_back = false;
 	switch (p_internal_mode) {
 		case INTERNAL_MODE_FRONT: {
-			p_child->data.index = data.internal_children_front_count_cache++;
 			// Safe to push back when ordinary and back children are empty.
 			can_push_back = (data.external_children_count_cache + data.internal_children_back_count_cache) == 0;
 		} break;
 		case INTERNAL_MODE_BACK: {
-			p_child->data.index = data.internal_children_back_count_cache++;
 			// Safe to push back when cache is valid.
 			can_push_back = true;
 		} break;
 		case INTERNAL_MODE_DISABLED: {
-			p_child->data.index = data.external_children_count_cache++;
 			// Safe to push back when back children are empty.
 			can_push_back = data.internal_children_back_count_cache == 0;
+		} break;
+	}
+
+	if (!can_push_back) {
+		// The indices are needed to sort the children. Uses the counters, so do this before changing them.
+		_update_children_index();
+	}
+
+	switch (p_internal_mode) {
+		case INTERNAL_MODE_FRONT: {
+			p_child->data.index = data.internal_children_front_count_cache++;
+		} break;
+		case INTERNAL_MODE_BACK: {
+			p_child->data.index = data.internal_children_back_count_cache++;
+		} break;
+		case INTERNAL_MODE_DISABLED: {
+			p_child->data.index = data.external_children_count_cache++;
 		} break;
 	}
 
@@ -1758,16 +1770,6 @@ void Node::remove_child(RequiredParam<Node> rp_child) {
 	ERR_FAIL_COND_MSG(data.blocked > 0, "Parent node is busy adding/removing children, `remove_child()` can't be called at this time. Consider using `remove_child.call_deferred(child)` instead.");
 	ERR_FAIL_COND(p_child->data.parent != this);
 
-	/**
-	 *  Do not change the data.internal_children*cache counters here.
-	 *  Because if nodes are re-added, the indices can remain
-	 *  greater-than-everything indices and children added remain
-	 *  properly ordered.
-	 *
-	 *  All children indices and counters will be updated next time the
-	 *  cache is re-generated.
-	 */
-
 	data.blocked++;
 	p_child->_set_tree(nullptr);
 
@@ -1776,8 +1778,7 @@ void Node::remove_child(RequiredParam<Node> rp_child) {
 
 	data.blocked--;
 
-	_update_children_index();
-	data.children_cache_dirty = true;
+	_remove_child_from_cache(p_child);
 	bool success = data.children.erase(p_child->data.name);
 	ERR_FAIL_COND_MSG(!success, "Children name does not match parent name in hashtable, this is a bug.");
 
@@ -1789,6 +1790,60 @@ void Node::remove_child(RequiredParam<Node> rp_child) {
 
 	if (data.tree) {
 		p_child->_propagate_after_exit_tree();
+	}
+}
+
+void Node::_remove_child_from_cache(const Node *p_child) {
+	if (data.children_cache_dirty) {
+		return;
+	}
+
+	const int position = _find_child_in_cache(p_child);
+	const int last_position = (int)data.children_cache.size() - 1;
+
+	// Moving the next children in the cache is faster than sorting it again, but only worth it if something
+	// uses the cache. That isn't known here, so don't do it too many times in a row.
+	constexpr uint32_t MAX_REMOVALS = 32;
+	if (position < 0 || (position != last_position && data.children_cache_removals == MAX_REMOVALS)) {
+		/**
+		 *  Do not change the data.internal_children*cache counters here.
+		 *  Because if nodes are re-added, the indices can remain
+		 *  greater-than-everything indices and children added remain
+		 *  properly ordered.
+		 *
+		 *  All children indices and counters will be updated next time the
+		 *  cache is re-generated.
+		 */
+		_update_children_index();
+		data.children_cache_dirty = true;
+		return;
+	}
+
+	data.children_cache.remove_at(position);
+	switch (p_child->data.internal_mode) {
+		case INTERNAL_MODE_DISABLED: {
+			data.external_children_count_cache--;
+		} break;
+		case INTERNAL_MODE_FRONT: {
+			data.internal_children_front_count_cache--;
+		} break;
+		case INTERNAL_MODE_BACK: {
+			data.internal_children_back_count_cache--;
+		} break;
+	}
+
+	if (position != last_position) {
+		// All the children after it changed their position.
+		data.children_cache_removals++;
+		data.children_index_dirty_from = data.children_index_dirty ? MIN(data.children_index_dirty_from, (uint32_t)position) : position;
+		data.children_index_dirty_to = last_position - 1;
+		data.children_index_dirty = true;
+	} else if (data.children_index_dirty && data.children_index_dirty_to == (uint32_t)last_position) {
+		if (data.children_index_dirty_from == data.children_index_dirty_to) {
+			data.children_index_dirty = false;
+		} else {
+			data.children_index_dirty_to--;
+		}
 	}
 }
 
@@ -1821,6 +1876,7 @@ void Node::_update_children_cache_impl() const {
 		}
 	}
 	data.children_cache_dirty = false;
+	data.children_cache_removals = 0;
 }
 
 int Node::_get_index_from_cache_position(const Node *p_child, int p_position) const {
@@ -1859,7 +1915,10 @@ int Node::_find_child_in_cache(const Node *p_child) const {
 	}
 
 	const int size = data.children_cache.size();
-	ERR_FAIL_INDEX_V(expected, size, -1);
+	if (size == 0) {
+		return -1;
+	}
+	expected = CLAMP(expected, 0, size - 1);
 
 	Node *const *children_ptr = data.children_cache.ptr();
 	if (children_ptr[expected] == p_child) {

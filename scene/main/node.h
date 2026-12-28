@@ -369,6 +369,7 @@ private:
 	void _update_children_index_impl() const;
 	_FORCE_INLINE_ int _get_index_from_cache_position(const Node *p_child, int p_position) const;
 	int _find_child_in_cache(const Node *p_child) const;
+	void _remove_child_from_cache(const Node *p_child);
 
 	// Process group management
 	void _add_process_group();
