@@ -32,6 +32,8 @@
 
 #include "core/math/face3.h"
 #include "core/object/ref_counted.h"
+#include "core/os/mutex.h"
+#include "core/templates/safe_refcount.h"
 
 class TriangleMesh : public RefCounted {
 	GDCLASS(TriangleMesh, RefCounted);
@@ -75,10 +77,16 @@ private:
 		}
 	};
 
-	int _create_bvh(BVH *p_bvh, BVH **p_bb, int p_from, int p_size, int p_depth, int &max_depth, int &max_alloc);
+	static int _create_bvh(BVH *p_bvh, BVH **p_bb, int p_from, int p_size, int p_depth, int &max_depth, int &max_alloc);
 
-	Vector<BVH> bvh;
-	int max_depth = 0;
+	// Only created when it's needed for the first time, as many meshes are only used for their faces.
+	mutable Vector<BVH> bvh;
+	mutable int max_depth = 0;
+	mutable SafeFlag bvh_created;
+	mutable BinaryMutex bvh_mutex;
+
+	void _create_bvh_if_needed() const;
+
 	bool valid = false;
 
 public:
@@ -90,7 +98,10 @@ public:
 
 	const Vector<Triangle> &get_triangles() const { return triangles; }
 	const Vector<Vector3> &get_vertices() const { return vertices; }
-	const Vector<BVH> &get_bvh() const { return bvh; }
+	const Vector<BVH> &get_bvh() const {
+		_create_bvh_if_needed();
+		return bvh;
+	}
 	void get_indices(Vector<int> *r_triangles_indices) const;
 
 	void create(const Vector<Vector3> &p_faces, const Vector<int32_t> &p_surface_indices = Vector<int32_t>());

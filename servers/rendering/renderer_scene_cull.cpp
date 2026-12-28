@@ -2400,7 +2400,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			cull.shadows[p_shadow_index].cascades[i].split = distances[i + 1];
 			cull.shadows[p_shadow_index].cascades[i].shadow_texel_size = radius * 2.0 / texture_size;
 			cull.shadows[p_shadow_index].cascades[i].bias_scale = (z_max - z_min_cam);
-			cull.shadows[p_shadow_index].cascades[i].range_begin = z_max;
+			cull.shadows[p_shadow_index].cascades[i].range_begin = z_max - z_vec.dot(p_cam_transform.origin);
 			cull.shadows[p_shadow_index].cascades[i].uv_scale = uv_scale;
 		}
 	}
@@ -4511,8 +4511,46 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->update_dependencies = false;
 }
 
+static _FORCE_INLINE_ void _prefetch_range(const void *p_address, size_t p_size) {
+	const uint8_t *address = static_cast<const uint8_t *>(p_address);
+	for (size_t i = 0; i < p_size; i += 64) {
+		prefetch_read(address + i);
+	}
+}
+
+void RendererSceneCull::_prefetch_dirty_instances() const {
+	// Updating an instance uses memory in many different places. Request it for the next ones in several steps,
+	// as the location of most of it is only known after the previous part was loaded.
+	const SelfList<Instance> *E = _instance_update_list.first();
+	for (int i = 1; i <= 4; i++) {
+		E = E->next();
+		if (!E) {
+			return;
+		}
+
+		const Instance *instance = E->self();
+		if (i == 4) {
+			_prefetch_range(instance, sizeof(Instance));
+		} else if (i == 2) {
+			DynamicBVH::prefetch(instance->indexer_id);
+			if (instance->base_data && ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+				_prefetch_range(instance->base_data, sizeof(InstanceGeometryData));
+			}
+			if (instance->scenario && instance->array_index >= 0) {
+				prefetch_read(&instance->scenario->instance_aabbs[instance->array_index]);
+			}
+		} else if (i == 1) {
+			DynamicBVH::prefetch_parent(instance->indexer_id);
+			if (instance->base_data && ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+				_prefetch_range(static_cast<const InstanceGeometryData *>(instance->base_data)->geometry_instance, sizeof(RenderGeometryInstanceBase));
+			}
+		}
+	}
+}
+
 void RendererSceneCull::update_dirty_instances() const {
 	while (_instance_update_list.first()) {
+		_prefetch_dirty_instances();
 		_update_dirty_instance(_instance_update_list.first()->self());
 	}
 

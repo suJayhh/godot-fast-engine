@@ -425,6 +425,16 @@ public:
 	void optimize_bottom_up();
 	void optimize_top_down(int bu_threshold = 128);
 	void optimize_incremental(int passes);
+
+	// Request the memory that's used for updating an element in advance. The element itself has to be loaded for the second one.
+	static _FORCE_INLINE_ void prefetch(const ID &p_id) {
+		prefetch_read(p_id.node);
+	}
+	static _FORCE_INLINE_ void prefetch_parent(const ID &p_id) {
+		if (p_id.is_valid()) {
+			prefetch_read(p_id.node->parent);
+		}
+	}
 	ID insert(const AABB &p_box, void *p_userdata);
 	bool update(const ID &p_id, const AABB &p_box);
 	void remove(const ID &p_id);
@@ -495,9 +505,11 @@ void DynamicBVH::aabb_query(const AABB &p_box, QueryResult &r_result) {
 			prefetch_read(child_1);
 			if (child_0->volume.intersects(volume)) {
 				stack[depth++] = child_0;
+				prefetch_read(child_0->children[0]);
 			}
 			if (child_1->volume.intersects(volume)) {
 				stack[depth++] = child_1;
+				prefetch_read(child_1->children[0]);
 			}
 		} else {
 			if (r_result(n->data)) {
@@ -560,9 +572,11 @@ void DynamicBVH::convex_query(const Plane *p_planes, int p_plane_count, const Ve
 			prefetch_read(child_1);
 			if (child_0->volume.intersects(volume) && shape.intersects(child_0->volume)) {
 				stack[depth++] = child_0;
+				prefetch_read(child_0->children[0]);
 			}
 			if (child_1->volume.intersects(volume) && shape.intersects(child_1->volume)) {
 				stack[depth++] = child_1;
+				prefetch_read(child_1->children[0]);
 			}
 		} else {
 			if (r_result(n->data)) {

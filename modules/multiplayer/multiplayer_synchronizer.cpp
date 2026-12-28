@@ -39,8 +39,9 @@ Object *MultiplayerSynchronizer::_get_prop_target(Object *p_obj, const NodePath 
 		return p_obj;
 	}
 	Node *node = Object::cast_to<Node>(p_obj);
-	ERR_FAIL_COND_V_MSG(!node || !node->has_node(p_path), nullptr, vformat("Node '%s' not found.", p_path));
-	return node->get_node(p_path);
+	Node *target = node ? node->get_node_or_null(p_path) : nullptr;
+	ERR_FAIL_NULL_V_MSG(target, nullptr, vformat("Node '%s' not found.", p_path));
+	return target;
 }
 
 void MultiplayerSynchronizer::_stop() {
@@ -110,6 +111,7 @@ void MultiplayerSynchronizer::reset() {
 	last_inbound_sync = 0;
 	last_watch_usec = 0;
 	sync_started = false;
+	sync_state_valid = false;
 	watchers.clear();
 }
 
@@ -119,6 +121,12 @@ uint32_t MultiplayerSynchronizer::get_net_id() const {
 
 void MultiplayerSynchronizer::set_net_id(uint32_t p_net_id) {
 	net_id = p_net_id;
+}
+
+LocalVector<uint8_t> &MultiplayerSynchronizer::set_sync_state(uint64_t p_usec) {
+	sync_state_usec = p_usec;
+	sync_state_valid = true;
+	return sync_state;
 }
 
 bool MultiplayerSynchronizer::update_outbound_sync_time(uint64_t p_usec) {
@@ -154,24 +162,26 @@ PackedStringArray MultiplayerSynchronizer::get_configuration_warnings() const {
 	return warnings;
 }
 
-Error MultiplayerSynchronizer::get_state(const List<NodePath> &p_properties, Object *p_obj, Vector<Variant> &r_variant, Vector<const Variant *> &r_variant_ptrs) {
+Error MultiplayerSynchronizer::get_state(const Vector<NodePath> &p_properties, Object *p_obj, Vector<Variant> &r_variant, Vector<const Variant *> &r_variant_ptrs) {
 	ERR_FAIL_NULL_V(p_obj, ERR_INVALID_PARAMETER);
 	r_variant.resize(p_properties.size());
 	r_variant_ptrs.resize(r_variant.size());
+	Variant *variants = r_variant.ptrw();
+	const Variant **variant_ptrs = r_variant_ptrs.ptrw();
 	int i = 0;
 	for (const NodePath &prop : p_properties) {
 		bool valid = false;
 		const Object *obj = _get_prop_target(p_obj, prop);
 		ERR_FAIL_NULL_V(obj, FAILED);
-		r_variant.write[i] = obj->get_indexed(prop.get_subnames(), &valid);
-		r_variant_ptrs.write[i] = &r_variant[i];
+		variants[i] = obj->get_indexed(prop.get_subnames(), &valid);
+		variant_ptrs[i] = &variants[i];
 		ERR_FAIL_COND_V_MSG(!valid, ERR_INVALID_DATA, vformat("Property '%s' not found.", prop));
 		i++;
 	}
 	return OK;
 }
 
-Error MultiplayerSynchronizer::set_state(const List<NodePath> &p_properties, Object *p_obj, const Vector<Variant> &p_state) {
+Error MultiplayerSynchronizer::set_state(const Vector<NodePath> &p_properties, Object *p_obj, const Vector<Variant> &p_state) {
 	ERR_FAIL_NULL_V(p_obj, ERR_INVALID_PARAMETER);
 	int i = 0;
 	for (const NodePath &prop : p_properties) {
@@ -373,7 +383,7 @@ void MultiplayerSynchronizer::set_multiplayer_authority(int p_peer_id, bool p_re
 
 Error MultiplayerSynchronizer::_watch_changes(uint64_t p_usec) {
 	ERR_FAIL_COND_V(replication_config.is_null(), FAILED);
-	const List<NodePath> props(replication_config->get_watch_properties());
+	const Vector<NodePath> props = replication_config->get_watch_properties();
 	if (props.size() != watchers.size()) {
 		watchers.resize(props.size());
 	}
@@ -434,10 +444,10 @@ List<Variant> MultiplayerSynchronizer::get_delta_state(uint64_t p_cur_usec, uint
 	return out;
 }
 
-List<NodePath> MultiplayerSynchronizer::get_delta_properties(uint64_t p_indexes) {
-	List<NodePath> out;
+Vector<NodePath> MultiplayerSynchronizer::get_delta_properties(uint64_t p_indexes) {
+	Vector<NodePath> out;
 	ERR_FAIL_COND_V(replication_config.is_null(), out);
-	const List<NodePath> watch_props(replication_config->get_watch_properties());
+	const Vector<NodePath> &watch_props = replication_config->get_watch_properties();
 	int idx = 0;
 	for (const NodePath &prop : watch_props) {
 		if ((p_indexes & (1ULL << idx++)) == 0) {

@@ -594,6 +594,24 @@ public:
 	virtual int64_t shaped_text_prev_character_pos(const RID &p_shaped, int64_t p_pos) const;
 	virtual int64_t shaped_text_closest_character_pos(const RID &p_shaped, int64_t p_pos) const;
 
+	struct ShapedTextDrawInfo {
+		const Glyph *glyphs = nullptr;
+		const Glyph *ellipsis_glyphs = nullptr;
+		int glyph_count = 0;
+		int ellipsis_glyph_count = 0;
+		int ellipsis_pos = -1;
+		int trim_pos = -1;
+		double width = 0.0;
+		double ascent = 0.0;
+		double descent = 0.0;
+		Orientation orientation = ORIENTATION_HORIZONTAL;
+		Direction direction = DIRECTION_LTR;
+		Direction inferred_direction = DIRECTION_LTR;
+		bool draw_hex_codes = false;
+	};
+	// Returns what's needed to draw the text, the same as calling the methods above.
+	virtual void shaped_text_get_draw_info(const RID &p_shaped, ShapedTextDrawInfo &r_info) const;
+
 	// The pen position is always placed on the baseline and moving left to right.
 	virtual void shaped_text_draw(const RID &p_shaped, const RID &p_canvas, const Vector2 &p_pos, double p_clip_l = -1.0, double p_clip_r = -1.0, const Color &p_color = Color(1, 1, 1), float p_oversampling = 0.0) const;
 	virtual void shaped_text_draw_outline(const RID &p_shaped, const RID &p_canvas, const Vector2 &p_pos, double p_clip_l = -1.0, double p_clip_r = -1.0, int64_t p_outline_size = 1, const Color &p_color = Color(1, 1, 1), float p_oversampling = 0.0) const;
