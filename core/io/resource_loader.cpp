@@ -755,6 +755,20 @@ Ref<Resource> ResourceLoader::load(const String &p_path, const String &p_type_hi
 		*r_error = OK;
 	}
 
+	// Unknown identifiers are left to the task, as they are reported each time that they are looked up.
+	const bool is_unknown_uid = p_path.begins_with("uid://") && !ResourceUID::get_singleton()->has_id(ResourceUID::get_singleton()->text_to_id(p_path));
+	if (p_cache_mode == CACHE_MODE_REUSE && !is_unknown_uid) {
+		// There's no need to create a task if it's already loaded, unless someone else is taking care of it at the moment.
+		const String local_path = _validate_local_path(p_path);
+		MutexLock thread_load_lock(thread_load_mutex);
+		if (!local_path.is_empty() && !cleaning_tasks && !thread_load_tasks.has(local_path)) {
+			Ref<Resource> existing = ResourceCache::get_ref(local_path);
+			if (existing.is_valid()) {
+				return existing;
+			}
+		}
+	}
+
 	LoadThreadMode thread_mode = LOAD_THREAD_FROM_CURRENT;
 	if (WorkerThreadPool::get_singleton()->get_caller_task_id() != WorkerThreadPool::INVALID_TASK_ID) {
 		// If user is initiating a single-threaded load from a WorkerThreadPool task,
