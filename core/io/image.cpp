@@ -36,6 +36,7 @@
 #include "core/io/image_loader.h"
 #include "core/io/resource_loader.h"
 #include "core/math/math_funcs.h"
+#include "core/math/simd_config.h"
 #include "core/object/class_db.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -4213,25 +4214,68 @@ void Image::bump_map_to_normal_map(float bump_scale) {
 			if (py >= height) {
 				py -= height;
 			}
+			const float *here_row = read_ptr + (size_t)ty * width;
+			const float *above_row = read_ptr + (size_t)py * width;
+			unsigned char *write_row = write_ptr + (((size_t)ty * width) << 2);
 
-			for (int tx = 0; tx < width; tx++) {
-				int px = tx + 1;
+			const auto write_pixel = [&](int p_tx) {
+				int px = p_tx + 1;
 				if (px >= width) {
 					px -= width;
 				}
-				float here = read_ptr[ty * width + tx];
-				float to_right = read_ptr[ty * width + px];
-				float above = read_ptr[py * width + tx];
+				float here = here_row[p_tx];
+				float to_right = here_row[px];
+				float above = above_row[p_tx];
 				Vector3 up = Vector3(0, 1, (here - above) * bump_scale);
 				Vector3 across = Vector3(1, 0, (to_right - here) * bump_scale);
 
 				Vector3 normal = across.cross(up);
 				normal.normalize();
 
-				write_ptr[((ty * width + tx) << 2) + 0] = (127.5 + normal.x * 127.5);
-				write_ptr[((ty * width + tx) << 2) + 1] = (127.5 + normal.y * 127.5);
-				write_ptr[((ty * width + tx) << 2) + 2] = (127.5 + normal.z * 127.5);
-				write_ptr[((ty * width + tx) << 2) + 3] = 255;
+				write_row[(p_tx << 2) + 0] = (127.5 + normal.x * 127.5);
+				write_row[(p_tx << 2) + 1] = (127.5 + normal.y * 127.5);
+				write_row[(p_tx << 2) + 2] = (127.5 + normal.z * 127.5);
+				write_row[(p_tx << 2) + 3] = 255;
+			};
+
+			int tx = 0;
+#ifdef MATH_SSE2
+			// Four pixels at a time, with the same operations as below. The last pixel of the row needs the first one.
+			const __m128 scale = _mm_set1_ps(bump_scale);
+			const __m128 one = _mm_set1_ps(1.0f);
+			const __m128 zero = _mm_setzero_ps();
+			const __m128 infinity = _mm_set1_ps(Math::INF);
+			const __m128d half_range = _mm_set1_pd(127.5);
+			const auto to_byte_range = [half_range](__m128 p_values) {
+				const __m128d low = _mm_add_pd(half_range, _mm_mul_pd(_mm_cvtps_pd(p_values), half_range));
+				const __m128d high = _mm_add_pd(half_range, _mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(p_values, p_values)), half_range));
+				return _mm_and_si128(_mm_unpacklo_epi64(_mm_cvttpd_epi32(low), _mm_cvttpd_epi32(high)), _mm_set1_epi32(255));
+			};
+			for (; tx + 4 < width; tx += 4) {
+				const __m128 here = _mm_loadu_ps(here_row + tx);
+				const __m128 up_z = _mm_mul_ps(_mm_sub_ps(here, _mm_loadu_ps(above_row + tx)), scale);
+				const __m128 across_z = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(here_row + tx + 1), here), scale);
+
+				const __m128 normal_x = _mm_sub_ps(_mm_mul_ps(zero, up_z), across_z);
+				const __m128 normal_y = _mm_sub_ps(_mm_mul_ps(across_z, zero), up_z);
+				const __m128 length_squared = _mm_add_ps(_mm_add_ps(_mm_mul_ps(normal_x, normal_x), _mm_mul_ps(normal_y, normal_y)), one);
+				if (_mm_movemask_ps(_mm_cmplt_ps(length_squared, infinity)) != 0b1111) {
+					for (int i = 0; i < 4; i++) {
+						write_pixel(tx + i);
+					}
+					continue;
+				}
+				const __m128 length = _mm_sqrt_ps(length_squared);
+
+				__m128i pixels = to_byte_range(_mm_div_ps(normal_x, length));
+				pixels = _mm_or_si128(pixels, _mm_slli_epi32(to_byte_range(_mm_div_ps(normal_y, length)), 8));
+				pixels = _mm_or_si128(pixels, _mm_slli_epi32(to_byte_range(_mm_div_ps(one, length)), 16));
+				pixels = _mm_or_si128(pixels, _mm_set1_epi32(int(0xFF000000)));
+				_mm_storeu_si128(reinterpret_cast<__m128i *>(write_row + (tx << 2)), pixels);
+			}
+#endif
+			for (; tx < width; tx++) {
+				write_pixel(tx);
 			}
 		}
 	}
