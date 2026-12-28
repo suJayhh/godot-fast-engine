@@ -154,7 +154,7 @@ void BindingsGenerator::TypeInterface::postsetup_enum_type(BindingsGenerator::Ty
 
 	r_enum_itype.cs_type = r_enum_itype.proxy_name;
 	r_enum_itype.cs_in_expr = "(int)%0";
-	r_enum_itype.cs_out = "%5return (%2)%0(%1);";
+	r_enum_itype.cs_out = "(%2)%0(%1)";
 
 	{
 		// The expected types for parameters and return value in ptrcall are 'int64_t' or 'uint64_t'.
@@ -2901,6 +2901,7 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 
 	String arguments_sig;
 	StringBuilder cs_in_statements;
+	StringBuilder cs_keep_alive_statements;
 	bool cs_in_expr_is_unsafe = false;
 
 	String icall_params = method_bind_field;
@@ -2917,6 +2918,10 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 		}
 
 		icall_params += ", " + sformat(p_itype.cs_in_expr, self_reference);
+
+		if (!p_itype.is_singleton && !p_itype.cs_in_owner.is_empty()) {
+			cs_keep_alive_statements << INDENT2 "GC.KeepAlive(" << sformat(p_itype.cs_in_owner, self_reference) << ");\n";
+		}
 	}
 
 	StringBuilder default_args_doc;
@@ -2981,11 +2986,14 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 
 		icall_params += ", ";
 
+		String arg_local = iarg.name;
+
 		if (iarg.default_argument.size() && iarg.def_param_mode != ArgumentInterface::CONSTANT && !use_span_for_arg) {
 			// The default value of an argument must be constant. Otherwise we make it Nullable and do the following:
 			// Type arg_in = arg.HasValue ? arg.Value : <non-const default value>;
 			String arg_or_defval_local = iarg.name;
 			arg_or_defval_local += "OrDefVal";
+			arg_local = arg_or_defval_local;
 
 			cs_in_statements << INDENT2 << arg_cs_type << " " << arg_or_defval_local << " = " << iarg.name;
 
@@ -3036,6 +3044,10 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 			}
 
 			icall_params += arg_type->cs_in_expr.is_empty() ? iarg.name : sformat(arg_type->cs_in_expr, iarg.name, arg_type->c_type);
+		}
+
+		if (!arg_type->cs_in_owner.is_empty()) {
+			cs_keep_alive_statements << INDENT2 "GC.KeepAlive(" << sformat(arg_type->cs_in_owner, arg_local) << ");\n";
 		}
 
 		cs_in_expr_is_unsafe |= arg_type->cs_in_expr_is_unsafe;
@@ -3162,14 +3174,22 @@ Error BindingsGenerator::_generate_cs_method(const BindingsGenerator::TypeInterf
 			p_output.append(cs_in_statements.as_string());
 		}
 
-		if (return_type->cname == name_cache.type_void) {
-			p_output << INDENT2 << im_call << "(" << icall_params << ");\n";
-		} else if (return_type->cs_out.is_empty()) {
-			p_output << INDENT2 "return " << im_call << "(" << icall_params << ");\n";
+		String im_call_expr;
+		if (return_type->cs_out.is_empty()) {
+			im_call_expr = im_call + "(" + icall_params + ")";
 		} else {
-			p_output.append(sformat(return_type->cs_out, im_call, icall_params,
-					return_cs_type, return_type->c_type_out, String(), INDENT2));
-			p_output.append("\n");
+			im_call_expr = sformat(return_type->cs_out, im_call, icall_params, return_cs_type, return_type->c_type_out);
+		}
+
+		if (return_type->cname == name_cache.type_void) {
+			p_output << INDENT2 << im_call_expr << ";\n";
+			p_output << cs_keep_alive_statements.as_string();
+		} else if (cs_keep_alive_statements.get_string_length() == 0) {
+			p_output << INDENT2 "return " << im_call_expr << ";\n";
+		} else {
+			p_output << INDENT2 "var returnValue = " << im_call_expr << ";\n";
+			p_output << cs_keep_alive_statements.as_string();
+			p_output << INDENT2 "return returnValue;\n";
 		}
 
 		p_output.append(CLOSE_BLOCK_L1);
@@ -3412,6 +3432,8 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 	StringBuilder c_func_sig;
 	StringBuilder c_in_statements;
 	StringBuilder c_args_var_content;
+	// Variants are passed as they are, the other owners of native values are kept alive by the caller.
+	Vector<String> c_keep_alive_args;
 
 	c_func_sig << "IntPtr " CS_PARAM_METHODBIND;
 
@@ -3456,6 +3478,10 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 		}
 
 		c_func_sig << ", " << arg_type->c_type_in << " " << c_param_name;
+
+		if (arg_type->cname == name_cache.type_Variant || arg_type->cname == name_cache.type_VarArg) {
+			c_keep_alive_args.push_back(c_param_name);
+		}
 
 		i++;
 	}
@@ -3553,6 +3579,10 @@ Error BindingsGenerator::_generate_cs_native_calls(const InternalCall &p_icall, 
 					 << CS_PARAM_METHODBIND ", " << (p_icall.is_static ? "IntPtr.Zero" : CS_PARAM_INSTANCE)
 					 << ", " << (p_icall.get_arguments_count() ? C_LOCAL_PTRCALL_ARGS : "null")
 					 << ", " << (!ret_void ? "&" C_LOCAL_RET ");\n" : "null);\n");
+		}
+
+		for (const String &arg : c_keep_alive_args) {
+			r_output << base_indent << "Variant.KeepAlive(" << arg << ");\n";
 		}
 
 		// Return statement
@@ -3933,7 +3963,12 @@ bool BindingsGenerator::_populate_object_type_interfaces() {
 
 		itype.cs_in_expr = "GodotObject." CS_STATIC_METHOD_GETINSTANCE "(%0)";
 
-		itype.cs_out = "%5return (%2)%0(%1);";
+		if (itype.is_ref_counted || type_cname == name_cache.type_Object) {
+			// Collecting the instance frees the object if there are no other references to it.
+			itype.cs_in_owner = "%0";
+		}
+
+		itype.cs_out = "(%2)%0(%1)";
 
 		itype.c_arg_in = "&%s";
 		itype.c_type = "IntPtr";
@@ -4765,7 +4800,7 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	// bool
 	itype = TypeInterface::create_value_type(String("bool"));
 	itype.cs_in_expr = "%0.ToGodotBool()";
-	itype.cs_out = "%5return %0(%1).ToBool();";
+	itype.cs_out = "%0(%1).ToBool()";
 	itype.c_type = "godot_bool";
 	itype.c_type_in = itype.c_type;
 	itype.c_type_out = itype.c_type;
@@ -4865,6 +4900,7 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	itype.proxy_name = "StringName";
 	itype.cs_type = itype.proxy_name;
 	itype.cs_in_expr = "(%1)(%0?.NativeValue ?? default)";
+	itype.cs_in_owner = "%0";
 	// Cannot pass null StringName to ptrcall
 	itype.c_out = "%5return %0.CreateTakingOwnershipOfDisposableValue(%1);\n";
 	itype.c_arg_in = "&%s";
@@ -4883,6 +4919,7 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	itype.proxy_name = "NodePath";
 	itype.cs_type = itype.proxy_name;
 	itype.cs_in_expr = "(%1)(%0?.NativeValue ?? default)";
+	itype.cs_in_owner = "%0";
 	// Cannot pass null NodePath to ptrcall
 	itype.c_out = "%5return %0.CreateTakingOwnershipOfDisposableValue(%1);\n";
 	itype.c_arg_in = "&%s";
@@ -5006,7 +5043,9 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	itype.proxy_name = itype.name;
 	itype.type_parameter_count = 1;
 	itype.cs_type = BINDINGS_NAMESPACE_COLLECTIONS "." + itype.proxy_name;
-	itype.cs_in_expr = "(%1)(%0 ?? new()).NativeValue";
+	itype.cs_in = "%5var %1In = %1 ?? new();\n";
+	itype.cs_in_expr = "(%1)%0In.NativeValue";
+	itype.cs_in_owner = "%0In";
 	itype.c_out = "%5return %0.CreateTakingOwnershipOfDisposableValue(%1);\n";
 	itype.c_arg_in = "&%s";
 	itype.c_type = "godot_array";
@@ -5020,7 +5059,7 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	// Reuse Array's itype
 	itype.name = "Array_@generic";
 	itype.cname = itype.name;
-	itype.cs_out = "%5return new %2(%0(%1));";
+	itype.cs_out = "new %2(%0(%1))";
 	// For generic Godot collections, Variant.From<T>/As<T> is slower, so we need this special case
 	itype.cs_variant_to_managed = "VariantUtils.ConvertToArray(%0)";
 	itype.cs_managed_to_variant = "VariantUtils.CreateFromArray(%0)";
@@ -5033,7 +5072,9 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	itype.proxy_name = itype.name;
 	itype.type_parameter_count = 2;
 	itype.cs_type = BINDINGS_NAMESPACE_COLLECTIONS "." + itype.proxy_name;
-	itype.cs_in_expr = "(%1)(%0 ?? new()).NativeValue";
+	itype.cs_in = "%5var %1In = %1 ?? new();\n";
+	itype.cs_in_expr = "(%1)%0In.NativeValue";
+	itype.cs_in_owner = "%0In";
 	itype.c_out = "%5return %0.CreateTakingOwnershipOfDisposableValue(%1);\n";
 	itype.c_arg_in = "&%s";
 	itype.c_type = "godot_dictionary";
@@ -5047,7 +5088,7 @@ void BindingsGenerator::_populate_builtin_type_interfaces() {
 	// Reuse Dictionary's itype
 	itype.name = "Dictionary_@generic";
 	itype.cname = itype.name;
-	itype.cs_out = "%5return new %2(%0(%1));";
+	itype.cs_out = "new %2(%0(%1))";
 	// For generic Godot collections, Variant.From<T>/As<T> is slower, so we need this special case
 	itype.cs_variant_to_managed = "VariantUtils.ConvertToDictionary(%0)";
 	itype.cs_managed_to_variant = "VariantUtils.CreateFromDictionary(%0)";

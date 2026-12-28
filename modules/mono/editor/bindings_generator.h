@@ -412,15 +412,22 @@ class BindingsGenerator {
 		String cs_in;
 
 		/**
-		 * One or more statements that determine how a variable of this type is returned from a method.
-		 * It must contain the return statement(s).
+		 * The instance that owns the native value which is passed to the internal call.
+		 * It must not be collected before the call returns, as that would free the native value.
+		 * It's empty if the native value isn't owned by an instance.
+		 * Formatting elements:
+		 * %0: name of the parameter
+		 */
+		String cs_in_owner;
+
+		/**
+		 * An expression that calls the internal method and converts what it returns to this type.
+		 * If empty, the result of the internal method is returned as is.
 		 * Formatting elements:
 		 * %0: internal method name
 		 * %1: internal method call arguments without surrounding parenthesis
 		 * %2: [cs_type] of the return type
 		 * %3: [c_type_out] of the return type
-		 * %4: reserved
-		 * %5: indentation text
 		 */
 		String cs_out;
 
