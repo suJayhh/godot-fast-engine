@@ -46,6 +46,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, Object);
 #include "core/string/translation_server.h"
 #include "core/string/ucaps.h"
 #include "core/variant/variant.h"
+#include "core/variant/variant_internal.h"
 #include "core/version_generated.gen.h"
 
 #include <thirdparty/grisu2/grisu2.h>
@@ -5771,9 +5772,16 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 	static const String MINUS("-");
 	static const String PLUS("+");
 
-	LocalVector<bool> used_args;
-	used_args.resize_initialized(values.size());
+	// Usually there are only a few values.
+	bool few_used_args[16] = {};
+	LocalVector<bool> many_used_args;
+	bool *used_args = few_used_args;
+	if (values.size() > std_size(few_used_args)) {
+		many_used_args.resize_initialized(values.size());
+		used_args = many_used_args.ptr();
+	}
 	String formatted;
+	formatted.reserve(length() + 8);
 	char32_t *self = (char32_t *)get_data();
 	bool in_format = false;
 	uint64_t value_index = 0;
@@ -5814,6 +5822,22 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					}
 
 					int64_t value = values[index];
+					if (c == 'd' && min_chars == 0 && !show_sign && !as_unsigned) {
+						// The most common case.
+						char digits[24];
+						char *end = digits + std_size(digits);
+						char *begin = _write_digits_backwards(value < 0 ? 0 - uint64_t(value) : uint64_t(value), end);
+						if (value < 0) {
+							*--begin = '-';
+						}
+						formatted.append_latin1(Span<char>(begin, end - begin));
+						if (selected_index == -1) {
+							++value_index;
+						}
+						used_args[index] = true;
+						in_format = false;
+						break;
+					}
 					int base = 16;
 					bool capitalize = false;
 					switch (c) {
@@ -5852,10 +5876,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					// Padding.
 					int pad_chars_count = (negative || show_sign) ? min_chars - 1 : min_chars;
 					const String &pad_char = pad_with_zeros ? ZERO : SPACE;
-					if (left_justified) {
-						str = str.rpad(pad_chars_count, pad_char);
-					} else {
-						str = str.lpad(pad_chars_count, pad_char);
+					if (pad_chars_count > str.length()) {
+						str = left_justified ? str.rpad(pad_chars_count, pad_char) : str.lpad(pad_chars_count, pad_char);
 					}
 
 					// Sign.
@@ -5902,10 +5924,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					// Padding. Leave room for sign later if required.
 					int pad_chars_count = (is_negative || show_sign) ? min_chars - 1 : min_chars;
 					const String &pad_char = (pad_with_zeros && is_finite) ? ZERO : SPACE; // Never pad NaN or inf with zeros
-					if (left_justified) {
-						str = str.rpad(pad_chars_count, pad_char);
-					} else {
-						str = str.lpad(pad_chars_count, pad_char);
+					if (pad_chars_count > str.length()) {
+						str = left_justified ? str.rpad(pad_chars_count, pad_char) : str.lpad(pad_chars_count, pad_char);
 					}
 
 					// Add sign if needed.
@@ -5968,10 +5988,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 						// Padding. Leave room for sign later if required.
 						int pad_chars_count = val < 0 ? min_chars - 1 : min_chars;
 						const String &pad_char = (pad_with_zeros && is_finite) ? ZERO : SPACE; // Never pad NaN or inf with zeros
-						if (left_justified) {
-							number_str = number_str.rpad(pad_chars_count, pad_char);
-						} else {
-							number_str = number_str.lpad(pad_chars_count, pad_char);
+						if (pad_chars_count > number_str.length()) {
+							number_str = left_justified ? number_str.rpad(pad_chars_count, pad_char) : number_str.lpad(pad_chars_count, pad_char);
 						}
 
 						// Add sign if needed.
@@ -6006,15 +6024,18 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 						return "not enough arguments for format string";
 					}
 
-					String str = values[index];
-					// Padding.
-					if (left_justified) {
-						str = str.rpad(min_chars);
+					String converted;
+					const String *str = &converted;
+					if (values[index].get_type() == Variant::STRING) {
+						str = VariantInternal::get_string(&values[index]);
 					} else {
-						str = str.lpad(min_chars);
+						converted = values[index];
 					}
-
-					formatted += str;
+					if (min_chars > str->length()) {
+						formatted += left_justified ? str->rpad(min_chars) : str->lpad(min_chars);
+					} else if (!str->is_empty()) {
+						formatted.append_utf32_unchecked(*str);
+					}
 					if (selected_index == -1) {
 						++value_index;
 					}
@@ -6050,10 +6071,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 					}
 
 					// Padding.
-					if (left_justified) {
-						str = str.rpad(min_chars);
-					} else {
-						str = str.lpad(min_chars);
+					if (min_chars > str.length()) {
+						str = left_justified ? str.rpad(min_chars) : str.lpad(min_chars);
 					}
 
 					formatted += str;
@@ -6182,8 +6201,8 @@ String String::sprintf(const Span<Variant> &values, bool *error) const {
 		return "incomplete format";
 	}
 
-	for (const bool &b : used_args) {
-		if (!b) {
+	for (uint64_t i = 0; i < values.size(); i++) {
+		if (!used_args[i]) {
 			return "not all arguments converted during string formatting";
 		}
 	}
