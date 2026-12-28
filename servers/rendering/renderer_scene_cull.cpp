@@ -3027,8 +3027,28 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 		const bool group_in_sdfgi = group.tests & VisibleInstanceGroup::IN_SDFGI;
 		const uint64_t group_shadows = group.tests >> VisibleInstanceGroup::SHADOWS_SHIFT;
 
+		// Check the bounds of the whole group first. The pages are larger than the groups, so their instances are consecutive in memory.
+		const InstanceBoundsGroup group_bounds(&cull_data.scenario->instance_aabbs[group_from], group_to - group_from);
+		const uint32_t in_camera = group_in_camera ? group_bounds.get_in_frustum(cull_data.cull->frustum) : 0;
+		uint32_t in_shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS][RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+		uint32_t in_any_shadow = 0;
+		for (uint32_t j = 0; group_shadows != 0 && j < cull_data.cull->shadow_count; j++) {
+			for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
+				uint32_t in_shadow = 0;
+				if ((group_shadows >> (j * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES + k)) & 1) {
+					in_shadow = group_bounds.get_in_frustum(cull_data.cull->shadows[j].cascades[k].frustum);
+					if (in_shadow != 0) {
+						in_shadow = light_culler->cull_directional_light(group_bounds, in_shadow, j, k); // pass the cascade index
+					}
+				}
+				in_shadows[j][k] = in_shadow;
+				in_any_shadow |= in_shadow;
+			}
+		}
+
 		for (uint64_t i = group_from; i < group_to; i++) {
 			bool mesh_visible = false;
+			const uint32_t instance_bit = uint32_t(1) << (i - group_from);
 
 			InstanceData &idata = cull_data.scenario->instance_data[i];
 			uint32_t visibility_flags = idata.flags & (InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE | InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN | InstanceData::FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN);
@@ -3036,14 +3056,13 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 #define HIDDEN_BY_VISIBILITY_CHECKS (visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN_CLOSE_RANGE || visibility_flags == InstanceData::FLAG_VISIBILITY_DEPENDENCY_HIDDEN)
 #define LAYER_CHECK (cull_data.visible_layers & idata.layer_mask)
-#define IN_FRUSTUM(f) (cull_data.scenario->instance_aabbs[i].in_frustum(f))
 #define VIS_RANGE_CHECK ((idata.visibility_index == -1) || _visibility_range_check<false>(cull_data.scenario->instance_visibility[idata.visibility_index], cull_data.cam_transform.origin, cull_data.visibility_viewport_mask) == 0)
 #define VIS_PARENT_CHECK (_visibility_parent_check(cull_data, idata))
 #define VIS_CHECK (visibility_check < 0 ? (visibility_check = (visibility_flags != InstanceData::FLAG_VISIBILITY_DEPENDENCY_NEEDS_CHECK || (VIS_RANGE_CHECK && VIS_PARENT_CHECK))) : visibility_check)
 #define OCCLUSION_CULLED (cull_data.occlusion_buffer != nullptr && (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_OCCLUSION_CULLING) == 0 && cull_data.occlusion_buffer->is_occluded(cull_data.scenario->instance_aabbs[i].bounds, cull_data.cam_transform.origin, inv_cam_transform, *cull_data.camera_matrix, z_near, is_orthogonal, cull_data.scenario->instance_data[i].occlusion_timeout))
 
 			if (!HIDDEN_BY_VISIBILITY_CHECKS) {
-				if ((group_in_camera && LAYER_CHECK && IN_FRUSTUM(cull_data.cull->frustum) && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
+				if (((in_camera & instance_bit) && LAYER_CHECK && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
 					uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 					if (base_type == RSE::INSTANCE_LIGHT) {
 						cull_result.lights.push_back(idata.instance);
@@ -3353,16 +3372,9 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 					}
 				}
 
-				for (uint32_t j = 0; group_shadows != 0 && j < cull_data.cull->shadow_count; j++) {
+				for (uint32_t j = 0; (in_any_shadow & instance_bit) && j < cull_data.cull->shadow_count; j++) {
 					for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
-						// The order of these checks doesn't matter for the result, so the fastest one goes first.
-						if (!((group_shadows >> (j * RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES + k)) & 1) || !IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum)) {
-							continue;
-						}
-						if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
-							continue;
-						}
-						if (VIS_CHECK) {
+						if ((in_shadows[j][k] & instance_bit) && VIS_CHECK) {
 							uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 
 							if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask)) {
@@ -3376,7 +3388,6 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 #undef HIDDEN_BY_VISIBILITY_CHECKS
 #undef LAYER_CHECK
-#undef IN_FRUSTUM
 #undef VIS_RANGE_CHECK
 #undef VIS_PARENT_CHECK
 #undef VIS_CHECK
