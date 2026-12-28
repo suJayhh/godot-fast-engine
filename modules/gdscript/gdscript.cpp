@@ -1399,9 +1399,9 @@ GDScript::UpdatableFuncPtr::UpdatableFuncPtr(GDScriptFunction *p_function) {
 	script->func_ptrs_to_update_lock.lock();
 	next = script->func_ptrs_to_update;
 	if (next) {
-		next->previous = &next;
+		next->previous.store(&next, std::memory_order_relaxed);
 	}
-	previous = &script->func_ptrs_to_update;
+	previous.store(&script->func_ptrs_to_update, std::memory_order_relaxed);
 	script->func_ptrs_to_update = this;
 	script->func_ptrs_to_update_lock.unlock();
 }
@@ -1409,11 +1409,12 @@ GDScript::UpdatableFuncPtr::UpdatableFuncPtr(GDScriptFunction *p_function) {
 GDScript::UpdatableFuncPtr::~UpdatableFuncPtr() {
 	ERR_FAIL_NULL(script);
 
-	if (previous) {
+	if (previous.load(std::memory_order_relaxed)) {
 		script->func_ptrs_to_update_lock.lock();
-		*previous = next;
+		UpdatableFuncPtr **previous_ptr = previous.load(std::memory_order_relaxed);
+		*previous_ptr = next;
 		if (next) {
-			next->previous = previous;
+			next->previous.store(previous_ptr, std::memory_order_relaxed);
 		}
 		script->func_ptrs_to_update_lock.unlock();
 	}
@@ -1586,7 +1587,7 @@ GDScript::~GDScript() {
 	// Lambdas can outlive the script, for example when they were the last ones using it.
 	func_ptrs_to_update_lock.lock();
 	for (UpdatableFuncPtr *updatable = func_ptrs_to_update; updatable; updatable = updatable->next) {
-		updatable->previous = nullptr;
+		updatable->previous.store(nullptr, std::memory_order_relaxed);
 	}
 	func_ptrs_to_update_lock.unlock();
 }

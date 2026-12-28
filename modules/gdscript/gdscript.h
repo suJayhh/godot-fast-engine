@@ -138,7 +138,8 @@ public:
 		GDScriptFunction *ptr = nullptr;
 		GDScript *script = nullptr;
 		// Position in the list of the script. `previous` is what points to this one, or null if it isn't in the list.
-		UpdatableFuncPtr **previous = nullptr;
+		// It's atomic because that's checked without locking, as the script can't be used anymore in that case.
+		std::atomic<UpdatableFuncPtr **> previous = nullptr;
 		UpdatableFuncPtr *next = nullptr;
 
 	public:

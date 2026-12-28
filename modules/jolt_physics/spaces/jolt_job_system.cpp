@@ -317,6 +317,9 @@ void JoltJobSystem::flush_timings() {
 
 	EngineDebugger *engine_debugger = EngineDebugger::get_singleton();
 
+	// The last jobs of the step can still be adding their time.
+	timings_lock.lock();
+
 	if (engine_debugger->is_profiling(profiler_name)) {
 		Array timings;
 
@@ -333,6 +336,8 @@ void JoltJobSystem::flush_timings() {
 	for (KeyValue<const void *, uint64_t> &E : timings_by_job) {
 		E.value = 0;
 	}
+
+	timings_lock.unlock();
 }
 
 #endif
