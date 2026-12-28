@@ -1472,7 +1472,21 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_expression(CodeGen &code
 }
 
 GDScriptCodeGenerator::Address GDScriptCompiler::_parse_match_pattern(CodeGen &codegen, Error &r_error, const GDScriptParser::PatternNode *p_pattern, const GDScriptCodeGenerator::Address &p_value_addr, const GDScriptCodeGenerator::Address &p_type_addr, const GDScriptCodeGenerator::Address &p_previous_test, bool p_is_first, bool p_is_nested) {
-	switch (p_pattern->pattern_type) {
+	// The value and its type are known for constant expressions too, such as values of enums, so they can be handled like literals.
+	const GDScriptParser::ExpressionNode *constant_expr = nullptr;
+	Variant constant_value;
+	if (p_pattern->pattern_type == GDScriptParser::PatternNode::PT_LITERAL) {
+		constant_expr = p_pattern->literal;
+		constant_value = p_pattern->literal->value;
+	} else if (p_pattern->pattern_type == GDScriptParser::PatternNode::PT_EXPRESSION && p_pattern->expression->is_constant) {
+		const GDScriptParser::DataType expr_type = p_pattern->expression->get_datatype();
+		if (!expr_type.is_meta_type || expr_type.kind == GDScriptParser::DataType::ENUM) {
+			constant_expr = p_pattern->expression;
+			constant_value = p_pattern->expression->reduced_value;
+		}
+	}
+
+	switch (constant_expr ? GDScriptParser::PatternNode::PT_LITERAL : p_pattern->pattern_type) {
 		case GDScriptParser::PatternNode::PT_LITERAL: {
 			if (p_is_nested) {
 				codegen.generator->write_and_left_operand(p_previous_test);
@@ -1480,7 +1494,7 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_match_pattern(CodeGen &c
 				codegen.generator->write_or_left_operand(p_previous_test);
 			}
 
-			Variant::Type literal_type = p_pattern->literal->value.get_type();
+			Variant::Type literal_type = constant_value.get_type();
 
 			// Equality is always a boolean.
 			GDScriptDataType equality_type;
@@ -1489,7 +1503,7 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_match_pattern(CodeGen &c
 
 			if (literal_type != Variant::NIL && p_value_addr.type.kind == GDScriptDataType::BUILTIN && p_value_addr.type.builtin_type == literal_type) {
 				// The type is known to be the same, only the value needs to be checked.
-				GDScriptCodeGenerator::Address literal_addr = _parse_expression(codegen, r_error, p_pattern->literal);
+				GDScriptCodeGenerator::Address literal_addr = _parse_expression(codegen, r_error, constant_expr);
 				if (r_error) {
 					return GDScriptCodeGenerator::Address();
 				}
@@ -1549,7 +1563,7 @@ GDScriptCodeGenerator::Address GDScriptCompiler::_parse_match_pattern(CodeGen &c
 			codegen.generator->write_and_left_operand(type_equality_addr);
 
 			// Get literal.
-			GDScriptCodeGenerator::Address literal_addr = _parse_expression(codegen, r_error, p_pattern->literal);
+			GDScriptCodeGenerator::Address literal_addr = _parse_expression(codegen, r_error, constant_expr);
 			if (r_error) {
 				return GDScriptCodeGenerator::Address();
 			}
