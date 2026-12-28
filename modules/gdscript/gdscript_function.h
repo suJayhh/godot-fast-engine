@@ -547,10 +547,34 @@ private:
 	const GDScriptUtilityFunctions::FunctionPtr *_gds_utilities_ptr = nullptr;
 	GDScriptFunction **_lambdas_ptr = nullptr;
 	const int *_default_arg_ptr = nullptr;
-	// Most of the pointers above point to this. The vectors that they pointed to while compiling are empty, except for the lambdas.
+	// All of the pointers above point to this, unless there's so little data that it's in the arrays above.
 	void *_data_block = nullptr;
 
-	void _move_data_together();
+	// The data while compiling. It's not a part of the function, since there can be lots of functions, and it takes more memory than all the rest.
+	struct Tables {
+		TightLocalVector<uint8_t> argument_fast_types;
+		TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
+		Vector<int> code;
+		Vector<int> default_arguments;
+		Vector<Variant> constants;
+		Vector<StringName> constant_names; // The strings in the constants share the memory of these names. It allows comparing them faster.
+		Vector<StringName> global_names;
+		Vector<Variant::ValidatedOperatorEvaluator> operator_funcs;
+		Vector<Variant::ValidatedSetter> setters;
+		Vector<Variant::ValidatedGetter> getters;
+		Vector<Variant::ValidatedKeyedSetter> keyed_setters;
+		Vector<Variant::ValidatedKeyedGetter> keyed_getters;
+		Vector<Variant::ValidatedIndexedSetter> indexed_setters;
+		Vector<Variant::ValidatedIndexedGetter> indexed_getters;
+		Vector<Variant::ValidatedBuiltInMethod> builtin_methods;
+		Vector<Variant::ValidatedConstructor> constructors;
+		Vector<Variant::ValidatedUtilityFunction> utilities;
+		Vector<const void *> utility_handles;
+		Vector<GDScriptUtilityFunctions::FunctionPtr> gds_utilities;
+		Vector<MethodBind *> methods;
+		Vector<GDScriptFunction *> lambdas;
+	};
+	void _set_tables(const Tables &p_tables, int p_inline_caches_count);
 	int _get_allocated_inline_cache_count() const { return _inline_caches_count ? _inline_caches_count + 1 : 0; } // See `InlineCache::load_next_early()`.
 
 	StringName name;
@@ -559,37 +583,22 @@ private:
 	Vector<GDScriptDataType> argument_types;
 	GDScriptDataType return_type;
 	MethodInfo method_info;
-	Variant rpc_config;
 
-	SelfList<GDScriptFunction> function_list{ this };
-	TightLocalVector<uint8_t> argument_fast_types;
-	mutable Variant nil;
-	TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
-	List<StackDebug> stack_debug;
-
-	Vector<int> code;
-	Vector<int> default_arguments;
-	Vector<Variant> constants; // Only while compiling.
-	Vector<StringName> constant_names; // The strings in the constants share the memory of these names. It allows comparing them faster.
-	HashMap<StringName, Variant> constant_map;
-	Vector<StringName> global_names;
-	Vector<Variant::ValidatedOperatorEvaluator> operator_funcs;
-	Vector<Variant::ValidatedSetter> setters;
-	Vector<Variant::ValidatedGetter> getters;
-	Vector<Variant::ValidatedKeyedSetter> keyed_setters;
-	Vector<Variant::ValidatedKeyedGetter> keyed_getters;
-	Vector<Variant::ValidatedIndexedSetter> indexed_setters;
-	Vector<Variant::ValidatedIndexedGetter> indexed_getters;
-	Vector<Variant::ValidatedBuiltInMethod> builtin_methods;
-	Vector<Variant::ValidatedConstructor> constructors;
-	Vector<Variant::ValidatedUtilityFunction> utilities;
-	Vector<const void *> utility_handles;
-	Vector<GDScriptUtilityFunctions::FunctionPtr> gds_utilities;
-	Vector<MethodBind *> methods;
-	Vector<GDScriptFunction *> lambdas;
+	// Only exists if the local variables are tracked.
+	struct LocalsInfo {
+		List<StackDebug> stack_debug;
+		HashMap<StringName, Variant> constant_map;
+	};
+	LocalsInfo *locals_info = nullptr;
 
 	int _code_size = 0;
 	int _constant_count = 0;
+	int _names_count = 0; // Both the global names and the ones of the constants, which come after them.
+	int _lambdas_count = 0;
+	int _inline_caches_count = 0;
+
+#ifdef DEBUG_ENABLED
+	// Only used for checking the indices.
 	int _global_names_count = 0;
 	int _operator_funcs_count = 0;
 	int _setters_count = 0;
@@ -604,10 +613,8 @@ private:
 	int _utility_handles_count = 0;
 	int _gds_utilities_count = 0;
 	int _methods_count = 0;
-	int _lambdas_count = 0;
-	int _inline_caches_count = 0;
 
-#ifdef DEBUG_ENABLED
+	SelfList<GDScriptFunction> function_list{ this };
 	CharString func_cname;
 	const char *_func_cname = nullptr;
 
@@ -703,7 +710,6 @@ public:
 	_FORCE_INLINE_ bool is_vararg() const { return _vararg_index >= 0; }
 	_FORCE_INLINE_ MethodInfo get_method_info() const { return method_info; }
 	_FORCE_INLINE_ int get_argument_count() const { return _argument_count; }
-	_FORCE_INLINE_ Variant get_rpc_config() const { return rpc_config; }
 	_FORCE_INLINE_ int get_max_stack_size() const { return _stack_size; }
 
 	Variant get_constant(int p_idx) const;
