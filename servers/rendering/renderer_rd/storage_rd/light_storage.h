@@ -283,6 +283,8 @@ private:
 	mutable RID_Owner<ReflectionAtlas> reflection_atlas_owner;
 
 	void _reflection_atlas_clear(ReflectionAtlas *p_reflection_atlas);
+	int _reflection_atlas_get_required_layers(const ReflectionAtlas *p_reflection_atlas) const;
+	void _reflection_atlas_grow(ReflectionAtlas *p_reflection_atlas);
 
 	/* REFLECTION PROBE INSTANCE */
 

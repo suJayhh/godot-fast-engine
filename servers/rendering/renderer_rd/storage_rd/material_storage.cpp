@@ -1496,17 +1496,18 @@ MaterialStorage::MaterialStorage() {
 	static_assert(sizeof(GlobalShaderUniforms::Value) == 16);
 
 	global_shader_uniforms.buffer_size = MAX(4096, (int)GLOBAL_GET("rendering/limits/global_shader_variables/buffer_size"));
-	global_shader_uniforms.buffer_values = memnew_arr(GlobalShaderUniforms::Value, global_shader_uniforms.buffer_size);
-	memset(global_shader_uniforms.buffer_values, 0, sizeof(GlobalShaderUniforms::Value) * global_shader_uniforms.buffer_size);
-	global_shader_uniforms.buffer_usage = memnew_arr(GlobalShaderUniforms::ValueUsage, global_shader_uniforms.buffer_size);
+	// Usually only a small part is used, so don't write the zeros, to not use physical memory for the rest.
+	static_assert(std::is_trivially_destructible_v<GlobalShaderUniforms::Value> && std::is_trivially_destructible_v<GlobalShaderUniforms::ValueUsage>);
+	global_shader_uniforms.buffer_values = static_cast<GlobalShaderUniforms::Value *>(memalloc_zeroed(sizeof(GlobalShaderUniforms::Value) * global_shader_uniforms.buffer_size));
+	global_shader_uniforms.buffer_usage = static_cast<GlobalShaderUniforms::ValueUsage *>(memalloc_zeroed(sizeof(GlobalShaderUniforms::ValueUsage) * global_shader_uniforms.buffer_size));
 	global_shader_uniforms.buffer_dirty_regions = memnew_arr(bool, 1 + (global_shader_uniforms.buffer_size / GlobalShaderUniforms::BUFFER_DIRTY_REGION_SIZE));
 	memset(global_shader_uniforms.buffer_dirty_regions, 0, sizeof(bool) * (1 + (global_shader_uniforms.buffer_size / GlobalShaderUniforms::BUFFER_DIRTY_REGION_SIZE)));
 	global_shader_uniforms.buffer = RD::get_singleton()->storage_buffer_create(sizeof(GlobalShaderUniforms::Value) * global_shader_uniforms.buffer_size);
 }
 
 MaterialStorage::~MaterialStorage() {
-	memdelete_arr(global_shader_uniforms.buffer_values);
-	memdelete_arr(global_shader_uniforms.buffer_usage);
+	memfree(global_shader_uniforms.buffer_values);
+	memfree(global_shader_uniforms.buffer_usage);
 	memdelete_arr(global_shader_uniforms.buffer_dirty_regions);
 	RD::get_singleton()->free_rid(global_shader_uniforms.buffer);
 

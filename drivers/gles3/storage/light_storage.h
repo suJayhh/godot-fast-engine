@@ -229,6 +229,8 @@ private:
 	/* REFLECTION ATLAS */
 	mutable RID_Owner<ReflectionAtlas> reflection_atlas_owner;
 
+	void _reflection_atlas_add_reflection(ReflectionAtlas *p_atlas);
+
 	/* REFLECTION PROBE INSTANCE */
 
 	mutable RID_Owner<ReflectionProbeInstance> reflection_probe_instance_owner;
