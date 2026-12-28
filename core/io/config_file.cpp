@@ -58,13 +58,15 @@ void ConfigFile::set_value(const String &p_section, const String &p_key, const V
 }
 
 Variant ConfigFile::get_value(const String &p_section, const String &p_key, const Variant &p_default) const {
-	if (!values.has(p_section) || !values[p_section].has(p_key)) {
+	const HashMap<String, Variant> *section = values.getptr(p_section);
+	const Variant *value = section ? section->getptr(p_key) : nullptr;
+	if (!value) {
 		ERR_FAIL_COND_V_MSG(p_default.get_type() == Variant::NIL, Variant(),
 				vformat("Couldn't find the given section \"%s\" and key \"%s\", and no default was given.", p_section, p_key));
 		return p_default;
 	}
 
-	return values[p_section][p_key];
+	return *value;
 }
 
 bool ConfigFile::has_section(const String &p_section) const {
@@ -72,10 +74,8 @@ bool ConfigFile::has_section(const String &p_section) const {
 }
 
 bool ConfigFile::has_section_key(const String &p_section, const String &p_key) const {
-	if (!values.has(p_section)) {
-		return false;
-	}
-	return values[p_section].has(p_key);
+	const HashMap<String, Variant> *section = values.getptr(p_section);
+	return section && section->has(p_key);
 }
 
 Vector<String> ConfigFile::get_sections() const {
