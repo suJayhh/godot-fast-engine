@@ -1836,7 +1836,7 @@ private:
 		uint32_t max_transfer_size = 0;
 		uint32_t staging_buffer_size_in_use = 0;
 		uint32_t staging_buffer_size_allocated = 0;
-		uint64_t last_used_frame = 0;
+		uint64_t last_used_ticks_msec = 0;
 		RDD::CommandBufferID command_buffer;
 		RDD::CommandPoolID command_pool;
 		RDD::FenceID command_fence;

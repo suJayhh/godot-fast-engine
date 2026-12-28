@@ -7475,7 +7475,7 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
 	// Store the offset to return and increment the current size.
 	r_staging_offset = transfer_worker->staging_buffer_size_in_use;
 	transfer_worker->staging_buffer_size_in_use += p_transfer_size;
-	transfer_worker->last_used_frame = frames_drawn;
+	transfer_worker->last_used_ticks_msec = OS::get_singleton()->get_ticks_msec();
 
 	if (!transfer_worker->recording) {
 		// Begin the command buffer if the worker wasn't recording yet.
@@ -7654,7 +7654,7 @@ void RenderingDevice::_trim_transfer_workers() {
 	// There can be one for each thread, all of them as large as the largest texture that was loaded.
 	// Smaller ones are kept, so creating a few resources from time to time doesn't need new ones.
 	static constexpr uint32_t MAX_SIZE_TO_KEEP = 8 * 1024 * 1024;
-	static constexpr uint64_t FRAMES_BEFORE_FREEING = 300;
+	static constexpr uint64_t MSEC_BEFORE_FREEING = 10000; // Long enough for games that load something large every few seconds.
 
 	MutexLock transfer_worker_lock(transfer_worker_pool_mutex);
 	if (transfer_worker_pool_size == 0) {
@@ -7666,9 +7666,9 @@ void RenderingDevice::_trim_transfer_workers() {
 	if (!worker->thread_mutex.try_lock()) {
 		return; // In use.
 	}
-	if (worker->staging_buffer_size_allocated > MAX_SIZE_TO_KEEP && !worker->recording && frames_drawn > worker->last_used_frame + FRAMES_BEFORE_FREEING) {
+	if (worker->staging_buffer_size_allocated > MAX_SIZE_TO_KEEP && !worker->recording && OS::get_singleton()->get_ticks_msec() > worker->last_used_ticks_msec + MSEC_BEFORE_FREEING) {
 		if (worker->submitted) {
-			// It was submitted so many frames ago that this doesn't have to wait.
+			// It was submitted so long ago that this doesn't have to wait.
 			_wait_for_transfer_worker(worker);
 		}
 		driver->buffer_free(worker->staging_buffer);
