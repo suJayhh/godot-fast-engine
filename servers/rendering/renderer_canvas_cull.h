@@ -232,6 +232,26 @@ private:
 
 	Transform2D _current_camera_transform;
 
+	// Controls that are redrawn in each frame often draw the same polygons again.
+	struct TriangulatedPolygon {
+		uint32_t hash = 0;
+		Vector<Point2> points;
+		Vector<int> indices;
+	};
+	struct TriangulatedPolygonSet {
+		TriangulatedPolygon polygons[4];
+		uint32_t next = 0; // Replaced by the next polygon.
+	};
+	static constexpr uint32_t TRIANGULATED_POLYGON_SETS = 128;
+	static constexpr uint32_t SEEN_POLYGONS = 1024;
+	static constexpr int64_t TRIANGULATED_POLYGON_MIN_POINTS = 6; // Triangulating smaller ones is as fast as finding them.
+	static constexpr int64_t TRIANGULATED_POLYGON_MAX_POINTS = 1024;
+	TriangulatedPolygonSet triangulated_polygons[TRIANGULATED_POLYGON_SETS];
+	// Hashes of polygons that were drawn once. Only when they're drawn again they're kept, because many are different each time.
+	uint32_t seen_polygons[SEEN_POLYGONS] = {};
+
+	Vector<int> _triangulate_polygon(const Vector<Point2> &p_points);
+
 public:
 	void render_canvas(RID p_render_target, Canvas *p_canvas, const Transform2D &p_transform, RendererCanvasRender::Light *p_lights, RendererCanvasRender::Light *p_directional_lights, const Rect2 &p_clip_rect, RSE::CanvasItemTextureFilter p_default_filter, RSE::CanvasItemTextureRepeat p_default_repeat, bool p_snap_2d_transforms_to_pixel, bool p_snap_2d_vertices_to_pixel, uint32_t p_canvas_cull_mask, RenderingServerTypes::RenderInfo *r_render_info = nullptr);
 
