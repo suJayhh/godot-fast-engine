@@ -285,6 +285,7 @@ void (*type_init_function_table[])(Variant *) = {
 		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(LIST_GUARDED_ARITHMETIC_LABELS) \
 		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(LIST_GUARDED_ARITHMETIC_LABELS) \
 		GDSCRIPT_FAST_COMPARISON_OPERATORS(LIST_GUARDED_COMPARISON_LABELS) \
+		GDSCRIPT_OBJECT_EQUALITY_OPERATORS(LIST_GUARDED_COMPARISON_LABELS) \
 		GDSCRIPT_FAST_PACKED_ARRAYS(LIST_FAST_PACKED_ARRAY_LABELS) \
 		GDSCRIPT_FAST_COMPONENTS(LIST_FAST_COMPONENT_LABELS) \
 		GDSCRIPT_STRING_CONCATENATIONS(LIST_STRING_CONCATENATION_LABELS) \
@@ -687,8 +688,15 @@ _NO_INLINE_ static void _specialize_operator(int *p_code, Variant::Type p_left, 
 		GDSCRIPT_FAST_ARITHMETIC_OPERATORS(DEFINE_ARITHMETIC)
 		GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(DEFINE_ARITHMETIC)
 		GDSCRIPT_FAST_COMPARISON_OPERATORS(DEFINE_COMPARISON)
+#define DEFINE_OBJECT_EQUALITY(m_name, m_op, m_equal) \
+		{ Variant::m_op, Variant::OBJECT, Variant::OBJECT, GDScriptFunction::OPCODE_OPERATOR_GUARDED_##m_name, true }, \
+		{ Variant::m_op, Variant::OBJECT, Variant::NIL, GDScriptFunction::OPCODE_OPERATOR_GUARDED_##m_name, true }, \
+		{ Variant::m_op, Variant::NIL, Variant::OBJECT, GDScriptFunction::OPCODE_OPERATOR_GUARDED_##m_name, true }, \
+		{ Variant::m_op, Variant::NIL, Variant::NIL, GDScriptFunction::OPCODE_OPERATOR_GUARDED_##m_name, true },
+		GDSCRIPT_OBJECT_EQUALITY_OPERATORS(DEFINE_OBJECT_EQUALITY)
 #undef DEFINE_ARITHMETIC
 #undef DEFINE_COMPARISON
+#undef DEFINE_OBJECT_EQUALITY
 		{ Variant::OP_ADD, Variant::STRING, Variant::STRING, GDScriptFunction::OPCODE_OPERATOR_GUARDED_ADD_STRING_STRING, false },
 	};
 	// clang-format on
@@ -722,6 +730,20 @@ _NO_INLINE_ static void _specialize_operator(int *p_code, Variant::Type p_left, 
 		_get_atomic(&p_code[0])->store(opcode, std::memory_order_relaxed);
 		return;
 	}
+}
+
+_FORCE_INLINE_ static bool _is_object_or_null(const Variant *p_value) {
+	return p_value->get_type() == Variant::OBJECT || p_value->get_type() == Variant::NIL;
+}
+
+// Whether both are the same object, or none of them is one. The ones that were freed don't count as objects.
+_FORCE_INLINE_ static bool _is_same_object(const Variant *p_left, const Variant *p_right) {
+	const bool are_objects = p_left->get_type() == Variant::OBJECT && p_right->get_type() == Variant::OBJECT;
+	if (are_objects && VariantInternal::get_object_id(p_left) == VariantInternal::get_object_id(p_right)) {
+		return true;
+	}
+	// They are different, so they can only be the same if there's none.
+	return !p_left->get_validated_object() && !p_right->get_validated_object();
 }
 
 _FORCE_INLINE_ static void _assign_string(Variant *r_dst, String &&p_string) {
@@ -1525,6 +1547,48 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	DISPATCH_OPCODE;
 
 			GDSCRIPT_FAST_COMPARISON_OPERATORS(OPCODES_GUARDED_COMPARISON)
+
+#define OPCODES_OBJECT_EQUALITY(m_name, m_op, m_equal) \
+	OPCODE(OPCODE_OPERATOR_GUARDED_##m_name) { \
+		CHECK_SPACE(GENERIC_OPERATOR_SIZE); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		if (unlikely(!_is_object_or_null(a) || !_is_object_or_null(b))) { \
+			goto generic_operator; \
+		} \
+		const bool result = _is_same_object(a, b) == m_equal; \
+		GET_VARIANT_PTR(dst, 2); \
+		VariantInternal::clear_and_set_type(dst, Variant::BOOL); \
+		VariantInternal::set_bool(dst, result); \
+		ip += GENERIC_OPERATOR_SIZE; \
+	} \
+	DISPATCH_OPCODE; \
+	OPCODES_OBJECT_EQUALITY_AND_JUMP(m_name, JUMP_IF, true, m_equal) \
+	OPCODES_OBJECT_EQUALITY_AND_JUMP(m_name, JUMP_IF_NOT, false, m_equal)
+
+#define OPCODES_OBJECT_EQUALITY_AND_JUMP(m_name, m_jump, m_jump_if, m_equal) \
+	OPCODE(OPCODE_OPERATOR_GUARDED_##m_name##_##m_jump) { \
+		CHECK_SPACE(GENERIC_OPERATOR_SIZE + 3); \
+		GET_VARIANT_PTR(a, 0); \
+		GET_VARIANT_PTR(b, 1); \
+		if (unlikely(!_is_object_or_null(a) || !_is_object_or_null(b))) { \
+			goto generic_operator; \
+		} \
+		const bool result = _is_same_object(a, b) == m_equal; \
+		GET_VARIANT_PTR(dst, 2); \
+		VariantInternal::clear_and_set_type(dst, Variant::BOOL); \
+		VariantInternal::set_bool(dst, result); \
+		if (result == m_jump_if) { \
+			const int to = _code_ptr[ip + GENERIC_OPERATOR_SIZE + 2]; \
+			GD_ERR_BREAK(to < 0 || to > _code_size); \
+			ip = _code_ptr + to; \
+		} else { \
+			ip += GENERIC_OPERATOR_SIZE + 3; \
+		} \
+	} \
+	DISPATCH_OPCODE;
+
+			GDSCRIPT_OBJECT_EQUALITY_OPERATORS(OPCODES_OBJECT_EQUALITY)
 
 #define OPCODES_STRING_CONCATENATION(m_name, m_size, m_left_is_unused, m_check_types) \
 	OPCODE(OPCODE_##m_name) { \
