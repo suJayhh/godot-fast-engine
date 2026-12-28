@@ -942,8 +942,29 @@ class ShapeProjector<GodotConvexPolygonShape3D> {
 
 		bool is_finite = true;
 		vertex_count = (count + 3) & ~3u;
-		for (uint32_t i = 0; i < vertex_count; i++) {
-			const Vector3 vertex = transform->xform(shape->mesh.vertices[MIN(i, uint32_t(count) - 1)]);
+		const Vector3 *vertices = shape->mesh.vertices.ptr();
+		uint32_t first = 0;
+
+#ifdef MATH_SSE2
+		const Basisx4 basis(transform->basis);
+		const Vector3x4 origin(transform->origin);
+		const __m128 sign_mask = _mm_set1_ps(-0.0f);
+		const __m128 limit = _mm_set1_ps(1e15f);
+		__m128 is_valid = _mm_cmpeq_ps(limit, limit);
+		for (; first + 4 <= uint32_t(count); first += 4) {
+			const Vector3x4 vertex = basis.xform(Vector3x4(vertices[first], vertices[first + 1], vertices[first + 2], vertices[first + 3])) + origin;
+			_mm_store_ps(vertices_x + first, vertex.x);
+			_mm_store_ps(vertices_y + first, vertex.y);
+			_mm_store_ps(vertices_z + first, vertex.z);
+			is_valid = _mm_and_ps(is_valid, _mm_cmplt_ps(_mm_andnot_ps(sign_mask, vertex.x), limit));
+			is_valid = _mm_and_ps(is_valid, _mm_cmplt_ps(_mm_andnot_ps(sign_mask, vertex.y), limit));
+			is_valid = _mm_and_ps(is_valid, _mm_cmplt_ps(_mm_andnot_ps(sign_mask, vertex.z), limit));
+		}
+		is_finite = _mm_movemask_ps(is_valid) == 0xF;
+#endif
+
+		for (uint32_t i = first; i < vertex_count; i++) {
+			const Vector3 vertex = transform->xform(vertices[MIN(i, uint32_t(count) - 1)]);
 			vertices_x[i] = vertex.x;
 			vertices_y[i] = vertex.y;
 			vertices_z[i] = vertex.z;
