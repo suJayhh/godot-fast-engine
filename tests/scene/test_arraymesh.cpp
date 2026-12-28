@@ -34,6 +34,8 @@ TEST_FORCE_LINK(test_arraymesh)
 
 #ifndef _3D_DISABLED
 
+#include "core/object/worker_thread_pool.h"
+#include "core/os/os.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/mesh.h"
 #include "servers/rendering/rendering_server.h"
@@ -443,6 +445,56 @@ TEST_CASE("[SceneTree][ArrayMesh] Get/Set mesh metadata and actions") {
 		mesh->surface_remove(42);
 		ERR_PRINT_ON
 		CHECK(mesh->get_surface_count() == 2);
+	}
+}
+
+struct SurfaceReader {
+	RID mesh;
+	RenderingServerTypes::SurfaceData surfaces[3];
+	SafeFlag done;
+
+	static void read(void *p_reader) {
+		SurfaceReader *reader = static_cast<SurfaceReader *>(p_reader);
+		for (RenderingServerTypes::SurfaceData &surface : reader->surfaces) {
+			surface = RS::get_singleton()->mesh_get_surface(reader->mesh, 0);
+		}
+		reader->done.set();
+	}
+};
+
+TEST_CASE("[SceneTree][ArrayMesh] Surfaces have the same data in every thread that reads them") {
+	Ref<CylinderMesh> cylinder;
+	cylinder.instantiate();
+	Array cylinder_array;
+	cylinder_array.resize(Mesh::ARRAY_MAX);
+	cylinder->create_mesh_array(cylinder_array, 3.f, 3.f, 5.f);
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, cylinder_array);
+
+	const RenderingServerTypes::SurfaceData expected = RS::get_singleton()->mesh_get_surface(mesh->get_rid(), 0);
+	REQUIRE(expected.vertex_count > 0);
+	REQUIRE(!expected.vertex_data.is_empty());
+
+	SurfaceReader reader;
+	reader.mesh = mesh->get_rid();
+	WorkerThreadPool::TaskID task = WorkerThreadPool::get_singleton()->add_native_task(&SurfaceReader::read, &reader);
+	while (!reader.done.is_set()) {
+		// The task may need this thread for reading.
+		RS::get_singleton()->sync();
+		OS::get_singleton()->delay_usec(100);
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+
+	for (const RenderingServerTypes::SurfaceData &surface : reader.surfaces) {
+		CHECK(surface.format == expected.format);
+		CHECK(surface.primitive == expected.primitive);
+		CHECK(surface.vertex_count == expected.vertex_count);
+		CHECK(surface.index_count == expected.index_count);
+		CHECK(surface.vertex_data == expected.vertex_data);
+		CHECK(surface.attribute_data == expected.attribute_data);
+		CHECK(surface.index_data == expected.index_data);
+		CHECK(surface.aabb == expected.aabb);
 	}
 }
 

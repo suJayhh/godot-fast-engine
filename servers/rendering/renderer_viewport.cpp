@@ -1061,6 +1061,10 @@ void RendererViewport::viewport_set_fsr_sharpness(RID p_viewport, float p_sharpn
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
 
+	if (viewport->fsr_sharpness == p_sharpness) {
+		return;
+	}
+
 	viewport->fsr_sharpness = p_sharpness;
 	_configure_3d_render_buffers(viewport);
 }
@@ -1069,6 +1073,10 @@ void RendererViewport::viewport_set_texture_mipmap_bias(RID p_viewport, float p_
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
 
+	if (viewport->texture_mipmap_bias == p_mipmap_bias) {
+		return;
+	}
+
 	viewport->texture_mipmap_bias = p_mipmap_bias;
 	_configure_3d_render_buffers(viewport);
 }
@@ -1076,6 +1084,10 @@ void RendererViewport::viewport_set_texture_mipmap_bias(RID p_viewport, float p_
 void RendererViewport::viewport_set_anisotropic_filtering_level(RID p_viewport, RSE::ViewportAnisotropicFiltering p_anisotropic_filtering_level) {
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
+
+	if (viewport->anisotropic_filtering_level == p_anisotropic_filtering_level) {
+		return;
+	}
 
 	viewport->anisotropic_filtering_level = p_anisotropic_filtering_level;
 	_configure_3d_render_buffers(viewport);
@@ -1641,6 +1653,10 @@ void RendererViewport::viewport_set_vrs_mode(RID p_viewport, RSE::ViewportVRSMod
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
 
+	if (RSG::texture_storage->render_target_get_vrs_mode(viewport->render_target) == p_mode) {
+		return;
+	}
+
 	RSG::texture_storage->render_target_set_vrs_mode(viewport->render_target, p_mode);
 	_configure_3d_render_buffers(viewport);
 }
@@ -1655,6 +1671,10 @@ void RendererViewport::viewport_set_vrs_update_mode(RID p_viewport, RSE::Viewpor
 void RendererViewport::viewport_set_vrs_texture(RID p_viewport, RID p_texture) {
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
+
+	if (RSG::texture_storage->render_target_get_vrs_texture(viewport->render_target) == p_texture) {
+		return;
+	}
 
 	RSG::texture_storage->render_target_set_vrs_texture(viewport->render_target, p_texture);
 	_configure_3d_render_buffers(viewport);
