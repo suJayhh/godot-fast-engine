@@ -70,19 +70,11 @@ private:
 	//             │ ref. count         │░░│ data capacity │░░│ data size   │░░│ data
 	//             └────────────────────┴──┴───────────────┴──┴─────────────┴──┴───────────...
 	// Offset:     ↑ REF_COUNT_OFFSET      ↑ CAPACITY_OFFSET  ↑ SIZE_OFFSET    ↑ DATA_OFFSET
-	//
-	// If there's enough space left between the size and the data, the number of unused elements before the header is stored
-	// there. They make it possible to remove and insert elements at the front without moving the rest of them. The capacity
-	// doesn't include them.
 
 	static constexpr size_t REF_COUNT_OFFSET = 0;
 	static constexpr size_t CAPACITY_OFFSET = Memory::get_aligned_address(REF_COUNT_OFFSET + sizeof(SafeNumeric<USize>), alignof(USize));
 	static constexpr size_t SIZE_OFFSET = Memory::get_aligned_address(CAPACITY_OFFSET + sizeof(USize), alignof(USize));
 	static constexpr size_t DATA_OFFSET = Memory::get_aligned_address(SIZE_OFFSET + sizeof(USize), Memory::MAX_ALIGN);
-	static constexpr size_t GAP_OFFSET = SIZE_OFFSET + sizeof(USize);
-	static constexpr bool HAS_GAP = GAP_OFFSET + sizeof(USize) <= DATA_OFFSET;
-	// Moving fewer elements than this is fast enough.
-	static constexpr USize MIN_SIZE_FOR_GAP = 16;
 
 	mutable T *_ptr = nullptr;
 
@@ -127,43 +119,6 @@ private:
 	_FORCE_INLINE_ USize *_get_capacity() const {
 		return (USize *)((uint8_t *)_ptr - DATA_OFFSET + CAPACITY_OFFSET);
 	}
-
-	/// Note: Assumes _ptr != nullptr.
-	_FORCE_INLINE_ USize _get_gap() const {
-		if constexpr (HAS_GAP) {
-			return *(USize *)((uint8_t *)_ptr - DATA_OFFSET + GAP_OFFSET);
-		} else {
-			return 0;
-		}
-	}
-
-	/// Note: Assumes _ptr != nullptr.
-	_FORCE_INLINE_ void _set_gap(USize p_gap) {
-		if constexpr (HAS_GAP) {
-			*(USize *)((uint8_t *)_ptr - DATA_OFFSET + GAP_OFFSET) = p_gap;
-		}
-	}
-
-	/// Moves the header, but not the elements, so there are `p_count` elements more (or less, if it's negative) before it.
-	/// It is the responsibility of the caller to:
-	/// - Ensure we are the only owner of the backing array
-	/// - Destroy the elements which are left out before, or construct the new ones after
-	_FORCE_INLINE_ void _move_header(Size p_count) {
-		const USize capacity = *_get_capacity() - p_count;
-		const USize size = *_get_size() - p_count;
-		const USize gap = _get_gap() + p_count;
-		_ptr += p_count;
-		new (_get_refcount()) SafeNumeric<USize>(1);
-		*_get_capacity() = capacity;
-		*_get_size() = size;
-		_set_gap(gap);
-	}
-
-	/// Moves the header and the elements, so there are `p_gap` unused elements before them.
-	/// It is the responsibility of the caller to:
-	/// - Ensure we are the only owner of the backing array
-	/// - Ensure there's space for the elements
-	void _change_gap(USize p_gap);
 
 	// Decrements the reference count. Deallocates the backing buffer if needed.
 	// After this function, _ptr is guaranteed to be NULL.
@@ -276,11 +231,6 @@ public:
 	Error insert(Size p_pos, T &&p_val);
 	Error push_back(T &&p_val);
 
-	/// Like `remove_at(0)` and `insert(0, value)`, but the time they take doesn't depend on the number of elements.
-	/// The data is only as aligned as the elements need after using them.
-	void remove_front();
-	Error insert_front(T &&p_val);
-
 	_FORCE_INLINE_ operator Span<T>() const { return Span<T>(ptr(), size()); }
 	_FORCE_INLINE_ Span<T> span() const { return operator Span<T>(); }
 
@@ -317,7 +267,6 @@ void CowData<T>::_unref_non_null() {
 	//          which is illegal after some of the elements in it have already been destructed, and
 	//          may lead to a segmentation fault.
 	USize current_size = size();
-	uint8_t *mem = (uint8_t *)(_ptr - _get_gap()) - DATA_OFFSET;
 	T *prev_ptr = _ptr;
 	_ptr = nullptr;
 
@@ -330,7 +279,7 @@ void CowData<T>::_unref_non_null() {
 	destruct_arr_placement(prev_ptr, current_size);
 
 	// Free Memory.
-	Memory::free_static(mem, false);
+	Memory::free_static((uint8_t *)prev_ptr - DATA_OFFSET, false);
 
 #ifdef ASAN_ENABLED
 	__asan_unpoison_memory_region(this, sizeof(CowData));
@@ -411,66 +360,6 @@ Error CowData<T>::insert(Size p_pos, T &&p_val) {
 }
 
 template <typename T>
-void CowData<T>::_change_gap(USize p_gap) {
-	const USize capacity = *_get_capacity() + _get_gap() - p_gap;
-	uint8_t *header = (uint8_t *)_ptr - DATA_OFFSET;
-	uint8_t *new_header = (uint8_t *)(_ptr - _get_gap() + p_gap) - DATA_OFFSET;
-	memmove((void *)new_header, (void *)header, DATA_OFFSET + *_get_size() * sizeof(T));
-	_ptr = _get_data_ptr(new_header);
-	*_get_capacity() = capacity;
-	_set_gap(p_gap);
-}
-
-template <typename T>
-void CowData<T>::remove_front() {
-	static_assert(sizeof(T) % alignof(USize) == 0 && alignof(T) <= alignof(USize), "The header wouldn't be aligned.");
-
-	if (!HAS_GAP || (USize)size() <= MIN_SIZE_FOR_GAP || _get_refcount()->get() != 1) {
-		remove_at(0);
-		return;
-	}
-
-	const USize new_size = size() - 1;
-	_ptr[0].~T();
-	_move_header(1);
-
-	// Shrink to fit if necessary.
-	const USize total_capacity = capacity() + _get_gap();
-	const USize new_capacity = smaller_capacity(total_capacity, new_size);
-	if (new_capacity < total_capacity) {
-		Error err = _realloc_exact(new_capacity);
-		CRASH_COND(err);
-	}
-}
-
-template <typename T>
-Error CowData<T>::insert_front(T &&p_val) {
-	static_assert(sizeof(T) % alignof(USize) == 0 && alignof(T) <= alignof(USize), "The header wouldn't be aligned.");
-
-	if (!HAS_GAP || (USize)size() < MIN_SIZE_FOR_GAP || _get_refcount()->get() != 1) {
-		return insert(0, std::move(p_val));
-	}
-
-	if (_get_gap() == 0) {
-		// Share the unused capacity between both ends.
-		if (capacity() - size() < (USize)size() >> 2) {
-			const Error error = _realloc_exact(grow_capacity(capacity()));
-			if (error) {
-				return error;
-			}
-		}
-		_change_gap((capacity() - size() + 1) >> 1);
-	}
-
-	_move_header(-1);
-
-	// Create the new element.
-	memnew_placement(_ptr, T(std::move(p_val)));
-
-	return OK;
-}
-
-template <typename T>
 Error CowData<T>::push_back(T &&p_val) {
 	const Size new_size = size() + 1;
 
@@ -481,15 +370,10 @@ Error CowData<T>::push_back(T &&p_val) {
 	} else if (_get_refcount()->get() == 1) {
 		// Grow in-place.
 		if ((USize)new_size > capacity()) {
-			if (_get_gap() > (USize)new_size >> 1) {
-				// There's a lot of space at the front.
-				_change_gap(0);
-			} else {
-				// Need to grow.
-				const Error error = _realloc_exact(grow_capacity(capacity()));
-				if (error) {
-					return error;
-				}
+			// Need to grow.
+			const Error error = _realloc_exact(grow_capacity(capacity()));
+			if (error) {
+				return error;
 			}
 		}
 
@@ -618,7 +502,6 @@ Error CowData<T>::_alloc_exact(USize p_capacity) {
 	*_get_size() = 0;
 	// The actual capacity is whatever we can stuff into the alloc_size.
 	*_get_capacity() = p_capacity;
-	_set_gap(0);
 
 	return OK;
 }
@@ -626,10 +509,6 @@ Error CowData<T>::_alloc_exact(USize p_capacity) {
 template <typename T>
 Error CowData<T>::_realloc_exact(USize p_capacity) {
 	DEV_ASSERT(_ptr);
-
-	if (unlikely(_get_gap() > 0)) {
-		_change_gap(0);
-	}
 
 	uint8_t *mem_new = (uint8_t *)Memory::realloc_static(((uint8_t *)_ptr) - DATA_OFFSET, p_capacity * sizeof(T) + DATA_OFFSET, false);
 	ERR_FAIL_NULL_V(mem_new, ERR_OUT_OF_MEMORY);

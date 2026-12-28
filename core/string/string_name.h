@@ -49,7 +49,7 @@ class [[nodiscard]] StringName {
 		uint32_t debug_references = 0;
 #endif
 
-		std::atomic<uint32_t> hash = 0;
+		uint32_t hash = 0;
 
 		// Immortal names are kept until cleanup, so they aren't reference counted, which would otherwise be
 		// rather costly for the most used ones (especially when multiple threads are doing it).
@@ -59,7 +59,7 @@ class [[nodiscard]] StringName {
 		bool node_unique_name = false; // Whether it starts with `UNIQUE_NODE_PREFIX`.
 
 		_Data *prev = nullptr;
-		std::atomic<_Data *> next = nullptr;
+		_Data *next = nullptr;
 	};
 
 	_Data *_data = nullptr;
@@ -88,8 +88,6 @@ class [[nodiscard]] StringName {
 
 	StringName(_Data *p_data) { _data = p_data; }
 
-	static const String empty_string;
-
 public:
 	_FORCE_INLINE_ explicit operator bool() const { return _data; }
 
@@ -99,8 +97,6 @@ public:
 	bool operator!=(const char *p_name) const;
 
 	const char32_t *get_data() const { return _data ? _data->name.ptr() : U""; }
-	// Avoids the copy done by the conversion operator. The string is valid for as long as the name is in use.
-	_FORCE_INLINE_ const String &get_string() const { return _data ? _data->name : empty_string; }
 	char32_t operator[](int p_index) const;
 	int length() const;
 	_FORCE_INLINE_ bool is_empty() const { return !_data; }
@@ -136,7 +132,7 @@ public:
 	}
 	_FORCE_INLINE_ uint32_t hash() const {
 		if (_data) {
-			return _data->hash.load(std::memory_order_relaxed);
+			return _data->hash;
 		} else {
 			return get_empty_hash();
 		}
@@ -176,7 +172,7 @@ public:
 	// Meant for names which belong to a bounded set, such as the identifiers used by scripts.
 	void make_immortal() {
 		if (_data) {
-			_data->immortal.store(true, std::memory_order_release);
+			_data->immortal.store(true, std::memory_order_relaxed);
 		}
 	}
 

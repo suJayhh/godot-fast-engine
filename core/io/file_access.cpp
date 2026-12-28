@@ -440,11 +440,6 @@ public:
 		buffer[written++] = c;
 	}
 
-	// Adds as many characters of the current line as the file is able to provide at once.
-	_FORCE_INLINE_ void push_line_bytes(const FileAccess *p_file) {
-		written += p_file->get_line_bytes(reinterpret_cast<uint8_t *>(buffer + written), capacity - written);
-	}
-
 	_FORCE_INLINE_ const char *get_data() const {
 		return buffer;
 	}
@@ -473,7 +468,6 @@ String FileAccess::get_line() const {
 			return String::utf8(line.get_data());
 		} else {
 			line.push_back(char(c));
-			line.push_line_bytes(this);
 		}
 
 		c = get_8();
@@ -496,14 +490,13 @@ Vector<String> FileAccess::get_csv_line(const String &p_delim) const {
 		if (eof_reached()) {
 			break;
 		}
-		const String next_line = get_line();
-		for (const char32_t c : next_line.span()) {
-			if (c == '"') {
+		line += get_line() + "\n";
+		qc = 0;
+		for (int i = 0; i < line.length(); i++) {
+			if (line[i] == '"') {
 				qc++;
 			}
 		}
-		line += next_line;
-		line += '\n';
 	} while (qc % 2);
 
 	// Remove the extraneous newline we've added above.
@@ -512,26 +505,23 @@ Vector<String> FileAccess::get_csv_line(const String &p_delim) const {
 	Vector<String> strings;
 
 	bool in_quote = false;
-	LocalVector<char32_t> current;
-	const char32_t delim = p_delim[0];
-	const int line_length = line.length();
-	const char32_t *line_ptr = line.get_data();
-	for (int i = 0; i < line_length; i++) {
-		const char32_t c = line_ptr[i];
+	String current;
+	for (int i = 0; i < line.length(); i++) {
+		char32_t c = line[i];
 		// A delimiter ends the current entry, unless it's in a quoted string.
-		if (!in_quote && c == delim) {
-			strings.push_back(String::utf32(current));
-			current.clear();
+		if (!in_quote && c == p_delim[0]) {
+			strings.push_back(current);
+			current = String();
 		} else if (c == '"') {
 			// Doubled quotes are escapes for intentional quotes in the string.
-			if (line_ptr[i + 1] == '"' && in_quote) {
-				current.push_back('"');
+			if (line[i + 1] == '"' && in_quote) {
+				current += '"';
 				i++;
 			} else {
 				in_quote = !in_quote;
 			}
 		} else {
-			current.push_back(c);
+			current += c;
 		}
 	}
 
@@ -539,7 +529,7 @@ Vector<String> FileAccess::get_csv_line(const String &p_delim) const {
 		WARN_PRINT(vformat("Reached end of file before closing '\"' in CSV file '%s'.", get_path()));
 	}
 
-	strings.push_back(String::utf32(current));
+	strings.push_back(current);
 
 	return strings;
 }

@@ -90,28 +90,24 @@ private:
 		if (_keys == nullptr || _size == 0) {
 			return false; // Failed lookups, no elements
 		}
-		return _lookup_key_idx_unchecked(p_key, _hash(p_key), r_key_idx);
-	}
 
-	/// Note: Assumes that _keys != nullptr
-	bool _lookup_key_idx_unchecked(const TKey &p_key, uint32_t p_hash, uint32_t &r_key_idx) const {
 		const uint32_t capacity = hash_table_size_primes[_capacity_idx];
 		const uint64_t capacity_inv = hash_table_size_primes_inv[_capacity_idx];
-		uint32_t hash_idx = fastmod(p_hash, capacity_inv, capacity);
+		uint32_t hash = _hash(p_key);
+		uint32_t hash_idx = fastmod(hash, capacity_inv, capacity);
 		uint32_t distance = 0;
 
 		while (true) {
-			const uint32_t existing_hash = _hashes[hash_idx];
-			if (existing_hash == EMPTY_HASH) {
+			if (_hashes[hash_idx] == EMPTY_HASH) {
 				return false;
 			}
 
-			if (existing_hash == p_hash && Comparator::compare(_keys[_hash_idx_to_key_idx[hash_idx]], p_key)) {
+			if (_hashes[hash_idx] == hash && Comparator::compare(_keys[_hash_idx_to_key_idx[hash_idx]], p_key)) {
 				r_key_idx = _hash_idx_to_key_idx[hash_idx];
 				return true;
 			}
 
-			if (distance > _get_probe_length(hash_idx, existing_hash, capacity, capacity_inv)) {
+			if (distance > _get_probe_length(hash_idx, _hashes[hash_idx], capacity, capacity_inv)) {
 				return false;
 			}
 
@@ -150,18 +146,6 @@ private:
 		}
 	}
 
-	// The hashes and the indices are in the same block of memory, which starts with the hashes.
-	_FORCE_INLINE_ void _allocate_indices(uint32_t p_capacity) {
-		_hashes = reinterpret_cast<uint32_t *>(Memory::alloc_static(sizeof(uint32_t) * 3 * p_capacity));
-		_hash_idx_to_key_idx = _hashes + p_capacity;
-		_key_idx_to_hash_idx = _hash_idx_to_key_idx + p_capacity;
-	}
-
-	_FORCE_INLINE_ void _clear_hashes(uint32_t p_capacity) {
-		static_assert(EMPTY_HASH == 0, "Assuming EMPTY_HASH = 0 for memset call");
-		memset(_hashes, 0, sizeof(uint32_t) * p_capacity);
-	}
-
 	void _resize_and_rehash(uint32_t p_new_capacity_idx) {
 		// Capacity can't be 0.
 		_capacity_idx = MAX((uint32_t)MIN_CAPACITY_INDEX, p_new_capacity_idx);
@@ -171,9 +155,11 @@ private:
 		uint32_t *old_hashes = _hashes;
 		uint32_t *old_key_to_hash = _key_idx_to_hash_idx;
 
-		_allocate_indices(capacity);
-		_clear_hashes(capacity);
+		static_assert(EMPTY_HASH == 0, "Assuming EMPTY_HASH = 0 for alloc_static_zeroed call");
+		_hashes = reinterpret_cast<uint32_t *>(Memory::alloc_static_zeroed(sizeof(uint32_t) * capacity));
 		_keys = reinterpret_cast<TKey *>(Memory::realloc_static(_keys, sizeof(TKey) * capacity));
+		_key_idx_to_hash_idx = reinterpret_cast<uint32_t *>(Memory::alloc_static(sizeof(uint32_t) * capacity));
+		_hash_idx_to_key_idx = reinterpret_cast<uint32_t *>(Memory::realloc_static(_hash_idx_to_key_idx, sizeof(uint32_t) * capacity));
 
 		for (uint32_t i = 0; i < _size; i++) {
 			uint32_t h = old_hashes[old_key_to_hash[i]];
@@ -181,6 +167,7 @@ private:
 		}
 
 		Memory::free_static(old_hashes);
+		Memory::free_static(old_key_to_hash);
 	}
 
 	// Returns key index.
@@ -188,14 +175,16 @@ private:
 		uint32_t capacity = hash_table_size_primes[_capacity_idx];
 		if (unlikely(_keys == nullptr)) {
 			// Allocate on demand to save memory.
-			_allocate_indices(capacity);
-			_clear_hashes(capacity);
+
+			static_assert(EMPTY_HASH == 0, "Assuming EMPTY_HASH = 0 for alloc_static_zeroed call");
+			_hashes = reinterpret_cast<uint32_t *>(Memory::alloc_static_zeroed(sizeof(uint32_t) * capacity));
 			_keys = reinterpret_cast<TKey *>(Memory::alloc_static(sizeof(TKey) * capacity));
+			_key_idx_to_hash_idx = reinterpret_cast<uint32_t *>(Memory::alloc_static(sizeof(uint32_t) * capacity));
+			_hash_idx_to_key_idx = reinterpret_cast<uint32_t *>(Memory::alloc_static(sizeof(uint32_t) * capacity));
 		}
 
-		const uint32_t hash = _hash(p_key);
 		uint32_t key_idx = 0;
-		bool exists = _size > 0 && _lookup_key_idx_unchecked(p_key, hash, key_idx);
+		bool exists = _lookup_key_idx(p_key, key_idx);
 
 		if (exists) {
 			return key_idx;
@@ -205,6 +194,7 @@ private:
 				_resize_and_rehash(_capacity_idx + 1);
 			}
 
+			uint32_t hash = _hash(p_key);
 			memnew_placement(&_keys[_size], TKey(p_key));
 			_insert_with_hash(hash, _size);
 			_size++;
@@ -222,8 +212,10 @@ private:
 
 		uint32_t capacity = hash_table_size_primes[_capacity_idx];
 
-		_allocate_indices(capacity);
+		_hashes = reinterpret_cast<uint32_t *>(Memory::alloc_static(sizeof(uint32_t) * capacity));
 		_keys = reinterpret_cast<TKey *>(Memory::alloc_static(sizeof(TKey) * capacity));
+		_key_idx_to_hash_idx = reinterpret_cast<uint32_t *>(Memory::alloc_static(sizeof(uint32_t) * capacity));
+		_hash_idx_to_key_idx = reinterpret_cast<uint32_t *>(Memory::alloc_static(sizeof(uint32_t) * capacity));
 
 		for (uint32_t i = 0; i < _size; i++) {
 			memnew_placement(&_keys[i], TKey(p_other._keys[i]));
@@ -456,6 +448,8 @@ public:
 
 		if (_keys != nullptr) {
 			Memory::free_static(_keys);
+			Memory::free_static(_key_idx_to_hash_idx);
+			Memory::free_static(_hash_idx_to_key_idx);
 			Memory::free_static(_hashes);
 			_keys = nullptr;
 			_hashes = nullptr;
@@ -515,6 +509,8 @@ public:
 
 		if (_keys != nullptr) {
 			Memory::free_static(_keys);
+			Memory::free_static(_key_idx_to_hash_idx);
+			Memory::free_static(_hash_idx_to_key_idx);
 			Memory::free_static(_hashes);
 			_keys = nullptr;
 			_hashes = nullptr;
@@ -529,6 +525,8 @@ public:
 
 		if (_keys != nullptr) {
 			Memory::free_static(_keys);
+			Memory::free_static(_key_idx_to_hash_idx);
+			Memory::free_static(_hash_idx_to_key_idx);
 			Memory::free_static(_hashes);
 		}
 	}

@@ -143,15 +143,6 @@ uint64_t FileAccessMemory::get_buffer(uint8_t *p_dst, uint64_t p_length) const {
 	return read;
 }
 
-uint64_t FileAccessMemory::get_line_bytes(uint8_t *p_dst, uint64_t p_length) const {
-	uint64_t read = 0;
-	// The last one has to be read normally, as the end of the file is reached right after it.
-	while (read < p_length && pos + 1 < length && data[pos] != '\r' && data[pos] != '\n' && data[pos] != '\0') {
-		p_dst[read++] = data[pos++];
-	}
-	return read;
-}
-
 Error FileAccessMemory::get_error() const {
 	return pos >= length ? ERR_FILE_EOF : OK;
 }

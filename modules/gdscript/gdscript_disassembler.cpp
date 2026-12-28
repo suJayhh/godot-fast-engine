@@ -113,19 +113,6 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 		Opcode opcode = Opcode(_code_ptr[ip]);
 
 		switch (opcode) {
-			// clang-format off
-#define CASE_OPCODE(m_opcode) case m_opcode:
-#define CASE_ARITHMETIC(m_name, ...) GDSCRIPT_GUARDED_ARITHMETIC_OPCODES(CASE_OPCODE, m_name)
-#define CASE_COMPARISON(m_name, ...) GDSCRIPT_GUARDED_COMPARISON_OPCODES(CASE_OPCODE, m_name)
-			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(CASE_ARITHMETIC)
-			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(CASE_ARITHMETIC)
-			GDSCRIPT_FAST_COMPARISON_OPERATORS(CASE_COMPARISON)
-#undef CASE_OPCODE
-#undef CASE_ARITHMETIC
-#undef CASE_COMPARISON
-			// clang-format on
-			case OPCODE_OPERATOR_GUARDED_ADD_STRING_STRING:
-			case OPCODE_OPERATOR_GUARDED_ADD_STRING_STRING_ASSIGN:
 			case OPCODE_OPERATOR: {
 				constexpr int _pointer_size = sizeof(Variant::ValidatedOperatorEvaluator) / sizeof(*_code_ptr);
 				int operation = _code_ptr[ip + 4];
@@ -140,7 +127,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += " ";
 				text += DADDR(2);
 
-				incr += 8 + _pointer_size;
+				incr += 7 + _pointer_size;
 			} break;
 			case OPCODE_OPERATOR_VALIDATED: {
 				text += "validated operator ";
@@ -161,11 +148,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 #define CASE_COMPARISON(m_name, ...) GDSCRIPT_FAST_COMPARISON_OPCODES(CASE_OPCODE, m_name)
 			GDSCRIPT_FAST_ARITHMETIC_OPERATORS(CASE_ARITHMETIC)
 			GDSCRIPT_FAST_INTEGER_DIVISION_OPERATORS(CASE_ARITHMETIC)
-			GDSCRIPT_FAST_COMPARISON_OPERATORS(CASE_COMPARISON)
-			case OPCODE_OPERATOR_FAST_ADD_STRING_STRING:
-			case OPCODE_OPERATOR_FAST_ADD_STRING_STRING_ASSIGN:
-			case OPCODE_OPERATOR_FAST_APPEND_STRING:
-			case OPCODE_OPERATOR_FAST_APPEND_STRING_ASSIGN: {
+			GDSCRIPT_FAST_COMPARISON_OPERATORS(CASE_COMPARISON) {
 				// Some of these take care of the next instruction too, but it's still there so it's going to be shown on its own.
 				text += "fast operator ";
 
@@ -337,30 +320,6 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 #undef CASE_SET
 #undef CASE_SIZE
 				// clang-format on
-			case OPCODE_GET_COMPONENT_REAL:
-			case OPCODE_GET_COMPONENT_INT32: {
-				text += "get component ";
-				text += DADDR(2);
-				text += " = ";
-				text += DADDR(1);
-				text += "[";
-				text += itos(_code_ptr[ip + 3]);
-				text += "]";
-
-				incr += 4;
-			} break;
-			case OPCODE_SET_COMPONENT_REAL:
-			case OPCODE_SET_COMPONENT_INT32: {
-				text += "set component ";
-				text += DADDR(1);
-				text += "[";
-				text += itos(_code_ptr[ip + 3]);
-				text += "] = ";
-				text += DADDR(2);
-
-				incr += 4;
-			} break;
-			case OPCODE_SET_INDEXED_FAST_ARRAY:
 			case OPCODE_SET_INDEXED_VALIDATED: {
 				text += "set indexed validated ";
 				text += DADDR(1);
@@ -393,7 +352,6 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 
 				incr += 5;
 			} break;
-			case OPCODE_GET_INDEXED_FAST_ARRAY:
 			case OPCODE_GET_INDEXED_VALIDATED: {
 				text += "get indexed validated ";
 				text += DADDR(3);
@@ -413,7 +371,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += "\"] = ";
 				text += DADDR(2);
 
-				incr += 6;
+				incr += 5;
 			} break;
 			case OPCODE_SET_NAMED_VALIDATED: {
 				text += "set_named validated ";
@@ -434,7 +392,7 @@ void GDScriptFunction::disassemble(const Vector<String> &p_code_lines) const {
 				text += _global_names_ptr[_code_ptr[ip + 3]];
 				text += "\"]";
 
-				incr += 6;
+				incr += 5;
 			} break;
 			case OPCODE_GET_NAMED_VALIDATED: {
 				text += "get_named validated ";

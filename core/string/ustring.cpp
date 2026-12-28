@@ -523,9 +523,6 @@ bool String::operator==(const char32_t *p_str) const {
 }
 
 bool String::operator==(const String &p_str) const {
-	if (ptr() == p_str.ptr()) {
-		return true; // Copies share their memory.
-	}
 	return span() == p_str.span();
 }
 
@@ -2844,45 +2841,6 @@ static double built_in_strtod(
 	}
 
 	/*
-	 * Most numbers don't have an exponent, nor more digits than what fits in an
-	 * integer, so reading them once is enough. The powers of 10 are exact, so
-	 * this gives the same result as the code below.
-	 */
-
-	{
-		static const double exactPowersOf10[] = {
-			1., 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9,
-			1.0e10, 1.0e11, 1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18
-		};
-		constexpr int maxDigits = 18;
-
-		uint64_t mantissa = 0;
-		int decimals = 0;
-		const C *q = p;
-		const C *begin = p;
-		while (is_digit(char32_t(*q))) {
-			mantissa = mantissa * 10 + (*q - '0');
-			q++;
-		}
-		int digits = q - begin;
-		if (*q == '.') {
-			q++;
-			begin = q;
-			while (is_digit(char32_t(*q))) {
-				mantissa = mantissa * 10 + (*q - '0');
-				q++;
-			}
-			decimals = q - begin;
-			digits += decimals;
-		}
-		if (likely(digits > 0 && digits <= maxDigits && *q != 'e' && *q != 'E')) {
-			fraction = double(int64_t(mantissa)) / exactPowersOf10[decimals];
-			p = q;
-			goto done;
-		}
-	}
-
-	/*
 	 * Count the number of digits in the mantissa (including the decimal
 	 * point), and also locate the decimal point.
 	 */
@@ -5063,10 +5021,6 @@ static _FORCE_INLINE_ char32_t _get_c_escaped_multiline(char32_t p_char) {
 	return (p_char == '\\' || p_char == '"') ? p_char : 0;
 }
 
-static _FORCE_INLINE_ char32_t _get_json_escaped(char32_t p_char) {
-	return (p_char == '\a' || p_char == '\'') ? 0 : _get_c_escaped(p_char);
-}
-
 template <char32_t (*GetEscaped)(char32_t)>
 static String _escape(const String &p_string) {
 	const int len = p_string.length();
@@ -5105,7 +5059,17 @@ String String::c_escape_multiline() const {
 }
 
 String String::json_escape() const {
-	return _escape<_get_json_escaped>(*this);
+	String escaped = *this;
+	escaped = escaped.replace("\\", "\\\\");
+	escaped = escaped.replace("\b", "\\b");
+	escaped = escaped.replace("\f", "\\f");
+	escaped = escaped.replace("\n", "\\n");
+	escaped = escaped.replace("\r", "\\r");
+	escaped = escaped.replace("\t", "\\t");
+	escaped = escaped.replace("\v", "\\v");
+	escaped = escaped.replace("\"", "\\\"");
+
+	return escaped;
 }
 
 String String::xml_escape(bool p_escape_quotes) const {
@@ -5574,10 +5538,6 @@ bool String::is_relative_path() const {
 	return !is_absolute_path();
 }
 
-static _FORCE_INLINE_ bool _is_path_separator(char32_t p_char) {
-	return p_char == '/' || p_char == '\\';
-}
-
 String String::get_base_dir() const {
 	int end = 0;
 
@@ -5622,42 +5582,35 @@ String String::get_base_dir() const {
 		}
 	}
 
-	const char32_t *path = ptr();
-	int sep = length() - 1;
-	while (sep >= end && !_is_path_separator(path[sep])) {
-		sep--;
+	String rs;
+	String base;
+	if (end != 0) {
+		rs = substr(end, length());
+		base = substr(0, end);
+	} else {
+		rs = *this;
 	}
-	return substr(0, MAX(sep, end));
+
+	int sep = MAX(rs.rfind_char('/'), rs.rfind_char('\\'));
+	if (sep == -1) {
+		return base;
+	}
+
+	return base + rs.substr(0, sep);
 }
 
 String String::get_file() const {
-	const char32_t *path = ptr();
-	const int len = length();
-	int start = len;
-	while (start > 0 && !_is_path_separator(path[start - 1])) {
-		start--;
+	int sep = MAX(rfind_char('/'), rfind_char('\\'));
+	if (sep == -1) {
+		return *this;
 	}
-	return substr(start, len);
-}
 
-// The position of the point, or -1.
-static int _find_extension(const String &p_path) {
-	const char32_t *path = p_path.ptr();
-	for (int i = p_path.length() - 1; i >= 0; i--) {
-		const char32_t c = path[i];
-		if (c == '.') {
-			return i;
-		}
-		if (_is_path_separator(c)) {
-			break;
-		}
-	}
-	return -1;
+	return substr(sep + 1, length());
 }
 
 String String::get_extension() const {
-	const int pos = _find_extension(*this);
-	if (pos == -1) {
+	int pos = rfind_char('.');
+	if (pos < 0 || pos < MAX(rfind_char('/'), rfind_char('\\'))) {
 		return "";
 	}
 
@@ -5668,20 +5621,10 @@ String String::path_join(const String &p_file) const {
 	if (is_empty()) {
 		return p_file;
 	}
-	const int len = length();
-	const int file_len = p_file.length();
-	if (ptr()[len - 1] == '/' || (file_len > 0 && p_file[0] == '/')) {
+	if (operator[](length() - 1) == '/' || (p_file.size() > 0 && p_file.operator[](0) == '/')) {
 		return *this + p_file;
 	}
-
-	String path;
-	path.resize_uninitialized(len + 1 + file_len + 1);
-	char32_t *dst = path.ptrw();
-	memcpy(dst, ptr(), len * sizeof(char32_t));
-	dst[len] = '/';
-	memcpy(dst + len + 1, p_file.ptr(), file_len * sizeof(char32_t));
-	dst[len + 1 + file_len] = 0;
-	return path;
+	return *this + "/" + p_file;
 }
 
 String String::property_name_encode() const {
@@ -5774,8 +5717,8 @@ String String::validate_node_name() const {
 }
 
 String String::get_basename() const {
-	const int pos = _find_extension(*this);
-	if (pos == -1) {
+	int pos = rfind_char('.');
+	if (pos < 0 || pos < MAX(rfind_char('/'), rfind_char('\\'))) {
 		return *this;
 	}
 

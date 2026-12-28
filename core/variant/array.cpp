@@ -40,11 +40,21 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, String);
 #include "core/templates/local_vector.h"
 #include "core/templates/sort_array.h"
 #include "core/templates/vector.h"
-#include "core/variant/array_internal.h"
 #include "core/variant/callable.h"
 #include "core/variant/container_type_validate.h"
 #include "core/variant/dictionary.h"
 #include "core/variant/variant_internal.h"
+
+struct ArrayPrivate {
+	SafeRefCount refcount;
+	Vector<Variant> array;
+	Variant *read_only = nullptr; // If enabled, a pointer is used to a temporary value that is used to return read-only values.
+	ContainerTypeValidate typed;
+
+	ArrayPrivate() {}
+	ArrayPrivate(std::initializer_list<Variant> p_init) :
+			array(p_init) {}
+};
 
 void Array::_ref(const Array &p_from) const {
 	ArrayPrivate *_fp = p_from._p;
@@ -274,9 +284,9 @@ void Array::assign(const Array &p_array) {
 
 void Array::push_back(const Variant &p_value) {
 	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
-	ValidatedVariant value(p_value);
+	Variant value = p_value;
 	ERR_FAIL_COND(!_p->typed.validate(value, "push_back"));
-	_p->array.push_back(*value);
+	_p->array.push_back(std::move(value));
 }
 
 void Array::append_array(const Array &p_array) {
@@ -327,7 +337,7 @@ Error Array::insert(int p_pos, const Variant &p_value) {
 
 	ERR_FAIL_INDEX_V_MSG(p_pos, _p->array.size() + 1, ERR_INVALID_PARAMETER, vformat("The calculated index %d is out of bounds (the array has %d elements). Leaving the array untouched.", p_pos, _p->array.size()));
 
-	return p_pos == 0 ? _p->array.insert_front(std::move(value)) : _p->array.insert(p_pos, std::move(value));
+	return _p->array.insert(p_pos, std::move(value));
 }
 
 void Array::fill(const Variant &p_value) {
@@ -537,11 +547,7 @@ void Array::remove_at(int p_pos) {
 
 	ERR_FAIL_INDEX_MSG(p_pos, _p->array.size(), vformat("The calculated index %d is out of bounds (the array has %d elements). Leaving the array untouched.", p_pos, _p->array.size()));
 
-	if (p_pos == 0) {
-		_p->array.remove_front();
-	} else {
-		_p->array.remove_at(p_pos);
-	}
+	_p->array.remove_at(p_pos);
 }
 
 void Array::set(int p_idx, const Variant &p_value) {
@@ -904,14 +910,14 @@ void Array::push_front(const Variant &p_value) {
 	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
 	Variant value = p_value;
 	ERR_FAIL_COND(!_p->typed.validate(value, "push_front"));
-	_p->array.insert_front(std::move(value));
+	_p->array.insert(0, std::move(value));
 }
 
 Variant Array::pop_back() {
 	ERR_FAIL_COND_V_MSG(_p->read_only, Variant(), "Array is in read-only state.");
 	if (!_p->array.is_empty()) {
 		const int n = _p->array.size() - 1;
-		Variant ret = std::move(_p->array.write[n]);
+		const Variant ret = _p->array.get(n);
 		_p->array.resize(n);
 		return ret;
 	}
@@ -921,8 +927,8 @@ Variant Array::pop_back() {
 Variant Array::pop_front() {
 	ERR_FAIL_COND_V_MSG(_p->read_only, Variant(), "Array is in read-only state.");
 	if (!_p->array.is_empty()) {
-		Variant ret = std::move(_p->array.write[0]);
-		_p->array.remove_front();
+		const Variant ret = _p->array.get(0);
+		_p->array.remove_at(0);
 		return ret;
 	}
 	return Variant();
@@ -949,8 +955,8 @@ Variant Array::pop_at(int p_pos) {
 					p_pos,
 					_p->array.size()));
 
-	Variant ret = _p->array.get(p_pos);
-	remove_at(p_pos);
+	const Variant ret = _p->array.get(p_pos);
+	_p->array.remove_at(p_pos);
 	return ret;
 }
 

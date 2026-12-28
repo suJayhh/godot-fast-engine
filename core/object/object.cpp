@@ -424,20 +424,6 @@ void Object::set_indexed(const Vector<StringName> &p_names, const Variant &p_val
 		r_valid = &valid;
 	}
 
-	if (p_names.size() == 2) {
-		// The usual case (e.g. `position:x`), so avoid the allocations.
-		Variant value = get(p_names[0], r_valid);
-		if (!*r_valid) {
-			return;
-		}
-		value.set_named(p_names[1], p_value, valid);
-		*r_valid = valid;
-		if (valid) {
-			set(p_names[0], value, r_valid);
-		}
-		return;
-	}
-
 	List<Variant> value_stack;
 
 	value_stack.push_back(get(p_names[0], r_valid));

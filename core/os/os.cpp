@@ -336,25 +336,11 @@ String OS::get_user_data_dir(const String &p_user_dir) const {
 }
 
 String OS::get_user_data_dir() const {
-	// This is called each time that a file in the directory is used, and getting a valid name is slow.
-	const auto get_cached_safe_dir_name = [this](const String &p_dir_name, bool p_allow_paths) {
-		static BinaryMutex mutex;
-		static String dir_names[2];
-		static String safe_dir_names[2];
-
-		MutexLock lock(mutex);
-		if (dir_names[p_allow_paths] != p_dir_name) {
-			dir_names[p_allow_paths] = p_dir_name;
-			safe_dir_names[p_allow_paths] = get_safe_dir_name(p_dir_name, p_allow_paths);
-		}
-		return safe_dir_names[p_allow_paths];
-	};
-
-	String appname = get_cached_safe_dir_name(GLOBAL_GET("application/config/name"), false);
+	String appname = get_safe_dir_name(GLOBAL_GET("application/config/name"));
 	if (!appname.is_empty()) {
 		bool use_custom_dir = GLOBAL_GET("application/config/use_custom_user_dir");
 		if (use_custom_dir) {
-			String custom_dir = get_cached_safe_dir_name(GLOBAL_GET("application/config/custom_user_dir_name"), true);
+			String custom_dir = get_safe_dir_name(GLOBAL_GET("application/config/custom_user_dir_name"), true);
 			if (custom_dir.is_empty()) {
 				custom_dir = appname;
 			}

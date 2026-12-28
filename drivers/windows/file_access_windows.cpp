@@ -345,37 +345,7 @@ uint64_t FileAccessWindows::get_buffer(uint8_t *p_dst, uint64_t p_length) const 
 	}
 
 	uint64_t read = fread(p_dst, 1, p_length, f);
-	if (unlikely(read != p_length || last_error != OK)) {
-		check_errors();
-	}
-
-	return read;
-}
-
-uint64_t FileAccessWindows::get_line_bytes(uint8_t *p_dst, uint64_t p_length) const {
-	ERR_FAIL_NULL_V(f, 0);
-
-	if (flags == READ_WRITE || flags == WRITE_READ) {
-		if (prev_op == WRITE) {
-			fflush(f);
-		}
-		prev_op = READ;
-	}
-
-	uint64_t read = 0;
-	_lock_file(f);
-	while (read < p_length) {
-		const int c = _getc_nolock(f);
-		if (c == EOF) {
-			break;
-		}
-		if (c == '\r' || c == '\n' || c == '\0') {
-			ungetc(c, f);
-			break;
-		}
-		p_dst[read++] = c;
-	}
-	_unlock_file(f);
+	check_errors();
 
 	return read;
 }

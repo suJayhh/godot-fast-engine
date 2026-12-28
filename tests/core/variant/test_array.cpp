@@ -373,59 +373,6 @@ TEST_CASE("[Array] push_front(), pop_front(), pop_back()") {
 	CHECK(arr.size() == 2);
 }
 
-TEST_CASE("[Array] Using both ends as a queue") {
-	Array arr;
-	Array copy;
-	Array expected_copy;
-	int first = 0; // The elements are always consecutive numbers.
-	int last = 0;
-
-	const auto check_elements = [](const Array &p_array, int p_first, int p_last) {
-		if (p_array.size() != p_last - p_first) {
-			return false;
-		}
-		for (int i = 0; i < p_array.size(); i++) {
-			if (p_array[i] != Variant(String::num_int64(p_first + i))) {
-				return false;
-			}
-		}
-		return true;
-	};
-
-	bool all_equal = true;
-	for (int step = 0; step < 2000; step++) {
-		// Grows and shrinks repeatedly, also with uneven amounts at each end.
-		const bool grow = (step / 150) % 2 == 0;
-		if (grow || first == last) {
-			if (step % 3 == 0) {
-				arr.push_front(String::num_int64(--first));
-			} else {
-				arr.push_back(String::num_int64(last++));
-			}
-		} else {
-			if (step % 5 == 0) {
-				all_equal = all_equal && arr.pop_back() == Variant(String::num_int64(--last));
-			} else if (step % 5 == 1) {
-				arr.remove_at(0);
-				first++;
-			} else {
-				all_equal = all_equal && arr.pop_front() == Variant(String::num_int64(first++));
-			}
-		}
-		if (step % 70 == 0) {
-			copy = arr.duplicate();
-			expected_copy = arr.slice(0);
-		}
-		if (step % 200 == 0) {
-			arr.resize(arr.size() + 10);
-			arr.resize(arr.size() - 10);
-		}
-		all_equal = all_equal && check_elements(arr, first, last) && copy == expected_copy;
-	}
-	CHECK(all_equal);
-	CHECK(arr.size() > 0);
-}
-
 TEST_CASE("[Array] pop_at()") {
 	ErrorDetector ed;
 

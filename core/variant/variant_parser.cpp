@@ -64,63 +64,6 @@ Span<char32_t> VariantParser::Stream::get_plain_string_chars() {
 	return Span<char32_t>(readahead_buffer + from, readahead_pointer - from);
 }
 
-bool VariantParser::Stream::get_buffered_number(bool &r_is_float, int64_t &r_int, double &r_float) {
-	if (saved) {
-		return false;
-	}
-
-	const char32_t *from = readahead_buffer + readahead_pointer;
-	const char32_t *end = readahead_buffer + readahead_filled;
-	while (from < end && *from == ' ') {
-		from++;
-	}
-
-	const char32_t *to = from;
-	const auto skip_digits = [&]() {
-		const char32_t *first = to;
-		while (to < end && is_digit(*to)) {
-			to++;
-		}
-		return to > first;
-	};
-
-	r_is_float = false;
-	if (to < end && *to == '-') {
-		to++;
-	}
-	if (!skip_digits()) {
-		return false;
-	}
-	if (to < end && *to == '.') {
-		to++;
-		skip_digits();
-		r_is_float = true;
-	}
-	if (to < end && (*to == 'e' || *to == 'E')) {
-		to++;
-		if (to < end && (*to == '-' || *to == '+')) {
-			to++;
-		}
-		if (!skip_digits()) {
-			return false;
-		}
-		r_is_float = true;
-	}
-
-	// The next character must be there to know that the number ends here, and to stop the conversion.
-	if (to == end || (*to != ',' && *to != ')' && *to != ' ' && *to != '\n' && *to != '\r')) {
-		return false;
-	}
-
-	if (r_is_float) {
-		r_float = String::to_float(from);
-	} else {
-		r_int = String::to_int(from, to - from);
-	}
-	readahead_pointer = to - readahead_buffer;
-	return true;
-}
-
 bool VariantParser::StreamFile::is_utf8() const {
 	return true;
 }
@@ -644,15 +587,6 @@ Error VariantParser::_parse_construct(Stream *p_stream, Vector<T> &r_construct, 
 				r_err_str = "Expected ',' or ')' in constructor";
 				return ERR_PARSE_ERROR;
 			}
-		}
-
-		bool is_float;
-		int64_t int_number;
-		double float_number;
-		if (p_stream->get_buffered_number(is_float, int_number, float_number)) {
-			r_construct.push_back(is_float ? T(float_number) : T(int_number));
-			first = false;
-			continue;
 		}
 		get_token(p_stream, token, line, r_err_str);
 

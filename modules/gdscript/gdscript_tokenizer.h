@@ -173,11 +173,11 @@ public:
 		int end_line = 1;
 		int end_column = 1;
 		CursorPlace cursor_place = CURSOR_NONE;
-		String source; // Only set for identifiers and annotations.
+		String source;
 
 		const char *get_name() const;
 		String get_debug_name() const;
-		static bool can_precede_bin_op(Type p_type);
+		bool can_precede_bin_op() const;
 		bool is_identifier() const;
 		bool is_node_name() const;
 		StringName get_identifier() const { return literal; }
@@ -246,7 +246,7 @@ class GDScriptTokenizerText : public GDScriptTokenizer {
 	bool multiline_mode = false;
 	List<Token> error_stack;
 	bool pending_newline = false;
-	Token::Type last_token_type = Token::EMPTY;
+	Token last_token;
 	Token last_newline;
 	int pending_indents = 0;
 	List<int> indent_stack;
@@ -284,7 +284,7 @@ class GDScriptTokenizerText : public GDScriptTokenizer {
 	Token make_paren_error(char32_t p_paren);
 	Token make_token(Token::Type p_type);
 	Token make_literal(const Variant &p_literal);
-	Token make_identifier(const String &p_identifier);
+	Token make_identifier(const StringName &p_identifier);
 	Token check_vcs_marker(char32_t p_test, Token::Type p_double_type);
 	void push_paren(char32_t p_char);
 	bool pop_paren(char32_t p_expected);

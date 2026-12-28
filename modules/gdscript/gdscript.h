@@ -36,7 +36,6 @@
 #include "core/debugger/script_debugger.h"
 #include "core/doc_data.h"
 #include "core/object/script_language.h"
-#include "core/os/spin_lock.h"
 #include "core/templates/rb_set.h"
 
 #include <atomic>
@@ -137,9 +136,7 @@ public:
 
 		GDScriptFunction *ptr = nullptr;
 		GDScript *script = nullptr;
-		// Position in the list of the script. `previous` is what points to this one, or null if it isn't in the list.
-		UpdatableFuncPtr **previous = nullptr;
-		UpdatableFuncPtr *next = nullptr;
+		List<UpdatableFuncPtr *>::Element *list_element = nullptr;
 
 	public:
 		GDScriptFunction *operator->() const { return ptr; }
@@ -150,9 +147,9 @@ public:
 	};
 
 private:
-	// The pointers to update are linked to each other. It's only locked for a moment, except when reloading.
-	UpdatableFuncPtr *func_ptrs_to_update = nullptr;
-	SpinLock func_ptrs_to_update_lock;
+	// List is used here because a ptr to elements are stored, so the memory locations need to be stable
+	List<UpdatableFuncPtr *> func_ptrs_to_update;
+	Mutex func_ptrs_to_update_mutex;
 
 	void _recurse_replace_function_ptrs(const HashMap<GDScriptFunction *, GDScriptFunction *> &p_replacements) const;
 
@@ -411,11 +408,6 @@ public:
 	String to_string(bool *r_valid);
 
 	virtual Ref<Script> get_script() const;
-
-	virtual bool use_layout_id() const { return script->_use_layout(); }
-
-	// Whether the script of an object is the given one or inherits from it, which can be in any language.
-	static bool has_script(const Object *p_object, const Script *p_script);
 
 	virtual ScriptLanguage *get_language();
 

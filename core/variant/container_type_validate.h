@@ -52,19 +52,6 @@ struct ValidatedVariant {
 };
 
 struct ContainerTypeValidate {
-private:
-	// The last script version (see `ScriptInstance::layout_id`) that was found to inherit from the requested one, since most
-	// of the elements usually have the same script. Many threads can use it at once. Copies start over.
-	struct ValidLayout {
-		std::atomic<uint64_t> id = 0;
-
-		ValidLayout() {}
-		ValidLayout(const ValidLayout &p_other) {}
-		void operator=(const ValidLayout &p_other) { id.store(0, std::memory_order_relaxed); }
-	};
-	mutable ValidLayout valid_layout;
-
-public:
 	Variant::Type type = Variant::NIL;
 	StringName class_name;
 	Ref<Script> script;
@@ -146,14 +133,6 @@ private:
 			return true; // All good, no script requested.
 		}
 
-#ifndef DEBUG_ENABLED // It can only be skipped if getting the script doesn't have any checks.
-		const ScriptInstance *script_instance = object->get_script_instance();
-		const uint64_t *layout_id = script_instance ? script_instance->get_layout_id_ptr() : nullptr;
-		if (layout_id && *layout_id == valid_layout.id.load(std::memory_order_relaxed)) {
-			return true;
-		}
-#endif
-
 		Ref<Script> other_script = object->get_script();
 
 		// Check base script..
@@ -172,12 +151,6 @@ private:
 			}
 		}
 
-#ifndef DEBUG_ENABLED
-		if (layout_id && script_instance->use_layout_id()) {
-			valid_layout.id.store(*layout_id, std::memory_order_relaxed);
-		}
-#endif
-
 		return true;
 	}
 
@@ -189,9 +162,6 @@ public:
 	_FORCE_INLINE_ bool validate(ValidatedVariant &inout_variant, const char *p_operation = "use") const {
 		if (likely(type == Variant::NIL || (type == inout_variant.variant->get_type() && type != Variant::OBJECT))) {
 			return true;
-		}
-		if (type == inout_variant.variant->get_type()) {
-			return _internal_validate_object(*inout_variant.variant, p_operation, true);
 		}
 		inout_variant.converted = *inout_variant.variant;
 		inout_variant.variant = &inout_variant.converted;

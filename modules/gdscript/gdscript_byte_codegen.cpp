@@ -640,10 +640,6 @@ void GDScriptByteCodeGenerator::write_type_adjust(const Address &p_target, Varia
 
 void GDScriptByteCodeGenerator::write_unary_operator(const Address &p_target, Variant::Operator p_operator, const Address &p_left_operand) {
 	if (HAS_BUILTIN_TYPE(p_left_operand)) {
-		if (write_fast_operator(p_target, p_operator, p_left_operand, Address())) {
-			return;
-		}
-
 		// Gather specific operator.
 		Variant::ValidatedOperatorEvaluator op_func = Variant::get_validated_operator_evaluator(p_operator, p_left_operand.type.builtin_type, Variant::NIL);
 
@@ -666,7 +662,6 @@ void GDScriptByteCodeGenerator::write_unary_operator(const Address &p_target, Va
 	append(p_operator);
 	append(0); // Signature storage.
 	append(0); // Return type storage.
-	append(0); // Specialization count storage.
 	constexpr int _pointer_size = sizeof(Variant::ValidatedOperatorEvaluator) / sizeof(*(opcodes.ptr()));
 	for (int i = 0; i < _pointer_size; i++) {
 		append(0); // Space for function pointer.
@@ -694,16 +689,7 @@ bool GDScriptByteCodeGenerator::write_fast_operator(const Address &p_target, Var
 	};
 	// clang-format on
 
-	static constexpr Definition concatenation = { Variant::OP_ADD, Variant::STRING, Variant::STRING, GDScriptFunction::OPCODE_OPERATOR_FAST_ADD_STRING_STRING, false };
-	// Temporaries are only used once when they're an operand, so the result can take their memory.
-	static constexpr Definition append_to_temporary = { Variant::OP_ADD, Variant::STRING, Variant::STRING, GDScriptFunction::OPCODE_OPERATOR_FAST_APPEND_STRING, false };
-
-	Span<Definition> candidates(definitions);
-	if (p_operator == Variant::OP_ADD && p_left_operand.type.builtin_type == Variant::STRING) {
-		candidates = Span<Definition>(p_left_operand.mode == Address::TEMPORARY ? &append_to_temporary : &concatenation, 1);
-	}
-
-	for (const Definition &definition : candidates) {
+	for (const Definition &definition : definitions) {
 		if (definition.op != p_operator || definition.left != p_left_operand.type.builtin_type || definition.right != p_right_operand.type.builtin_type) {
 			continue;
 		}
@@ -803,7 +789,6 @@ void GDScriptByteCodeGenerator::write_binary_operator(const Address &p_target, V
 	append(p_operator);
 	append(0); // Signature storage.
 	append(0); // Return type storage.
-	append(0); // Specialization count storage.
 	constexpr int _pointer_size = sizeof(Variant::ValidatedOperatorEvaluator) / sizeof(*(opcodes.ptr()));
 	for (int i = 0; i < _pointer_size; i++) {
 		append(0); // Space for function pointer.
@@ -930,8 +915,12 @@ void GDScriptByteCodeGenerator::write_start_ternary(const Address &p_target) {
 	ternary_result.push_back(p_target);
 }
 
-void GDScriptByteCodeGenerator::write_ternary_condition(const Vector<int> &p_condition_jumps) {
-	ternary_jump_fail_pos.push_back(p_condition_jumps); // Will be patched.
+void GDScriptByteCodeGenerator::write_ternary_condition(const Address &p_condition) {
+	fuse_with_jump(p_condition, false);
+	append_opcode(GDScriptFunction::OPCODE_JUMP_IF_NOT);
+	append(p_condition);
+	ternary_jump_fail_pos.push_back(opcodes.size());
+	append(0); // Jump target, will be patched.
 }
 
 void GDScriptByteCodeGenerator::write_ternary_true_expr(const Address &p_expr) {
@@ -943,7 +932,7 @@ void GDScriptByteCodeGenerator::write_ternary_true_expr(const Address &p_expr) {
 	ternary_jump_skip_pos.push_back(opcodes.size());
 	append(0);
 	// Fail must jump here.
-	patch_condition_jumps(ternary_jump_fail_pos.back()->get());
+	patch_jump(ternary_jump_fail_pos.back()->get());
 	ternary_jump_fail_pos.pop_back();
 }
 
@@ -981,73 +970,10 @@ static GDScriptFunction::Opcode _get_packed_array_opcode(Variant::Type p_type, P
 		break;
 		GDSCRIPT_FAST_PACKED_ARRAYS(CASE_PACKED_ARRAY)
 #undef CASE_PACKED_ARRAY
-		case Variant::ARRAY:
-			switch (p_access) {
-				case PACKED_ARRAY_GET:
-					return GDScriptFunction::OPCODE_GET_INDEXED_FAST_ARRAY;
-				case PACKED_ARRAY_SET:
-					return GDScriptFunction::OPCODE_SET_INDEXED_FAST_ARRAY;
-				case PACKED_ARRAY_SIZE:
-					break;
-			}
-			break;
 		default:
 			break;
 	}
 	return p_fallback;
-}
-
-// The position in "xyzwrgba" of the name of a member, or -1 if it isn't one of those.
-static int _get_component_position(const StringName &p_member) {
-	const String member = p_member;
-	if (member.length() == 1) {
-		const char *names = "xyzwrgba";
-		for (int i = 0; names[i]; i++) {
-			if (member[0] == (char32_t)names[i]) {
-				return i;
-			}
-		}
-	}
-	return -1;
-}
-
-// The position of a member in the types which are just some numbers of the same type, or -1 if it isn't one of those.
-static int _get_component_position(Variant::Type p_type, const StringName &p_member, bool &r_is_integer) {
-	int count = 0;
-	bool is_color = false;
-	r_is_integer = false;
-	switch (p_type) {
-		case Variant::VECTOR2I:
-			r_is_integer = true;
-			[[fallthrough]];
-		case Variant::VECTOR2:
-			count = 2;
-			break;
-		case Variant::VECTOR3I:
-			r_is_integer = true;
-			[[fallthrough]];
-		case Variant::VECTOR3:
-			count = 3;
-			break;
-		case Variant::VECTOR4I:
-			r_is_integer = true;
-			[[fallthrough]];
-		case Variant::VECTOR4:
-		case Variant::QUATERNION:
-			count = 4;
-			break;
-		case Variant::COLOR:
-			if constexpr (std::is_same_v<real_t, float>) {
-				count = 4;
-				is_color = true;
-			}
-			break;
-		default:
-			break;
-	}
-
-	const int position = _get_component_position(p_member) - (is_color ? 4 : 0);
-	return position < count ? MAX(position, -1) : -1;
 }
 
 void GDScriptByteCodeGenerator::write_set(const Address &p_target, const Address &p_index, const Address &p_source) {
@@ -1109,16 +1035,6 @@ void GDScriptByteCodeGenerator::write_get(const Address &p_target, const Address
 void GDScriptByteCodeGenerator::write_set_named(const Address &p_target, const StringName &p_name, const Address &p_source) {
 	if (HAS_BUILTIN_TYPE(p_target) && Variant::get_member_validated_setter(p_target.type.builtin_type, p_name) &&
 			IS_BUILTIN_TYPE(p_source, Variant::get_member_type(p_target.type.builtin_type, p_name))) {
-		bool is_integer;
-		const int component = _get_component_position(p_target.type.builtin_type, p_name, is_integer);
-		if (component >= 0) {
-			append_opcode(is_integer ? GDScriptFunction::OPCODE_SET_COMPONENT_INT32 : GDScriptFunction::OPCODE_SET_COMPONENT_REAL);
-			append(p_target);
-			append(p_source);
-			append(component);
-			return;
-		}
-
 		Variant::ValidatedSetter setter = Variant::get_member_validated_setter(p_target.type.builtin_type, p_name);
 		append_opcode(GDScriptFunction::OPCODE_SET_NAMED_VALIDATED);
 		append(p_target);
@@ -1134,21 +1050,10 @@ void GDScriptByteCodeGenerator::write_set_named(const Address &p_target, const S
 	append(p_source);
 	append(p_name);
 	append(inline_cache_count++);
-	append(_get_component_position(p_name));
 }
 
 void GDScriptByteCodeGenerator::write_get_named(const Address &p_target, const StringName &p_name, const Address &p_source) {
 	if (HAS_BUILTIN_TYPE(p_source) && Variant::get_member_validated_getter(p_source.type.builtin_type, p_name)) {
-		bool is_integer;
-		const int component = _get_component_position(p_source.type.builtin_type, p_name, is_integer);
-		if (component >= 0) {
-			append_opcode(is_integer ? GDScriptFunction::OPCODE_GET_COMPONENT_INT32 : GDScriptFunction::OPCODE_GET_COMPONENT_REAL);
-			append(p_source);
-			append(p_target);
-			append(component);
-			return;
-		}
-
 		Variant::ValidatedGetter getter = Variant::get_member_validated_getter(p_source.type.builtin_type, p_name);
 		append_opcode(GDScriptFunction::OPCODE_GET_NAMED_VALIDATED);
 		append(p_source);
@@ -1164,7 +1069,6 @@ void GDScriptByteCodeGenerator::write_get_named(const Address &p_target, const S
 	append(p_target);
 	append(p_name);
 	append(inline_cache_count++);
-	append(_get_component_position(p_name));
 }
 
 void GDScriptByteCodeGenerator::write_set_member(const Address &p_value, const StringName &p_name) {
@@ -1961,28 +1865,12 @@ void GDScriptByteCodeGenerator::write_await(const Address &p_target, const Addre
 	append(p_target);
 }
 
-void GDScriptByteCodeGenerator::write_condition_jump(const Address &p_condition, bool p_jump_if, Vector<int> &r_jumps) {
-	fuse_with_jump(p_condition, p_jump_if);
-	append_opcode(p_jump_if ? GDScriptFunction::OPCODE_JUMP_IF : GDScriptFunction::OPCODE_JUMP_IF_NOT);
-	append(p_condition);
-	r_jumps.push_back(opcodes.size());
-	append(0); // Jump destination, will be patched.
-}
-
-void GDScriptByteCodeGenerator::patch_condition_jumps(const Vector<int> &p_jumps) {
-	for (int jump : p_jumps) {
-		patch_jump(jump);
-	}
-}
-
 void GDScriptByteCodeGenerator::write_if(const Address &p_condition) {
-	Vector<int> jumps;
-	write_condition_jump(p_condition, false, jumps);
-	write_if(jumps);
-}
-
-void GDScriptByteCodeGenerator::write_if(const Vector<int> &p_condition_jumps) {
-	if_jmp_addrs.push_back(p_condition_jumps); // Will be patched.
+	fuse_with_jump(p_condition, false);
+	append_opcode(GDScriptFunction::OPCODE_JUMP_IF_NOT);
+	append(p_condition);
+	if_jmp_addrs.push_back(opcodes.size());
+	append(0); // Jump destination, will be patched.
 }
 
 void GDScriptByteCodeGenerator::write_else() {
@@ -1990,25 +1878,25 @@ void GDScriptByteCodeGenerator::write_else() {
 	int else_jmp_addr = opcodes.size();
 	append(0); // Jump destination, will be patched.
 
-	patch_condition_jumps(if_jmp_addrs.back()->get());
+	patch_jump(if_jmp_addrs.back()->get());
 	if_jmp_addrs.pop_back();
-	if_jmp_addrs.push_back({ else_jmp_addr });
+	if_jmp_addrs.push_back(else_jmp_addr);
 }
 
 void GDScriptByteCodeGenerator::write_endif() {
-	patch_condition_jumps(if_jmp_addrs.back()->get());
+	patch_jump(if_jmp_addrs.back()->get());
 	if_jmp_addrs.pop_back();
 }
 
 void GDScriptByteCodeGenerator::write_jump_if_shared(const Address &p_value) {
 	append_opcode(GDScriptFunction::OPCODE_JUMP_IF_SHARED);
 	append(p_value);
-	if_jmp_addrs.push_back({ int(opcodes.size()) });
+	if_jmp_addrs.push_back(opcodes.size());
 	append(0); // Jump destination, will be patched.
 }
 
 void GDScriptByteCodeGenerator::write_end_jump_if_shared() {
-	patch_condition_jumps(if_jmp_addrs.back()->get());
+	patch_jump(if_jmp_addrs.back()->get());
 	if_jmp_addrs.pop_back();
 }
 
@@ -2257,8 +2145,13 @@ void GDScriptByteCodeGenerator::start_while_condition() {
 	continue_addrs.push_back(opcodes.size());
 }
 
-void GDScriptByteCodeGenerator::write_while(const Vector<int> &p_condition_jumps) {
-	while_jmp_addrs.push_back(p_condition_jumps); // They go to the end of the loop, will be patched.
+void GDScriptByteCodeGenerator::write_while(const Address &p_condition) {
+	// Condition check.
+	fuse_with_jump(p_condition, false);
+	append_opcode(GDScriptFunction::OPCODE_JUMP_IF_NOT);
+	append(p_condition);
+	while_jmp_addrs.push_back(opcodes.size());
+	append(0); // End of loop address, will be patched.
 }
 
 void GDScriptByteCodeGenerator::write_endwhile() {
@@ -2268,7 +2161,7 @@ void GDScriptByteCodeGenerator::write_endwhile() {
 	continue_addrs.pop_back();
 
 	// Patch end jump.
-	patch_condition_jumps(while_jmp_addrs.back()->get());
+	patch_jump(while_jmp_addrs.back()->get());
 	while_jmp_addrs.pop_back();
 
 	// Patch break statements.

@@ -45,8 +45,6 @@ struct ArrayPrivate;
 struct ContainerType;
 
 class Array {
-	friend class ArrayInternal;
-
 	mutable ArrayPrivate *_p;
 	void _ref(const Array &p_from) const;
 	void _unref() const;

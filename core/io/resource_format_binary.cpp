@@ -101,61 +101,6 @@ enum {
 	FORMAT_VERSION_NO_NODEPATH_PROPERTY = 3,
 };
 
-void ResourceLoaderBinary::BufferedReader::_get_buffer_slow(uint8_t *p_dst, uint64_t p_length) {
-	const uint32_t available = buffer_end - buffer_pos;
-	if (available) {
-		memcpy(p_dst, buffer.ptr() + buffer_pos, available);
-		p_dst += available;
-		p_length -= available;
-	}
-	buffer_pos = 0;
-	buffer_end = 0;
-	if (eof) {
-		return;
-	}
-
-	if (p_length >= BUFFER_SIZE) {
-		// Straight to the destination.
-		const uint64_t read = file->get_buffer(p_dst, p_length);
-		eof = read != p_length;
-		file_pos = eof ? file->get_position() : file_pos + p_length;
-		return;
-	}
-
-	if (buffer.is_empty()) {
-		buffer.resize_uninitialized(BUFFER_SIZE);
-	}
-	const uint64_t read = file->get_buffer(buffer.ptr(), BUFFER_SIZE);
-	buffer_end = read > BUFFER_SIZE ? 0 : read; // It's -1 if there was an error.
-	file_pos += buffer_end;
-
-	eof = buffer_end < p_length;
-	buffer_pos = MIN(buffer_end, p_length);
-	memcpy(p_dst, buffer.ptr(), buffer_pos);
-}
-
-void ResourceLoaderBinary::BufferedReader::seek(uint64_t p_position) {
-	eof = false;
-
-	const uint64_t buffer_start = file_pos - buffer_end;
-	if (p_position >= buffer_start && p_position <= file_pos) {
-		buffer_pos = p_position - buffer_start;
-	} else {
-		file->seek(p_position);
-		file_pos = p_position;
-		buffer_pos = 0;
-		buffer_end = 0;
-	}
-}
-
-void ResourceLoaderBinary::BufferedReader::operator=(const Ref<FileAccess> &p_file) {
-	file = p_file;
-	file_pos = file.is_valid() ? file->get_position() : 0;
-	buffer_pos = 0;
-	buffer_end = 0;
-	eof = false;
-}
-
 void ResourceLoaderBinary::_advance_padding(uint32_t p_len) {
 	uint32_t extra = 4 - (p_len % 4);
 	if (extra < 4) {
@@ -165,8 +110,7 @@ void ResourceLoaderBinary::_advance_padding(uint32_t p_len) {
 	}
 }
 
-template <typename Reader>
-static Error read_reals(real_t *dst, Reader &f, size_t count) {
+static Error read_reals(real_t *dst, Ref<FileAccess> &f, size_t count) {
 	if (f->real_is_double) {
 		if constexpr (sizeof(real_t) == 8) {
 			// Ideal case with double-precision
@@ -197,7 +141,15 @@ static Error read_reals(real_t *dst, Reader &f, size_t count) {
 StringName ResourceLoaderBinary::_get_string() {
 	uint32_t id = f->get_32();
 	if (id & 0x80000000) {
-		return _read_string_name(id & 0x7FFFFFFF);
+		uint32_t len = id & 0x7FFFFFFF;
+		if ((int)len > str_buf.size()) {
+			str_buf.resize(len);
+		}
+		if (len == 0) {
+			return StringName();
+		}
+		f->get_buffer((uint8_t *)&str_buf[0], len);
+		return String::utf8(&str_buf[0], len);
 	}
 
 	return string_map[id];
@@ -390,7 +342,7 @@ Error ResourceLoaderBinary::parse_variant(Variant &r_v) {
 
 		} break;
 		case VARIANT_STRING_NAME: {
-			r_v = _read_string_name(f->get_32());
+			r_v = StringName(get_unicode_string());
 		} break;
 
 		case VARIANT_NODE_PATH: {
@@ -521,7 +473,7 @@ Error ResourceLoaderBinary::parse_variant(Variant &r_v) {
 				Variant value;
 				err = parse_variant(value);
 				ERR_FAIL_COND_V_MSG(err, ERR_FILE_CORRUPT, "Error when trying to parse Variant.");
-				d[key] = std::move(value);
+				d[key] = value;
 			}
 			r_v = d;
 		} break;
@@ -531,8 +483,10 @@ Error ResourceLoaderBinary::parse_variant(Variant &r_v) {
 			len &= 0x7FFFFFFF;
 			a.resize(len);
 			for (uint32_t i = 0; i < len; i++) {
-				Error err = parse_variant(a[i]);
+				Variant val;
+				Error err = parse_variant(val);
 				ERR_FAIL_COND_V_MSG(err, ERR_FILE_CORRUPT, "Error when trying to parse Variant.");
+				a[i] = val;
 			}
 			r_v = a;
 
@@ -907,39 +861,16 @@ static String get_ustring(Ref<FileAccess> f) {
 	return String::utf8(&str_buf[0], len);
 }
 
-// The text ends at the first null character, or at the given length.
-const char *ResourceLoaderBinary::_read_utf8(uint32_t p_length) {
-	ERR_FAIL_COND_V(p_length > INT32_MAX, "");
-	if (p_length >= str_buf.size()) {
-		str_buf.resize_uninitialized(p_length + 1);
-	}
-	f->get_buffer((uint8_t *)str_buf.ptr(), p_length);
-	str_buf[p_length] = 0;
-	return str_buf.ptr();
-}
-
-StringName ResourceLoaderBinary::_read_string_name(uint32_t p_length) {
-	if (p_length == 0) {
-		return StringName();
-	}
-	ERR_FAIL_COND_V(p_length > INT32_MAX, StringName());
-
-	const char *utf8 = _read_utf8(p_length);
-
-	// Most names are already in use, so there's no need for another string.
-	uint8_t all_bits = 0;
-	for (uint32_t i = 0; i < p_length; i++) {
-		all_bits |= uint8_t(utf8[i]);
-	}
-	return all_bits < 0x80 ? StringName(utf8) : StringName(String::utf8(utf8, p_length));
-}
-
 String ResourceLoaderBinary::get_unicode_string() {
-	const uint32_t len = f->get_32();
+	int len = f->get_32();
+	if (len > str_buf.size()) {
+		str_buf.resize(len);
+	}
 	if (len == 0) {
 		return String();
 	}
-	return String::utf8(_read_utf8(len), len);
+	f->get_buffer((uint8_t *)&str_buf[0], len);
+	return String::utf8(&str_buf[0], len);
 }
 
 void ResourceLoaderBinary::get_classes_used(Ref<FileAccess> p_f, HashSet<StringName> *p_classes) {
@@ -949,9 +880,9 @@ void ResourceLoaderBinary::get_classes_used(Ref<FileAccess> p_f, HashSet<StringN
 	}
 
 	for (const IntResource &res : internal_resources) {
-		f->seek(res.offset);
+		p_f->seek(res.offset);
 		String t = get_unicode_string();
-		if (!f->eof_reached() && t != String() && ClassDB::class_exists(t)) {
+		if (!p_f->get_error() && t != String() && ClassDB::class_exists(t)) {
 			p_classes->insert(t);
 		}
 	}
@@ -991,19 +922,19 @@ void ResourceLoaderBinary::get_dependencies(Ref<FileAccess> p_f, List<String> *p
 void ResourceLoaderBinary::open(Ref<FileAccess> p_f, bool p_no_resources, bool p_keep_uuid_paths) {
 	error = OK;
 
-	Ref<FileAccess> file = p_f;
+	f = p_f;
 	uint8_t header[4];
-	file->get_buffer(header, 4);
+	f->get_buffer(header, 4);
 	if (header[0] == 'R' && header[1] == 'S' && header[2] == 'C' && header[3] == 'C') {
 		// Compressed.
 		Ref<FileAccessCompressed> fac;
 		fac.instantiate();
-		error = fac->open_after_magic(file);
+		error = fac->open_after_magic(f);
 		if (error != OK) {
 			f.unref();
 			ERR_FAIL_MSG(vformat("Failed to open binary resource file: '%s'.", local_path));
 		}
-		file = fac;
+		f = fac;
 
 	} else if (header[0] != 'R' || header[1] != 'S' || header[2] != 'R' || header[3] != 'C') {
 		// Not normal.
@@ -1012,7 +943,6 @@ void ResourceLoaderBinary::open(Ref<FileAccess> p_f, bool p_no_resources, bool p
 		ERR_FAIL_MSG(vformat("Unrecognized binary resource file: '%s'.", local_path));
 	}
 
-	f = file;
 	bool big_endian = f->get_32();
 	bool use_real64 = f->get_32();
 
@@ -1071,7 +1001,8 @@ void ResourceLoaderBinary::open(Ref<FileAccess> p_f, bool p_no_resources, bool p
 	uint32_t string_table_size = f->get_32();
 	string_map.resize(string_table_size);
 	for (uint32_t i = 0; i < string_table_size; i++) {
-		string_map.write[i] = _read_string_name(f->get_32());
+		StringName s = get_unicode_string();
+		string_map.write[i] = s;
 	}
 
 	print_bl("strings: " + itos(string_table_size));
@@ -1125,19 +1056,19 @@ void ResourceLoaderBinary::open(Ref<FileAccess> p_f, bool p_no_resources, bool p
 String ResourceLoaderBinary::recognize(Ref<FileAccess> p_f) {
 	error = OK;
 
-	Ref<FileAccess> file = p_f;
+	f = p_f;
 	uint8_t header[4];
-	file->get_buffer(header, 4);
+	f->get_buffer(header, 4);
 	if (header[0] == 'R' && header[1] == 'S' && header[2] == 'C' && header[3] == 'C') {
 		// Compressed.
 		Ref<FileAccessCompressed> fac;
 		fac.instantiate();
-		error = fac->open_after_magic(file);
+		error = fac->open_after_magic(f);
 		if (error != OK) {
 			f.unref();
 			return "";
 		}
-		file = fac;
+		f = fac;
 
 	} else if (header[0] != 'R' || header[1] != 'S' || header[2] != 'R' || header[3] != 'C') {
 		// Not normal.
@@ -1146,7 +1077,6 @@ String ResourceLoaderBinary::recognize(Ref<FileAccess> p_f) {
 		return "";
 	}
 
-	f = file;
 	bool big_endian = f->get_32();
 	f->get_32(); // use_real64
 
@@ -1167,19 +1097,19 @@ String ResourceLoaderBinary::recognize(Ref<FileAccess> p_f) {
 String ResourceLoaderBinary::recognize_script_class(Ref<FileAccess> p_f) {
 	error = OK;
 
-	Ref<FileAccess> file = p_f;
+	f = p_f;
 	uint8_t header[4];
-	file->get_buffer(header, 4);
+	f->get_buffer(header, 4);
 	if (header[0] == 'R' && header[1] == 'S' && header[2] == 'C' && header[3] == 'C') {
 		// Compressed.
 		Ref<FileAccessCompressed> fac;
 		fac.instantiate();
-		error = fac->open_after_magic(file);
+		error = fac->open_after_magic(f);
 		if (error != OK) {
 			f.unref();
 			return "";
 		}
-		file = fac;
+		f = fac;
 
 	} else if (header[0] != 'R' || header[1] != 'S' || header[2] != 'R' || header[3] != 'C') {
 		// Not normal.
@@ -1188,7 +1118,6 @@ String ResourceLoaderBinary::recognize_script_class(Ref<FileAccess> p_f) {
 		return "";
 	}
 
-	f = file;
 	bool big_endian = f->get_32();
 	f->get_32(); // use_real64
 
@@ -1260,20 +1189,6 @@ Ref<Resource> ResourceFormatLoaderBinary::load(const String &p_path, const Strin
 		return Ref<Resource>();
 	}
 	return loader.resource;
-}
-
-bool ResourceFormatLoaderBinary::recognize_path(const String &p_path, const String &p_for_type) const {
-	// There are a lot of extensions, so don't make a list of the ones for the type just to compare them.
-	if (p_for_type == "GDExtension") {
-		return false;
-	}
-	const StringName type = p_for_type;
-	for (const KeyValue<StringName, StringName> &E : ClassDB::resource_base_extensions) {
-		if (_path_has_extension(p_path, E.key) && (type.is_empty() || ClassDB::is_parent_class(type, E.value) || ClassDB::is_parent_class(E.value, type))) {
-			return true;
-		}
-	}
-	return false;
 }
 
 void ResourceFormatLoaderBinary::get_recognized_extensions_for_type(const String &p_type, List<String> *p_extensions) const {

@@ -714,8 +714,6 @@ WorkerThreadPool::GroupID WorkerThreadPool::_add_group_task(const Callable &p_ca
 	if (p_tasks < 0) {
 		p_tasks = MAX(1u, threads.size());
 	}
-	// Avoid awakening threads that wouldn't have anything to do.
-	p_tasks = MIN(p_tasks, p_elements);
 
 	MutexLock<BinaryMutex> lock(task_mutex);
 

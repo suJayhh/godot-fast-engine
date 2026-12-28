@@ -31,10 +31,8 @@
 #pragma once
 
 #include "core/io/file_access.h"
-#include "core/io/marshalls.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
-#include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
 
 class ResourceLoaderBinary {
@@ -45,81 +43,13 @@ class ResourceLoaderBinary {
 	Ref<Resource> resource;
 	uint32_t ver_format = 0;
 
-	// Resources consist of lots of small numbers, so read the file in larger blocks.
-	class BufferedReader {
-		static constexpr uint32_t BUFFER_SIZE = 16384;
-
-		Ref<FileAccess> file;
-		LocalVector<uint8_t> buffer;
-		uint32_t buffer_pos = 0;
-		uint32_t buffer_end = 0;
-		uint64_t file_pos = 0; // Where the file is, which is after the buffer.
-		bool eof = false;
-		bool big_endian = false;
-
-		void _get_buffer_slow(uint8_t *p_dst, uint64_t p_length);
-
-		template <typename T>
-		_FORCE_INLINE_ T _get() {
-			T data = 0;
-			get_buffer(reinterpret_cast<uint8_t *>(&data), sizeof(T));
-			return data;
-		}
-
-	public:
-		bool real_is_double = false;
-
-		_FORCE_INLINE_ void get_buffer(uint8_t *p_dst, uint64_t p_length) {
-			if (likely(p_length <= buffer_end - buffer_pos)) {
-				memcpy(p_dst, buffer.ptr() + buffer_pos, p_length);
-				buffer_pos += p_length;
-			} else {
-				_get_buffer_slow(p_dst, p_length);
-			}
-		}
-
-		_FORCE_INLINE_ uint8_t get_8() { return _get<uint8_t>(); }
-		_FORCE_INLINE_ uint16_t get_16() {
-			const uint16_t data = _get<uint16_t>();
-			return big_endian ? BSWAP16(data) : data;
-		}
-		_FORCE_INLINE_ uint32_t get_32() {
-			const uint32_t data = _get<uint32_t>();
-			return big_endian ? BSWAP32(data) : data;
-		}
-		_FORCE_INLINE_ uint64_t get_64() {
-			const uint64_t data = _get<uint64_t>();
-			return big_endian ? BSWAP64(data) : data;
-		}
-		_FORCE_INLINE_ float get_float() {
-			MarshallFloat m;
-			m.i = get_32();
-			return m.f;
-		}
-		_FORCE_INLINE_ double get_double() {
-			MarshallDouble m;
-			m.l = get_64();
-			return m.d;
-		}
-		_FORCE_INLINE_ real_t get_real() { return real_is_double ? get_double() : get_float(); }
-
-		void set_big_endian(bool p_big_endian) { big_endian = p_big_endian; }
-		bool eof_reached() const { return eof; }
-		void seek(uint64_t p_position);
-
-		void operator=(const Ref<FileAccess> &p_file);
-		void unref() { *this = Ref<FileAccess>(); }
-
-		BufferedReader *operator->() { return this; }
-	};
-
-	BufferedReader f;
+	Ref<FileAccess> f;
 
 	uint64_t importmd_ofs = 0;
 
 	ResourceUID::ID uid = ResourceUID::INVALID_ID;
 
-	LocalVector<char> str_buf;
+	Vector<char> str_buf;
 	List<Ref<Resource>> resource_cache;
 
 	Vector<StringName> string_map;
@@ -148,8 +78,6 @@ class ResourceLoaderBinary {
 	Vector<IntResource> internal_resources;
 	HashMap<String, Ref<Resource>> internal_index_cache;
 
-	const char *_read_utf8(uint32_t p_length);
-	StringName _read_string_name(uint32_t p_length);
 	String get_unicode_string();
 	void _advance_padding(uint32_t p_len);
 
@@ -183,7 +111,6 @@ class ResourceFormatLoaderBinary : public ResourceFormatLoader {
 
 public:
 	virtual Ref<Resource> load(const String &p_path, const String &p_original_path = "", Error *r_error = nullptr, bool p_use_sub_threads = false, float *r_progress = nullptr, CacheMode p_cache_mode = CACHE_MODE_REUSE) override;
-	virtual bool recognize_path(const String &p_path, const String &p_for_type = String()) const override;
 	virtual void get_recognized_extensions_for_type(const String &p_type, List<String> *p_extensions) const override;
 	virtual void get_recognized_extensions(List<String> *p_extensions) const override;
 	virtual bool handles_type(const String &p_type) const override;

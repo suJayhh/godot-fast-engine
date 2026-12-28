@@ -40,125 +40,18 @@ struct StringName::Table {
 	constexpr static uint32_t TABLE_LEN = 1 << TABLE_BITS;
 	constexpr static uint32_t TABLE_MASK = TABLE_LEN - 1;
 
-	static inline std::atomic<_Data *> table[TABLE_LEN];
+	static inline _Data *table[TABLE_LEN];
 	static inline BinaryMutex mutex;
 	static inline PagedAllocator<_Data> allocator;
-	static inline _Data *freed = nullptr; // Linked by `prev`.
-
-	// Since `find()` doesn't lock, it may be looking at a name while it's freed.
-	// Hence, the memory of freed names is only reused for other names, without constructing them again.
-	static _Data *alloc() {
-		_Data *data = freed;
-		if (data) {
-			freed = data->prev;
-			data->prev = nullptr;
-			return data;
-		}
-		return allocator.alloc();
-	}
-
-	static void free(_Data *p_data) {
-		p_data->name = String();
-		p_data->prev = freed;
-		freed = p_data;
-	}
-
-	template <typename T>
-	static _Data *find(uint32_t p_hash, const T &p_name);
-	template <typename T>
-	static _Data *find_or_create(uint32_t p_hash, const T &p_name, bool p_static);
 };
-
-// Finds an existing name without locking, and references it. Even when it exists, it may not find it if other names are created or
-// freed in the meantime.
-template <typename T>
-StringName::_Data *StringName::Table::find(uint32_t p_hash, const T &p_name) {
-	constexpr int MAX_STEPS = 32; // In case that the list changes all the time.
-
-	_Data *data = table[p_hash & TABLE_MASK].load(std::memory_order_acquire);
-	for (int i = 0; data && i < MAX_STEPS; i++) {
-		if (data->hash.load(std::memory_order_relaxed) == p_hash) {
-			if (data->immortal.load(std::memory_order_acquire)) {
-				if (data->name == p_name) {
-					return data;
-				}
-			} else if (data->refcount.ref()) {
-				// Now it can't be freed anymore, but it may have become another name before that.
-				if (data->hash.load(std::memory_order_relaxed) == p_hash && data->name == p_name) {
-					return data;
-				}
-				const StringName unreference(data);
-				return nullptr;
-			}
-		}
-		data = data->next.load(std::memory_order_acquire);
-	}
-	return nullptr;
-}
-
-template <typename T>
-StringName::_Data *StringName::Table::find_or_create(uint32_t p_hash, const T &p_name, bool p_static) {
-	const uint32_t idx = p_hash & TABLE_MASK;
-
-	MutexLock lock(mutex);
-	_Data *data = table[idx].load(std::memory_order_relaxed);
-	while (data) {
-		// compare hash first
-		if (data->hash.load(std::memory_order_relaxed) == p_hash && data->name == p_name) {
-			break;
-		}
-		data = data->next.load(std::memory_order_relaxed);
-	}
-
-	if (data && data->refcount.ref()) {
-		// exists
-		if (p_static) {
-			data->static_count.increment();
-			data->immortal.store(true, std::memory_order_release);
-		}
-#ifdef DEBUG_ENABLED
-		if (unlikely(debug_stringname)) {
-			data->debug_references++;
-		}
-#endif
-		return data;
-	}
-
-	data = alloc();
-	data->name = p_name;
-	data->hash.store(p_hash, std::memory_order_relaxed);
-	data->node_unique_name = data->name[0] == (char32_t)UNIQUE_NODE_PREFIX[0];
-	data->static_count.set(p_static ? 1 : 0);
-	// `find()` can use it from here on, even though it isn't in the table yet.
-	data->immortal.store(p_static, std::memory_order_release);
-	data->refcount.init();
-	_Data *next = table[idx].load(std::memory_order_relaxed);
-	data->next.store(next, std::memory_order_release);
-
-#ifdef DEBUG_ENABLED
-	if (unlikely(debug_stringname)) {
-		// Keep in memory, force static.
-		data->refcount.ref();
-		data->static_count.increment();
-	}
-#endif
-
-	if (next) {
-		next->prev = data;
-	}
-	table[idx].store(data, std::memory_order_release);
-	return data;
-}
 
 void StringName::setup() {
 	ERR_FAIL_COND(configured);
 	for (uint32_t i = 0; i < Table::TABLE_LEN; i++) {
-		Table::table[i].store(nullptr, std::memory_order_relaxed);
+		Table::table[i] = nullptr;
 	}
 	configured = true;
 }
-
-const String StringName::empty_string;
 
 void StringName::cleanup() {
 	MutexLock lock(Table::mutex);
@@ -167,10 +60,10 @@ void StringName::cleanup() {
 	if (unlikely(debug_stringname)) {
 		Vector<_Data *> data;
 		for (uint32_t i = 0; i < Table::TABLE_LEN; i++) {
-			_Data *d = Table::table[i].load(std::memory_order_relaxed);
+			_Data *d = Table::table[i];
 			while (d) {
 				data.push_back(d);
-				d = d->next.load(std::memory_order_relaxed);
+				d = d->next;
 			}
 		}
 
@@ -194,7 +87,8 @@ void StringName::cleanup() {
 #endif
 	int lost_strings = 0;
 	for (uint32_t i = 0; i < Table::TABLE_LEN; i++) {
-		while (_Data *d = Table::table[i].load(std::memory_order_relaxed)) {
+		while (Table::table[i]) {
+			_Data *d = Table::table[i];
 			// References to immortal names aren't tracked.
 			if (!d->immortal.load(std::memory_order_relaxed) && d->static_count.get() != d->refcount.get()) {
 				lost_strings++;
@@ -204,14 +98,9 @@ void StringName::cleanup() {
 				}
 			}
 
-			Table::table[i].store(d->next.load(std::memory_order_relaxed), std::memory_order_relaxed);
+			Table::table[i] = Table::table[i]->next;
 			Table::allocator.free(d);
 		}
-	}
-	while (Table::freed) {
-		_Data *d = Table::freed;
-		Table::freed = d->prev;
-		Table::allocator.free(d);
 	}
 	if (lost_strings) {
 		print_verbose(vformat("StringName: %d unclaimed string names at exit.", lost_strings));
@@ -228,18 +117,17 @@ void StringName::unref() {
 		if (CoreGlobals::leak_reporting_enabled && _data->static_count.get() > 0) {
 			ERR_PRINT("BUG: Unreferenced static string to 0: " + _data->name);
 		}
-		_Data *next = _data->next.load(std::memory_order_relaxed);
 		if (_data->prev) {
-			_data->prev->next.store(next, std::memory_order_release);
+			_data->prev->next = _data->next;
 		} else {
-			const uint32_t idx = _data->hash.load(std::memory_order_relaxed) & Table::TABLE_MASK;
-			Table::table[idx].store(next, std::memory_order_release);
+			const uint32_t idx = _data->hash & Table::TABLE_MASK;
+			Table::table[idx] = _data->next;
 		}
 
-		if (next) {
-			next->prev = _data->prev;
+		if (_data->next) {
+			_data->next->prev = _data->prev;
 		}
-		Table::free(_data);
+		Table::allocator.free(_data);
 	}
 
 	_data = nullptr;
@@ -291,13 +179,9 @@ int StringName::length() const {
 	return 0;
 }
 
-#ifdef DEBUG_ENABLED
-#define STRING_NAME_FIND_WITHOUT_LOCKING (!p_static && likely(!debug_stringname))
-#else
-#define STRING_NAME_FIND_WITHOUT_LOCKING (!p_static)
-#endif
-
 StringName::StringName(const char *p_name, bool p_static) {
+	_data = nullptr;
+
 	ERR_FAIL_COND(!configured);
 
 	if (!p_name || p_name[0] == 0) {
@@ -305,15 +189,59 @@ StringName::StringName(const char *p_name, bool p_static) {
 	}
 
 	const uint32_t hash = String::hash(p_name);
-	if (STRING_NAME_FIND_WITHOUT_LOCKING) {
-		_data = Table::find(hash, p_name);
+	const uint32_t idx = hash & Table::TABLE_MASK;
+
+	MutexLock lock(Table::mutex);
+	_data = Table::table[idx];
+
+	while (_data) {
+		// compare hash first
+		if (_data->hash == hash && _data->name == p_name) {
+			break;
+		}
+		_data = _data->next;
 	}
-	if (!_data) {
-		_data = Table::find_or_create(hash, p_name, p_static);
+
+	if (_data && _data->refcount.ref()) {
+		// exists
+		if (p_static) {
+			_data->static_count.increment();
+			_data->immortal.store(true, std::memory_order_relaxed);
+		}
+#ifdef DEBUG_ENABLED
+		if (unlikely(debug_stringname)) {
+			_data->debug_references++;
+		}
+#endif
+		return;
 	}
+
+	_data = Table::allocator.alloc();
+	_data->name = p_name;
+	_data->refcount.init();
+	_data->static_count.set(p_static ? 1 : 0);
+	_data->immortal.store(p_static, std::memory_order_relaxed);
+	_data->hash = hash;
+	_data->node_unique_name = _data->name[0] == (char32_t)UNIQUE_NODE_PREFIX[0];
+	_data->next = Table::table[idx];
+	_data->prev = nullptr;
+
+#ifdef DEBUG_ENABLED
+	if (unlikely(debug_stringname)) {
+		// Keep in memory, force static.
+		_data->refcount.ref();
+		_data->static_count.increment();
+	}
+#endif
+	if (Table::table[idx]) {
+		Table::table[idx]->prev = _data;
+	}
+	Table::table[idx] = _data;
 }
 
 StringName::StringName(const String &p_name, bool p_static) {
+	_data = nullptr;
+
 	ERR_FAIL_COND(!configured);
 
 	if (p_name.is_empty()) {
@@ -321,15 +249,58 @@ StringName::StringName(const String &p_name, bool p_static) {
 	}
 
 	const uint32_t hash = p_name.hash();
-	if (STRING_NAME_FIND_WITHOUT_LOCKING) {
-		_data = Table::find(hash, p_name);
+	const uint32_t idx = hash & Table::TABLE_MASK;
+
+	MutexLock lock(Table::mutex);
+	_data = Table::table[idx];
+
+	while (_data) {
+		if (_data->hash == hash && _data->name == p_name) {
+			break;
+		}
+		_data = _data->next;
 	}
-	if (!_data) {
-		_data = Table::find_or_create(hash, p_name, p_static);
+
+	if (_data && _data->refcount.ref()) {
+		// exists
+		if (p_static) {
+			_data->static_count.increment();
+			_data->immortal.store(true, std::memory_order_relaxed);
+		}
+#ifdef DEBUG_ENABLED
+		if (unlikely(debug_stringname)) {
+			_data->debug_references++;
+		}
+#endif
+		return;
 	}
+
+	_data = Table::allocator.alloc();
+	_data->name = p_name;
+	_data->refcount.init();
+	_data->static_count.set(p_static ? 1 : 0);
+	_data->immortal.store(p_static, std::memory_order_relaxed);
+	_data->hash = hash;
+	_data->node_unique_name = _data->name[0] == (char32_t)UNIQUE_NODE_PREFIX[0];
+	_data->next = Table::table[idx];
+	_data->prev = nullptr;
+#ifdef DEBUG_ENABLED
+	if (unlikely(debug_stringname)) {
+		// Keep in memory, force static.
+		_data->refcount.ref();
+		_data->static_count.increment();
+	}
+#endif
+
+	if (Table::table[idx]) {
+		Table::table[idx]->prev = _data;
+	}
+	Table::table[idx] = _data;
 }
 
 StringName::StringName(const Span<char32_t> &p_name) {
+	_data = nullptr;
+
 	ERR_FAIL_COND(!configured);
 
 	if (p_name.is_empty()) {
@@ -337,13 +308,32 @@ StringName::StringName(const Span<char32_t> &p_name) {
 	}
 
 	const uint32_t hash = String::hash(p_name.ptr(), p_name.size());
-	_data = Table::find(hash, p_name);
-	if (!_data) {
-		_data = Table::find_or_create(hash, String::utf32(p_name), false);
-	}
-}
 
-#undef STRING_NAME_FIND_WITHOUT_LOCKING
+	{
+		MutexLock lock(Table::mutex);
+		_data = Table::table[hash & Table::TABLE_MASK];
+
+		while (_data) {
+			if (_data->hash == hash && _data->name == p_name) {
+				break;
+			}
+			_data = _data->next;
+		}
+
+		if (_data && _data->refcount.ref()) {
+			// exists
+#ifdef DEBUG_ENABLED
+			if (unlikely(debug_stringname)) {
+				_data->debug_references++;
+			}
+#endif
+			return;
+		}
+		_data = nullptr;
+	}
+
+	*this = StringName(String::utf32(p_name));
+}
 
 bool operator==(const String &p_name, const StringName &p_string_name) {
 	return p_string_name.operator==(p_name);
