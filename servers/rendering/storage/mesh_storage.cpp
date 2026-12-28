@@ -59,10 +59,9 @@ void RendererMeshStorage::multimesh_allocate_data(RID p_multimesh, int p_instanc
 
 		mmi->_stride = mmi->_vf_size_xform + mmi->_vf_size_color + mmi->_vf_size_data;
 
-		int size_in_floats = p_instances * mmi->_stride;
-		mmi->_data_curr.resize_initialized(size_in_floats);
-		mmi->_data_prev.resize_initialized(size_in_floats);
-		mmi->_data_interpolated.resize_initialized(size_in_floats);
+		if (mmi->interpolated || !mmi->_data_curr.is_empty()) {
+			mmi->allocate_data();
+		}
 	}
 
 	_multimesh_allocate_data(p_multimesh, p_instances, p_transform_format, p_use_colors, p_use_custom_data, p_use_indirect);
@@ -266,6 +265,9 @@ Vector<float> RendererMeshStorage::multimesh_get_buffer(RID p_multimesh) const {
 void RendererMeshStorage::multimesh_set_buffer_interpolated(RID p_multimesh, const Vector<float> &p_buffer, const Vector<float> &p_buffer_prev) {
 	MultiMeshInterpolator *mmi = _multimesh_get_interpolator(p_multimesh);
 	if (mmi) {
+		if (mmi->_data_curr.is_empty()) {
+			mmi->allocate_data();
+		}
 		ERR_FAIL_COND_MSG(p_buffer.size() != mmi->_data_curr.size(), "Buffer for current frame should have " + itos(mmi->_data_curr.size()) + " elements, got " + itos(p_buffer.size()) + " instead.");
 		ERR_FAIL_COND_MSG(p_buffer_prev.size() != mmi->_data_prev.size(), "Buffer for previous frame should have " + itos(mmi->_data_prev.size()) + " elements, got " + itos(p_buffer_prev.size()) + " instead.");
 
@@ -315,6 +317,9 @@ void RendererMeshStorage::multimesh_instance_reset_physics_interpolation(RID p_m
 	MultiMeshInterpolator *mmi = _multimesh_get_interpolator(p_multimesh);
 	if (mmi) {
 		ERR_FAIL_INDEX(p_index, mmi->_num_instances);
+		if (mmi->_data_curr.is_empty()) {
+			return; // Interpolation was never used.
+		}
 
 		float *w = mmi->_data_prev.ptrw();
 		const float *r = mmi->_data_curr.ptr();
