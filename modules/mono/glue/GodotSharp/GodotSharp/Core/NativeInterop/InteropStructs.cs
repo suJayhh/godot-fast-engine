@@ -559,6 +559,10 @@ namespace Godot.NativeInterop
             _data = IntPtr.Zero;
         }
 
+        // Equal names always have the same address.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal readonly IntPtr GetAddress() => _data;
+
         public readonly bool IsAllocated
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

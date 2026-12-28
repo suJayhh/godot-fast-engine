@@ -704,7 +704,7 @@ Vector<T> GLTFAccessor::_decode_raw_numbers(const Ref<GLTFState> &p_gltf_state, 
 	}
 	const int64_t min_raw_byte_size = actual_byte_stride * (raw_vector_count - 1) + bytes_per_vector + raw_read_offset_start;
 	const Span<uint8_t> raw_bytes = raw_buffer_view->get_buffer_view_data_span(p_gltf_state);
-	ERR_FAIL_COND_V_MSG(raw_bytes.size() < min_raw_byte_size, ret_numbers, "glTF import: The buffer view size was smaller than the minimum required size for the accessor. Returning an empty array.");
+	ERR_FAIL_COND_V_MSG((int64_t)raw_bytes.size() < min_raw_byte_size, ret_numbers, "glTF import: The buffer view size was smaller than the minimum required size for the accessor. Returning an empty array.");
 	ret_numbers.resize(raw_number_count);
 	T *ret_write = ret_numbers.ptrw();
 	const uint8_t *raw_pointer = raw_bytes.ptr();

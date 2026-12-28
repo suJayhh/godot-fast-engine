@@ -33,6 +33,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/math/geometry_3d.h"
+#include "core/math/simd_config.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/variant/typed_array.h"
@@ -366,6 +367,260 @@ AABB _compute_aabb_from_points(const Vector3 *p_data, int p_length) {
 	return AABB(min, max - min);
 }
 
+// Copies elements with a known size between arrays that may be interleaved.
+template <size_t SIZE>
+static void _copy_elements(const void *p_src, uint32_t p_src_stride, uint8_t *p_dst, uint32_t p_dst_stride, int p_count) {
+	const uint8_t *src = static_cast<const uint8_t *>(p_src);
+	if (p_src_stride == SIZE && p_dst_stride == SIZE) {
+		memcpy(p_dst, src, SIZE * p_count);
+		return;
+	}
+	for (int i = 0; i < p_count; i++) {
+		memcpy(p_dst, src, SIZE);
+		src += p_src_stride;
+		p_dst += p_dst_stride;
+	}
+}
+
+#ifdef MATH_SSE2
+// The functions below encode four vertices at once. They do the same operations as `Vector3::octahedron_encode()`
+// and `Vector3::octahedron_tangent_encode()` in the same order, the results are exactly the same.
+
+struct SurfaceVector3x4 {
+	__m128 x;
+	__m128 y;
+	__m128 z;
+};
+
+static _FORCE_INLINE_ SurfaceVector3x4 _load_surface_vector3x4(const Vector3 *p_vectors) {
+	const float *src = &p_vectors->x;
+	const __m128 a = _mm_loadu_ps(src); // x0, y0, z0, x1
+	const __m128 b = _mm_loadu_ps(src + 4); // y1, z1, x2, y2
+	const __m128 c = _mm_loadu_ps(src + 8); // z2, x3, y3, z3
+	const __m128 yz01 = _mm_shuffle_ps(a, b, _MM_SHUFFLE(1, 0, 2, 1));
+	const __m128 xy23 = _mm_shuffle_ps(b, c, _MM_SHUFFLE(2, 1, 3, 2));
+	SurfaceVector3x4 ret;
+	ret.x = _mm_shuffle_ps(a, xy23, _MM_SHUFFLE(2, 0, 3, 0));
+	ret.y = _mm_shuffle_ps(yz01, xy23, _MM_SHUFFLE(3, 1, 2, 0));
+	ret.z = _mm_shuffle_ps(yz01, c, _MM_SHUFFLE(3, 0, 3, 1));
+	return ret;
+}
+
+static _FORCE_INLINE_ __m128 _select_x4(__m128 p_mask, __m128 p_true, __m128 p_false) {
+	return _mm_or_ps(_mm_and_ps(p_mask, p_true), _mm_andnot_ps(p_mask, p_false));
+}
+
+static _FORCE_INLINE_ bool _is_finite_x4(const SurfaceVector3x4 &p_v) {
+	// Subtracting a value from itself results in NaN if it's not finite.
+	const __m128 xy = _mm_cmpord_ps(_mm_sub_ps(p_v.x, p_v.x), _mm_sub_ps(p_v.y, p_v.y));
+	const __m128 z = _mm_sub_ps(p_v.z, p_v.z);
+	return _mm_movemask_ps(_mm_and_ps(xy, _mm_cmpord_ps(z, z))) == 0xF;
+}
+
+// Must only be used with finite values.
+static _FORCE_INLINE_ SurfaceVector3x4 _normalize_x4(const SurfaceVector3x4 &p_v) {
+	const __m128 length_squared = _mm_add_ps(_mm_add_ps(_mm_mul_ps(p_v.x, p_v.x), _mm_mul_ps(p_v.y, p_v.y)), _mm_mul_ps(p_v.z, p_v.z));
+	const __m128 is_zero = _mm_cmpeq_ps(length_squared, _mm_setzero_ps());
+	const __m128 length = _mm_sqrt_ps(length_squared);
+	SurfaceVector3x4 ret;
+	ret.x = _mm_andnot_ps(is_zero, _mm_div_ps(p_v.x, length));
+	ret.y = _mm_andnot_ps(is_zero, _mm_div_ps(p_v.y, length));
+	ret.z = _mm_andnot_ps(is_zero, _mm_div_ps(p_v.z, length));
+	return ret;
+}
+
+static _FORCE_INLINE_ void _octahedron_encode_x4(const SurfaceVector3x4 &p_v, __m128 &r_x, __m128 &r_y) {
+	const __m128 zero = _mm_setzero_ps();
+	const __m128 one = _mm_set1_ps(1.0f);
+	const __m128 minus_one = _mm_set1_ps(-1.0f);
+	const __m128 half = _mm_set1_ps(0.5f);
+	const __m128 sign_bit = _mm_set1_ps(-0.0f);
+
+	const __m128 sum = _mm_add_ps(_mm_add_ps(_mm_andnot_ps(sign_bit, p_v.x), _mm_andnot_ps(sign_bit, p_v.y)), _mm_andnot_ps(sign_bit, p_v.z));
+	const __m128 x = _mm_div_ps(p_v.x, sum);
+	const __m128 y = _mm_div_ps(p_v.y, sum);
+	const __m128 z = _mm_div_ps(p_v.z, sum);
+
+	const __m128 folded_x = _mm_mul_ps(_mm_sub_ps(one, _mm_andnot_ps(sign_bit, y)), _select_x4(_mm_cmpge_ps(x, zero), one, minus_one));
+	const __m128 folded_y = _mm_mul_ps(_mm_sub_ps(one, _mm_andnot_ps(sign_bit, x)), _select_x4(_mm_cmpge_ps(y, zero), one, minus_one));
+	const __m128 is_upper = _mm_cmpge_ps(z, zero);
+
+	r_x = _mm_add_ps(_mm_mul_ps(_select_x4(is_upper, x, folded_x), half), half);
+	r_y = _mm_add_ps(_mm_mul_ps(_select_x4(is_upper, y, folded_y), half), half);
+}
+
+// Same as `(uint16_t)CLAMP(value * 65535, 0, 65535)`, with the first value in the lower half.
+static _FORCE_INLINE_ __m128i _pack_unorm16_x4(__m128 p_x, __m128 p_y) {
+	const __m128 zero = _mm_setzero_ps();
+	const __m128 max = _mm_set1_ps(65535.0f);
+	const __m128i x = _mm_cvttps_epi32(_mm_max_ps(zero, _mm_min_ps(max, _mm_mul_ps(p_x, max))));
+	const __m128i y = _mm_cvttps_epi32(_mm_max_ps(zero, _mm_min_ps(max, _mm_mul_ps(p_y, max))));
+	return _mm_or_si128(_mm_and_si128(x, _mm_set1_epi32(0xFFFF)), _mm_slli_epi32(y, 16));
+}
+
+static _FORCE_INLINE_ __m128i _encode_tangents_x4(const SurfaceVector3x4 &p_tangents, __m128 p_signs) {
+	__m128 x;
+	__m128 y;
+	_octahedron_encode_x4(p_tangents, x, y);
+	const __m128 half = _mm_set1_ps(0.5f);
+	y = _mm_max_ps(y, _mm_set1_ps(1.0f / 32767.0f));
+	y = _mm_add_ps(_mm_mul_ps(y, half), half);
+	y = _select_x4(_mm_cmpge_ps(p_signs, _mm_setzero_ps()), y, _mm_sub_ps(_mm_set1_ps(1.0f), y));
+	const __m128i encoded = _pack_unorm16_x4(x, y);
+	// See `_store_tangent()`.
+	return _mm_or_si128(encoded, _mm_cmpeq_epi32(encoded, _mm_set1_epi32((int)0xFFFF0000)));
+}
+
+static _FORCE_INLINE_ uint8_t *_store_x4(__m128i p_values, uint8_t *p_dst, uint32_t p_stride) {
+	uint32_t values[4];
+	_mm_storeu_si128((__m128i *)values, p_values);
+	for (int i = 0; i < 4; i++) {
+		memcpy(p_dst, &values[i], 4);
+		p_dst += p_stride;
+	}
+	return p_dst;
+}
+#endif // MATH_SSE2
+
+static _FORCE_INLINE_ void _store_tangent(const Vector3 &p_tangent, float p_sign, uint8_t *p_dst) {
+	Vector2 res = p_tangent.octahedron_tangent_encode(p_sign);
+	uint16_t vector[2] = {
+		(uint16_t)CLAMP(res.x * 65535, 0, 65535),
+		(uint16_t)CLAMP(res.y * 65535, 0, 65535),
+	};
+
+	if (vector[0] == 0 && vector[1] == 65535) {
+		// (1, 1) and (0, 1) decode to the same value, but (0, 1) messes with our compression detection.
+		// So we sanitize here.
+		vector[0] = 65535;
+	}
+
+	memcpy(p_dst, vector, 4);
+}
+
+static void _encode_normals(const Vector3 *p_normals, uint8_t *p_dst, uint32_t p_stride, int p_count) {
+	int i = 0;
+#ifdef MATH_SSE2
+	for (; i + 4 <= p_count; i += 4) {
+		__m128 x;
+		__m128 y;
+		_octahedron_encode_x4(_load_surface_vector3x4(p_normals + i), x, y);
+		p_dst = _store_x4(_pack_unorm16_x4(x, y), p_dst, p_stride);
+	}
+#endif
+	for (; i < p_count; i++) {
+		Vector2 res = p_normals[i].octahedron_encode();
+		uint16_t vector[2] = {
+			(uint16_t)CLAMP(res.x * 65535, 0, 65535),
+			(uint16_t)CLAMP(res.y * 65535, 0, 65535),
+		};
+
+		memcpy(p_dst, vector, 4);
+		p_dst += p_stride;
+	}
+}
+
+static void _encode_tangents(const float *p_tangents, uint8_t *p_dst, uint32_t p_stride, int p_count) {
+	int i = 0;
+#ifdef MATH_SSE2
+	for (; i + 4 <= p_count; i += 4) {
+		SurfaceVector3x4 tangents;
+		tangents.x = _mm_loadu_ps(p_tangents + i * 4);
+		tangents.y = _mm_loadu_ps(p_tangents + i * 4 + 4);
+		tangents.z = _mm_loadu_ps(p_tangents + i * 4 + 8);
+		__m128 signs = _mm_loadu_ps(p_tangents + i * 4 + 12);
+		_MM_TRANSPOSE4_PS(tangents.x, tangents.y, tangents.z, signs);
+		p_dst = _store_x4(_encode_tangents_x4(tangents, signs), p_dst, p_stride);
+	}
+#endif
+	for (; i < p_count; i++) {
+		_store_tangent(Vector3(p_tangents[i * 4 + 0], p_tangents[i * 4 + 1], p_tangents[i * 4 + 2]), p_tangents[i * 4 + 3], p_dst);
+		p_dst += p_stride;
+	}
+}
+
+// Generates an arbitrary vector that is tangential to the normal.
+// This assumes that the normal is never (0,0,0).
+static _FORCE_INLINE_ void _store_generated_tangent(const Vector3 &p_normal, uint8_t *p_dst) {
+	_store_tangent(Vector3(p_normal.z, -p_normal.x, p_normal.y).cross(p_normal.normalized()).normalized(), 1.0, p_dst);
+}
+
+static void _encode_generated_tangents(const Vector3 *p_normals, uint8_t *p_dst, uint32_t p_stride, int p_count) {
+	int i = 0;
+#ifdef MATH_SSE2
+	const __m128 sign_bit = _mm_set1_ps(-0.0f);
+	for (; i + 4 <= p_count; i += 4) {
+		const SurfaceVector3x4 n = _load_surface_vector3x4(p_normals + i);
+		if (_is_finite_x4(n)) {
+			const SurfaceVector3x4 normalized = _normalize_x4(n);
+			const __m128 minus_x = _mm_xor_ps(n.x, sign_bit);
+			SurfaceVector3x4 tangents;
+			tangents.x = _mm_sub_ps(_mm_mul_ps(minus_x, normalized.z), _mm_mul_ps(n.y, normalized.y));
+			tangents.y = _mm_sub_ps(_mm_mul_ps(n.y, normalized.x), _mm_mul_ps(n.z, normalized.z));
+			tangents.z = _mm_sub_ps(_mm_mul_ps(n.z, normalized.y), _mm_mul_ps(minus_x, normalized.x));
+			if (_is_finite_x4(tangents)) {
+				p_dst = _store_x4(_encode_tangents_x4(_normalize_x4(tangents), _mm_set1_ps(1.0f)), p_dst, p_stride);
+				continue;
+			}
+		}
+		for (int j = i; j < i + 4; j++) {
+			_store_generated_tangent(p_normals[j], p_dst);
+			p_dst += p_stride;
+		}
+	}
+#endif
+	for (; i < p_count; i++) {
+		_store_generated_tangent(p_normals[i], p_dst);
+		p_dst += p_stride;
+	}
+}
+
+static void _encode_colors(const Color *p_colors, uint8_t *p_dst, uint32_t p_stride, int p_count) {
+	for (int i = 0; i < p_count; i++) {
+#ifdef MATH_SSE2
+		// The multiplication needs double precision to give the same results.
+		const __m128 color = _mm_loadu_ps(p_colors[i].components);
+		const __m128d zero = _mm_setzero_pd();
+		const __m128d max = _mm_set1_pd(255.0);
+		const __m128i rg = _mm_cvttpd_epi32(_mm_max_pd(zero, _mm_min_pd(max, _mm_mul_pd(_mm_cvtps_pd(color), max))));
+		const __m128i ba = _mm_cvttpd_epi32(_mm_max_pd(zero, _mm_min_pd(max, _mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(color, color)), max))));
+		const __m128i rgba16 = _mm_packs_epi32(_mm_unpacklo_epi64(rg, ba), _mm_setzero_si128());
+		const int rgba8 = _mm_cvtsi128_si32(_mm_packus_epi16(rgba16, rgba16));
+		memcpy(p_dst, &rgba8, 4);
+#else
+		uint8_t color8[4] = {
+			uint8_t(CLAMP(p_colors[i].r * 255.0, 0.0, 255.0)),
+			uint8_t(CLAMP(p_colors[i].g * 255.0, 0.0, 255.0)),
+			uint8_t(CLAMP(p_colors[i].b * 255.0, 0.0, 255.0)),
+			uint8_t(CLAMP(p_colors[i].a * 255.0, 0.0, 255.0))
+		};
+		memcpy(p_dst, color8, 4);
+#endif
+		p_dst += p_stride;
+	}
+}
+
+static void _encode_indices(const int *p_indices, uint8_t *p_dst, bool p_use_16_bits, int p_count) {
+	if (!p_use_16_bits) {
+		memcpy(p_dst, p_indices, sizeof(uint32_t) * p_count);
+		return;
+	}
+
+	int i = 0;
+#ifdef MATH_SSE2
+	for (; i + 8 <= p_count; i += 8) {
+		// Extend the sign of the lower halves, for them to be kept when packing with signed saturation.
+		const __m128i a = _mm_srai_epi32(_mm_slli_epi32(_mm_loadu_si128((const __m128i *)(p_indices + i)), 16), 16);
+		const __m128i b = _mm_srai_epi32(_mm_slli_epi32(_mm_loadu_si128((const __m128i *)(p_indices + i + 4)), 16), 16);
+		_mm_storeu_si128((__m128i *)(p_dst + i * 2), _mm_packs_epi32(a, b));
+	}
+#endif
+	for (; i < p_count; i++) {
+		uint16_t v = p_indices[i];
+		memcpy(p_dst + i * 2, &v, 2);
+	}
+}
+
 Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint32_t *p_offsets, uint32_t p_vertex_stride, uint32_t p_normal_stride, uint32_t p_attrib_stride, uint32_t p_skin_stride, Vector<uint8_t> &r_vertex_array, Vector<uint8_t> &r_attrib_array, Vector<uint8_t> &r_skin_array, int p_vertex_array_len, Vector<uint8_t> &r_index_array, int p_index_array_len, AABB &r_aabb, Vector<AABB> &r_bone_aabb, Vector4 &r_uv_scale) {
 	uint8_t *vw = r_vertex_array.ptrw();
 	uint8_t *aw = r_attrib_array.ptrw();
@@ -599,10 +854,14 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 							}
 						}
 					} else {
-						for (int i = 0; i < p_vertex_array_len; i++) {
-							float vector[3] = { (float)src[i].x, (float)src[i].y, (float)src[i].z };
+						if constexpr (sizeof(real_t) == sizeof(float)) {
+							_copy_elements<sizeof(float) * 3>(src, sizeof(Vector3), &vw[p_offsets[ai]], p_vertex_stride, p_vertex_array_len);
+						} else {
+							for (int i = 0; i < p_vertex_array_len; i++) {
+								float vector[3] = { (float)src[i].x, (float)src[i].y, (float)src[i].z };
 
-							memcpy(&vw[p_offsets[ai] + i * p_vertex_stride], vector, sizeof(float) * 3);
+								memcpy(&vw[p_offsets[ai] + i * p_vertex_stride], vector, sizeof(float) * 3);
+							}
 						}
 					}
 				}
@@ -617,15 +876,7 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 					ERR_FAIL_COND_V(array.size() != p_vertex_array_len, ERR_INVALID_PARAMETER);
 
 					const Vector3 *src = array.ptr();
-					for (int i = 0; i < p_vertex_array_len; i++) {
-						Vector2 res = src[i].octahedron_encode();
-						uint16_t vector[2] = {
-							(uint16_t)CLAMP(res.x * 65535, 0, 65535),
-							(uint16_t)CLAMP(res.y * 65535, 0, 65535),
-						};
-
-						memcpy(&vw[p_offsets[ai] + i * p_normal_stride], vector, 4);
-					}
+					_encode_normals(src, &vw[p_offsets[ai]], p_normal_stride, p_vertex_array_len);
 				}
 			} break;
 
@@ -640,42 +891,14 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 						ERR_FAIL_COND_V(array.size() != p_vertex_array_len * 4, ERR_INVALID_PARAMETER);
 						const float *src_ptr = array.ptr();
 
-						for (int i = 0; i < p_vertex_array_len; i++) {
-							const Vector3 src(src_ptr[i * 4 + 0], src_ptr[i * 4 + 1], src_ptr[i * 4 + 2]);
-							Vector2 res = src.octahedron_tangent_encode(src_ptr[i * 4 + 3]);
-							uint16_t vector[2] = {
-								(uint16_t)CLAMP(res.x * 65535, 0, 65535),
-								(uint16_t)CLAMP(res.y * 65535, 0, 65535),
-							};
-
-							if (vector[0] == 0 && vector[1] == 65535) {
-								// (1, 1) and (0, 1) decode to the same value, but (0, 1) messes with our compression detection.
-								// So we sanitize here.
-								vector[0] = 65535;
-							}
-
-							memcpy(&vw[p_offsets[ai] + i * p_normal_stride], vector, 4);
-						}
+						_encode_tangents(src_ptr, &vw[p_offsets[ai]], p_normal_stride, p_vertex_array_len);
 					} else if (type == Variant::PACKED_FLOAT64_ARRAY) {
 						Vector<double> array = p_arrays[ai];
 						ERR_FAIL_COND_V(array.size() != p_vertex_array_len * 4, ERR_INVALID_PARAMETER);
 						const double *src_ptr = array.ptr();
 
 						for (int i = 0; i < p_vertex_array_len; i++) {
-							const Vector3 src(src_ptr[i * 4 + 0], src_ptr[i * 4 + 1], src_ptr[i * 4 + 2]);
-							Vector2 res = src.octahedron_tangent_encode(src_ptr[i * 4 + 3]);
-							uint16_t vector[2] = {
-								(uint16_t)CLAMP(res.x * 65535, 0, 65535),
-								(uint16_t)CLAMP(res.y * 65535, 0, 65535),
-							};
-
-							if (vector[0] == 0 && vector[1] == 65535) {
-								// (1, 1) and (0, 1) decode to the same value, but (0, 1) messes with our compression detection.
-								// So we sanitize here.
-								vector[0] = 65535;
-							}
-
-							memcpy(&vw[p_offsets[ai] + i * p_normal_stride], vector, 4);
+							_store_tangent(Vector3(src_ptr[i * 4 + 0], src_ptr[i * 4 + 1], src_ptr[i * 4 + 2]), src_ptr[i * 4 + 3], &vw[p_offsets[ai] + i * p_normal_stride]);
 						}
 					} else { // No tangent array.
 						ERR_FAIL_COND_V(p_arrays[RSE::ARRAY_NORMAL].get_type() != Variant::PACKED_VECTOR3_ARRAY, ERR_INVALID_PARAMETER);
@@ -684,24 +907,7 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 						ERR_FAIL_COND_V(normal_array.size() != p_vertex_array_len, ERR_INVALID_PARAMETER);
 						const Vector3 *normal_src = normal_array.ptr();
 						// Set data for tangent.
-						for (int i = 0; i < p_vertex_array_len; i++) {
-							// Generate an arbitrary vector that is tangential to normal.
-							// This assumes that the normal is never (0,0,0).
-							Vector3 tan = Vector3(normal_src[i].z, -normal_src[i].x, normal_src[i].y).cross(normal_src[i].normalized()).normalized();
-							Vector2 res = tan.octahedron_tangent_encode(1.0);
-							uint16_t vector[2] = {
-								(uint16_t)CLAMP(res.x * 65535, 0, 65535),
-								(uint16_t)CLAMP(res.y * 65535, 0, 65535),
-							};
-
-							if (vector[0] == 0 && vector[1] == 65535) {
-								// (1, 1) and (0, 1) decode to the same value, but (0, 1) messes with our compression detection.
-								// So we sanitize here.
-								vector[0] = 65535;
-							}
-
-							memcpy(&vw[p_offsets[ai] + i * p_normal_stride], vector, 4);
-						}
+						_encode_generated_tangents(normal_src, &vw[p_offsets[ai]], p_normal_stride, p_vertex_array_len);
 					}
 				}
 			} break;
@@ -713,15 +919,7 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 				ERR_FAIL_COND_V(array.size() != p_vertex_array_len, ERR_INVALID_PARAMETER);
 
 				const Color *src = array.ptr();
-				for (int i = 0; i < p_vertex_array_len; i++) {
-					uint8_t color8[4] = {
-						uint8_t(CLAMP(src[i].r * 255.0, 0.0, 255.0)),
-						uint8_t(CLAMP(src[i].g * 255.0, 0.0, 255.0)),
-						uint8_t(CLAMP(src[i].b * 255.0, 0.0, 255.0)),
-						uint8_t(CLAMP(src[i].a * 255.0, 0.0, 255.0))
-					};
-					memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], color8, 4);
-				}
+				_encode_colors(src, &aw[p_offsets[ai]], p_attrib_stride, p_vertex_array_len);
 			} break;
 			case RSE::ARRAY_TEX_UV: {
 				ERR_FAIL_COND_V(p_arrays[ai].get_type() != Variant::PACKED_VECTOR3_ARRAY && p_arrays[ai].get_type() != Variant::PACKED_VECTOR2_ARRAY, ERR_INVALID_PARAMETER);
@@ -743,9 +941,13 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 						memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], uv, 4);
 					}
 				} else {
-					for (int i = 0; i < p_vertex_array_len; i++) {
-						float uv[2] = { (float)src[i].x, (float)src[i].y };
-						memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], uv, 2 * 4);
+					if constexpr (sizeof(real_t) == sizeof(float)) {
+						_copy_elements<sizeof(float) * 2>(src, sizeof(Vector2), &aw[p_offsets[ai]], p_attrib_stride, p_vertex_array_len);
+					} else {
+						for (int i = 0; i < p_vertex_array_len; i++) {
+							float uv[2] = { (float)src[i].x, (float)src[i].y };
+							memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], uv, 2 * 4);
+						}
 					}
 				}
 			} break;
@@ -770,9 +972,13 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 						memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], uv, 4);
 					}
 				} else {
-					for (int i = 0; i < p_vertex_array_len; i++) {
-						float uv[2] = { (float)src[i].x, (float)src[i].y };
-						memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], uv, 2 * 4);
+					if constexpr (sizeof(real_t) == sizeof(float)) {
+						_copy_elements<sizeof(float) * 2>(src, sizeof(Vector2), &aw[p_offsets[ai]], p_attrib_stride, p_vertex_array_len);
+					} else {
+						for (int i = 0; i < p_vertex_array_len; i++) {
+							float uv[2] = { (float)src[i].x, (float)src[i].y };
+							memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], uv, 2 * 4);
+						}
 					}
 				}
 			} break;
@@ -794,9 +1000,7 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 
 						const uint8_t *src = array.ptr();
 
-						for (int i = 0; i < p_vertex_array_len; i++) {
-							memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], &src[i * 4], 4);
-						}
+						_copy_elements<4>(src, 4, &aw[p_offsets[ai]], p_attrib_stride, p_vertex_array_len);
 
 					} break;
 					case RSE::ARRAY_CUSTOM_RGBA_HALF: {
@@ -809,9 +1013,7 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 
 						const uint8_t *src = array.ptr();
 
-						for (int i = 0; i < p_vertex_array_len; i++) {
-							memcpy(&aw[p_offsets[ai] + i * p_attrib_stride], &src[i * 8], 8);
-						}
+						_copy_elements<8>(src, 8, &aw[p_offsets[ai]], p_attrib_stride, p_vertex_array_len);
 					} break;
 					case RSE::ARRAY_CUSTOM_R_FLOAT:
 					case RSE::ARRAY_CUSTOM_RG_FLOAT:
@@ -907,17 +1109,7 @@ Error RenderingServer::_surface_set_data(Array p_arrays, uint64_t p_format, uint
 
 				const int *src = indices.ptr();
 
-				for (int i = 0; i < p_index_array_len; i++) {
-					if (p_vertex_array_len <= (1 << 16) && p_vertex_array_len > 0) {
-						uint16_t v = src[i];
-
-						memcpy(&iw[i * 2], &v, 2);
-					} else {
-						uint32_t v = src[i];
-
-						memcpy(&iw[i * 4], &v, 4);
-					}
-				}
+				_encode_indices(src, iw, p_vertex_array_len <= (1 << 16) && p_vertex_array_len > 0, p_index_array_len);
 			} break;
 			default: {
 				ERR_FAIL_V(ERR_INVALID_DATA);
@@ -1349,23 +1541,9 @@ Error RenderingServer::mesh_create_surface_data_from_arrays(RenderingServerTypes
 			const int *r = indices.ptr();
 
 			Vector<uint8_t> data;
-			if (array_len <= 65536) {
-				// 16 bits indices
-				data.resize(indices.size() * 2);
-				uint8_t *w = data.ptrw();
-				uint16_t *index_ptr = (uint16_t *)w;
-				for (uint32_t i = 0; i < index_count; i++) {
-					index_ptr[i] = r[i];
-				}
-			} else {
-				// 32 bits indices
-				data.resize(indices.size() * 4);
-				uint8_t *w = data.ptrw();
-				uint32_t *index_ptr = (uint32_t *)w;
-				for (uint32_t i = 0; i < index_count; i++) {
-					index_ptr[i] = r[i];
-				}
-			}
+			const bool use_16_bits = array_len <= 65536;
+			data.resize(indices.size() * (use_16_bits ? 2 : 4));
+			_encode_indices(r, data.ptrw(), use_16_bits, index_count);
 
 			RenderingServerTypes::SurfaceData::LOD lod;
 			lod.edge_length = distance;

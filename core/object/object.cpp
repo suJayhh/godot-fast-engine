@@ -95,6 +95,35 @@ struct ObjectSignalLock {
 	}
 };
 
+void Object::IncomingConnections::push_back(SignalData::Slot *p_slot) {
+	p_slot->in_target = true;
+	p_slot->previous_incoming = last;
+	p_slot->next_incoming = nullptr;
+	if (last) {
+		last->next_incoming = p_slot;
+	} else {
+		first = p_slot;
+	}
+	last = p_slot;
+}
+
+void Object::IncomingConnections::erase(SignalData::Slot *p_slot) {
+	if (!p_slot->in_target) {
+		return;
+	}
+	p_slot->in_target = false;
+	if (p_slot->previous_incoming) {
+		p_slot->previous_incoming->next_incoming = p_slot->next_incoming;
+	} else {
+		first = p_slot->next_incoming;
+	}
+	if (p_slot->next_incoming) {
+		p_slot->next_incoming->previous_incoming = p_slot->previous_incoming;
+	} else {
+		last = p_slot->previous_incoming;
+	}
+}
+
 Object::Connection::operator Variant() const {
 	Dictionary d;
 	d["signal"] = signal;
@@ -1129,11 +1158,11 @@ void Object::_remove_user_signal(const StringName &p_name) {
 		signal_map.erase(p_name);
 	}
 
-	for (const KeyValue<Callable, SignalData::Slot> &slot_kv : slots_to_disconnect) {
+	for (KeyValue<Callable, SignalData::Slot> &slot_kv : slots_to_disconnect) {
 		Object *target = slot_kv.key.get_object();
 		if (likely(target)) {
 			ObjectSignalLock signal_lock(target);
-			target->connections.erase(slot_kv.value.cE);
+			target->connections.erase(&slot_kv.value);
 		}
 	}
 }
@@ -1432,8 +1461,8 @@ TypedArray<Dictionary> Object::_get_incoming_connections() const {
 	ObjectSignalLock signal_lock(this);
 
 	TypedArray<Dictionary> ret;
-	for (const Object::Connection &connection : connections) {
-		ret.push_back(connection);
+	for (const SignalData::Slot *slot = connections.first; slot; slot = slot->next_incoming) {
+		ret.push_back(slot->conn);
 	}
 
 	return ret;
@@ -1530,8 +1559,8 @@ uint32_t Object::get_signal_connection_flags(const StringName &p_name, const Cal
 void Object::get_signals_connected_to_this(List<Connection> *p_connections) const {
 	ObjectSignalLock signal_lock(this);
 
-	for (const Connection &E : connections) {
-		p_connections->push_back(E);
+	for (const SignalData::Slot *slot = connections.first; slot; slot = slot->next_incoming) {
+		p_connections->push_back(slot->conn);
 	}
 }
 
@@ -1591,7 +1620,7 @@ Error Object::connect(const StringName &p_signal, const Callable &p_callable, ui
 	slot.conn.signal = ::Signal(this, p_signal);
 	slot.conn.flags = p_flags;
 	if (target_object) {
-		slot.cE = target_object->connections.push_back(slot.conn);
+		target_object->connections.push_back(&slot);
 	}
 	if (p_flags & CONNECT_REFERENCE_COUNTED) {
 		slot.reference_count = 1;
@@ -1671,7 +1700,7 @@ bool Object::_disconnect(const StringName &p_signal, const Callable &p_callable,
 	}
 
 	if (likely(target_object)) {
-		target_object->connections.erase(slot->cE);
+		target_object->connections.erase(slot);
 	}
 
 	// The signal is kept even if there are no connections left, since it's likely that there will be more.
@@ -2344,11 +2373,11 @@ Object::~Object() {
 		KeyValue<StringName, SignalData> &E = *signal_map.begin();
 		SignalData *s = &E.value;
 
-		for (const KeyValue<Callable, SignalData::Slot> &slot_kv : s->slot_map) {
+		for (KeyValue<Callable, SignalData::Slot> &slot_kv : s->slot_map) {
 			Object *target = slot_kv.value.conn.callable.get_object();
 			if (likely(target)) {
 				ObjectSignalLock signal_lock(this, target);
-				target->connections.erase(slot_kv.value.cE);
+				target->connections.erase(&slot_kv.value);
 			}
 		}
 
@@ -2356,12 +2385,12 @@ Object::~Object() {
 	}
 
 	// Disconnect signals that connect to this object.
-	while (connections.size()) {
-		Connection c = connections.front()->get();
+	while (connections.first) {
+		Connection c = connections.first->conn;
 		bool disconnected = c.signal.get_object()->_disconnect(c.signal.get_name(), c.callable, true);
 		if (unlikely(!disconnected)) {
 			// If the disconnect has failed, abandon the connection to avoid getting trapped in an infinite loop here.
-			connections.pop_front();
+			connections.erase(connections.first);
 		}
 	}
 

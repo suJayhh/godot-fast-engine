@@ -118,9 +118,17 @@ public:
 		bool on_interpolate_update_list = false;
 		bool on_transform_update_list = false;
 
+		// Empty until interpolation is used, as most multimeshes never need these.
 		Vector<float> _data_prev;
 		Vector<float> _data_curr;
 		Vector<float> _data_interpolated;
+
+		void allocate_data() {
+			const int size_in_floats = _num_instances * _stride;
+			_data_curr.resize_initialized(size_in_floats);
+			_data_prev.resize_initialized(size_in_floats);
+			_data_interpolated.resize_initialized(size_in_floats);
+		}
 	};
 
 	virtual RID multimesh_allocate();
