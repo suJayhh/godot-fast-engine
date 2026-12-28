@@ -525,9 +525,10 @@ void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RI
 
 /* INSTANCING API */
 
-void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies) const {
+void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies, bool p_only_transform_changed) const {
 	if (p_update_aabb) {
 		p_instance->update_aabb = true;
+		p_instance->update_base_aabb = p_instance->update_base_aabb || !p_only_transform_changed;
 	}
 	if (p_update_dependencies) {
 		p_instance->update_dependencies = true;
@@ -1002,7 +1003,7 @@ void RendererSceneCull::instance_set_transform(RID p_instance, const Transform3D
 
 #endif
 	instance->transform = p_transform;
-	_instance_queue_update(instance, true);
+	_instance_queue_update(instance, true, false, true);
 }
 
 void RendererSceneCull::instance_attach_object_instance_id(RID p_instance, ObjectID p_id) {
@@ -1114,6 +1115,7 @@ void RendererSceneCull::instance_set_custom_aabb(RID p_instance, AABB p_aabb) {
 		}
 	}
 
+	instance->update_base_aabb = true; // Always, in case only the transform changes afterwards.
 	if (instance->scenario) {
 		_instance_queue_update(instance, true, false);
 	}
@@ -2017,6 +2019,16 @@ void RendererSceneCull::_update_instance_aabb(Instance *p_instance) const {
 	AABB new_aabb;
 
 	ERR_FAIL_COND(p_instance->base_type != RSE::INSTANCE_NONE && !p_instance->base.is_valid());
+
+	if (p_instance->base_type == RSE::INSTANCE_MESH && p_instance->skeleton.is_null()) {
+		// Instances are notified when the AABB of their mesh changes, except when it's updated for the skeleton of another instance.
+		const uint64_t update_count = RSG::mesh_storage->get_skeleton_aabb_update_count();
+		if (!p_instance->update_base_aabb && p_instance->skeleton_aabb_update_count == update_count) {
+			return;
+		}
+		p_instance->skeleton_aabb_update_count = update_count;
+	}
+	p_instance->update_base_aabb = false;
 
 	switch (p_instance->base_type) {
 		case RSE::INSTANCE_NONE: {

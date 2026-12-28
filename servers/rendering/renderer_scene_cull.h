@@ -739,6 +739,8 @@ public:
 
 		//aabb stuff
 		bool update_aabb;
+		bool update_base_aabb = true; // Also set when the AABB can change because of something other than the transform.
+		uint64_t skeleton_aabb_update_count = 0;
 		bool update_dependencies;
 
 		SelfList<Instance> update_item;
@@ -890,7 +892,7 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
-	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false) const;
+	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_only_transform_changed = false) const;
 
 	struct InstanceGeometryData : public InstanceBaseData {
 		RenderGeometryInstance *geometry_instance = nullptr;
