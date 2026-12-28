@@ -425,6 +425,16 @@ public:
 	void optimize_bottom_up();
 	void optimize_top_down(int bu_threshold = 128);
 	void optimize_incremental(int passes);
+
+	// Request the memory that's used for updating an element in advance. The element itself has to be loaded for the second one.
+	static _FORCE_INLINE_ void prefetch(const ID &p_id) {
+		prefetch_read(p_id.node);
+	}
+	static _FORCE_INLINE_ void prefetch_parent(const ID &p_id) {
+		if (p_id.is_valid()) {
+			prefetch_read(p_id.node->parent);
+		}
+	}
 	ID insert(const AABB &p_box, void *p_userdata);
 	bool update(const ID &p_id, const AABB &p_box);
 	void remove(const ID &p_id);
