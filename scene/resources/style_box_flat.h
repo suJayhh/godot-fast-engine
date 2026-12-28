@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/templates/local_vector.h"
 #include "scene/resources/style_box.h"
 
 class StyleBoxFlat : public StyleBox {
@@ -48,10 +49,30 @@ class StyleBoxFlat : public StyleBox {
 	Vector2 skew;
 	bool anti_aliased = true;
 
+	static const int CORNER_DETAIL_MAX = 20;
 	int corner_detail = 8;
 	int shadow_size = 0;
 	Point2 shadow_offset;
 	real_t aa_size = 1;
+
+	// The same few rects tend to be drawn many times, by each of the controls of the same size and every time that they're redrawn.
+	// The mesh is empty if the rect was only drawn once.
+	struct DrawMesh {
+		Rect2 rect;
+		real_t scale_factor = 0.0;
+		Vector<Point2> verts;
+		Vector<int> indices;
+		Vector<Color> colors;
+		Vector<Point2> uvs;
+	};
+	static const uint32_t DRAW_MESHES_MAX = 8;
+	mutable LocalVector<DrawMesh> draw_meshes; // Only used in the main thread.
+	mutable uint32_t next_draw_mesh = 0;
+	mutable uint32_t draw_meshes_version = 0;
+	uint32_t version = 0;
+
+	void _changed();
+	void _create_draw_mesh(DrawMesh &r_mesh) const;
 
 protected:
 	virtual float get_style_margin(Side p_side) const override;
