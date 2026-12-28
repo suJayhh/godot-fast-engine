@@ -88,6 +88,15 @@ class JoltJobSystem final : public JPH::JobSystemWithBarrier {
 	bool worker_starting = false;
 	bool waiting_for_jobs = false;
 
+	// Awakening other threads takes longer than what most of the jobs do when there's little to simulate, so the thread that
+	// waits for the jobs starts running them alone, unless the last updates took longer than that.
+	static constexpr uint64_t MAX_TIME_ALONE_USEC = 200;
+	static constexpr uint32_t UPDATES_BEFORE_RETRYING = 30;
+	uint64_t wait_begin_time = 0;
+	uint32_t updates_since_long = UPDATES_BEFORE_RETRYING;
+	bool is_short = true;
+	bool is_alone = false;
+
 	static void _worker_function(void *p_user_data);
 
 	bool _should_start_worker(uint32_t p_jobs_for_this_thread);

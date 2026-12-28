@@ -121,6 +121,10 @@ bool JoltJobSystem::_should_start_worker(uint32_t p_jobs_for_this_thread) {
 		return false;
 	}
 
+	if (is_alone && OS::get_singleton()->get_ticks_usec() - wait_begin_time < MAX_TIME_ALONE_USEC) {
+		return false;
+	}
+
 	uint32_t runnable_jobs = 0;
 	for (const Job *job : queued_jobs) {
 		if (job->CanBeExecuted()) {
@@ -219,6 +223,8 @@ void JoltJobSystem::WaitForJobs(JPH::JobSystem::Barrier *p_barrier) {
 	{
 		MutexLock lock(queue_mutex);
 		waiting_for_jobs = true;
+		is_alone = is_short;
+		wait_begin_time = OS::get_singleton()->get_ticks_usec();
 		start_worker = _should_start_worker(1);
 	}
 
@@ -230,6 +236,16 @@ void JoltJobSystem::WaitForJobs(JPH::JobSystem::Barrier *p_barrier) {
 
 	MutexLock lock(queue_mutex);
 	waiting_for_jobs = false;
+
+	const uint64_t elapsed_time = OS::get_singleton()->get_ticks_usec() - wait_begin_time;
+	if (is_alone && elapsed_time >= MAX_TIME_ALONE_USEC) {
+		is_short = false;
+		updates_since_long = 0;
+	} else if (!is_alone) {
+		// Try again without other threads, but not often if it keeps taking too long.
+		updates_since_long++;
+		is_short = updates_since_long >= UPDATES_BEFORE_RETRYING && elapsed_time < MAX_TIME_ALONE_USEC * 2;
+	}
 
 	// All jobs have been run now, so there's nothing left to do for any worker that is only just starting.
 	for (Job *job : queued_jobs) {

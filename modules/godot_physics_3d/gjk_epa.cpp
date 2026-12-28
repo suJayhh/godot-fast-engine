@@ -1007,17 +1007,27 @@ bool Penetration(	const GodotShape3D*	shape0,
 
 /* clang-format on */
 
-bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_direction) {
+static _FORCE_INLINE_ bool _is_separating_direction(const GjkEpa2::tShape &p_shape, const Vector3 &p_direction) {
+	const Vector3 support_A = p_shape.Support0(p_direction);
+	const Vector3 support_B = p_shape.Support1(-p_direction);
+	// Must be more than the rounding errors, these depend on how large the coordinates are.
+	const Vector3 size = support_A.abs().max(support_B.abs());
+	const real_t min_distance = GJK_SEPARATION_EPS + MAX(size.x, MAX(size.y, size.z)) * (real_t)1e-6;
+	return p_direction.dot(support_B - support_A) > min_distance;
+}
+
+bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_direction, const Vector3 *p_other_directions, int p_other_direction_count) {
 	GjkEpa2::tShape shape;
 	shape.Initialize(p_shape_A, p_transform_A, 0.0, p_shape_B, p_transform_B, 0.0);
 
-	if (r_direction && *r_direction != Vector3()) {
-		const Vector3 support_A = shape.Support0(*r_direction);
-		const Vector3 support_B = shape.Support1(-*r_direction);
-		// Must be more than the rounding errors, these depend on how large the coordinates are.
-		const Vector3 size = support_A.abs().max(support_B.abs());
-		const real_t min_distance = GJK_SEPARATION_EPS + MAX(size.x, MAX(size.y, size.z)) * (real_t)1e-6;
-		if (r_direction->dot(support_B - support_A) > min_distance) {
+	if (r_direction && *r_direction != Vector3() && _is_separating_direction(shape, *r_direction)) {
+		return true;
+	}
+	for (int i = 0; i < p_other_direction_count; i++) {
+		if (p_other_directions[i] != Vector3() && _is_separating_direction(shape, p_other_directions[i])) {
+			if (r_direction) {
+				*r_direction = p_other_directions[i];
+			}
 			return true;
 		}
 	}

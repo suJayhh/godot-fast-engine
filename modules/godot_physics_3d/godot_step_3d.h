@@ -33,6 +33,7 @@
 #include "godot_space_3d.h"
 
 #include "core/templates/local_vector.h"
+#include "servers/physics_group_task.h"
 
 class GodotStep3D {
 	uint64_t _step = 1;
@@ -43,6 +44,9 @@ class GodotStep3D {
 	LocalVector<LocalVector<GodotBody3D *>> body_islands;
 	LocalVector<LocalVector<GodotConstraint3D *>> constraint_islands;
 	LocalVector<GodotConstraint3D *> all_constraints;
+
+	PhysicsGroupTask setup_task;
+	PhysicsGroupTask solve_task;
 
 	void _populate_island(GodotBody3D *p_body, LocalVector<GodotBody3D *> &p_body_island, LocalVector<GodotConstraint3D *> &p_constraint_island);
 	void _populate_island_soft_body(GodotSoftBody3D *p_soft_body, LocalVector<GodotBody3D *> &p_body_island, LocalVector<GodotConstraint3D *> &p_constraint_island);
