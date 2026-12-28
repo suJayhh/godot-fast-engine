@@ -388,8 +388,8 @@ static int64_t _find_element(const Variant *p_elements, int64_t p_size, const Va
 
 void Array::erase(const Variant &p_value) {
 	ERR_FAIL_COND_MSG(_p->read_only, "Array is in read-only state.");
-	const ValidatedVariant value(_p->typed, p_value, "erase");
-	ERR_FAIL_COND(!value.valid);
+	ValidatedVariant value(p_value);
+	ERR_FAIL_COND(!_p->typed.validate(value, "erase"));
 	const int64_t index = _find_element<false>(_p->array.ptr(), _p->array.size(), *value, 0);
 	if (index != -1) {
 		_p->array.remove_at(index);
@@ -415,8 +415,8 @@ int Array::find(const Variant &p_value, int p_from) const {
 	if (_p->array.is_empty()) {
 		return -1;
 	}
-	const ValidatedVariant value(_p->typed, p_value, "find");
-	ERR_FAIL_COND_V(!value.valid, -1);
+	ValidatedVariant value(p_value);
+	ERR_FAIL_COND_V(!_p->typed.validate(value, "find"), -1);
 
 	if (p_from < 0) {
 		return -1;
@@ -531,8 +531,8 @@ int Array::count(const Variant &p_value) const {
 }
 
 bool Array::has(const Variant &p_value) const {
-	const ValidatedVariant value(_p->typed, p_value, "use 'has'");
-	ERR_FAIL_COND_V(!value.valid, false);
+	ValidatedVariant value(p_value);
+	ERR_FAIL_COND_V(!_p->typed.validate(value, "use 'has'"), false);
 
 	return _find_element<true>(_p->array.ptr(), _p->array.size(), *value, 0) != -1;
 }

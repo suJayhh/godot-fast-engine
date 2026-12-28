@@ -40,6 +40,17 @@ struct ContainerType {
 	Ref<Script> script;
 };
 
+// An element, a key or a value to validate, which is only copied when validating it could convert it.
+struct ValidatedVariant {
+	const Variant *variant = nullptr;
+	Variant converted;
+
+	_FORCE_INLINE_ const Variant &operator*() const { return *variant; }
+
+	_FORCE_INLINE_ explicit ValidatedVariant(const Variant &p_variant) :
+			variant(&p_variant) {}
+};
+
 struct ContainerTypeValidate {
 	Variant::Type type = Variant::NIL;
 	StringName class_name;
@@ -148,6 +159,15 @@ public:
 		return _internal_validate(inout_variant, p_operation, true);
 	}
 
+	_FORCE_INLINE_ bool validate(ValidatedVariant &inout_variant, const char *p_operation = "use") const {
+		if (likely(type == Variant::NIL || (type == inout_variant.variant->get_type() && type != Variant::OBJECT))) {
+			return true;
+		}
+		inout_variant.converted = *inout_variant.variant;
+		inout_variant.variant = &inout_variant.converted;
+		return validate(inout_variant.converted, p_operation);
+	}
+
 	_FORCE_INLINE_ bool validate_object(const Variant &p_variant, const char *p_operation = "use") const {
 		return _internal_validate_object(p_variant, p_operation, true);
 	}
@@ -188,24 +208,5 @@ public:
 	}
 	_FORCE_INLINE_ bool operator!=(const ContainerTypeValidate &p_type) const {
 		return type != p_type.type || class_name != p_type.class_name || script != p_type.script;
-	}
-};
-
-// Validates an element, a key or a value, which is only copied when validating it could convert it.
-struct ValidatedVariant {
-	const Variant *variant = nullptr;
-	Variant converted;
-	bool valid = true;
-
-	_FORCE_INLINE_ const Variant &operator*() const { return *variant; }
-
-	_FORCE_INLINE_ ValidatedVariant(const ContainerTypeValidate &p_type, const Variant &p_variant, const char *p_operation) {
-		if (likely(p_type.type == Variant::NIL || (p_type.type == p_variant.get_type() && p_type.type != Variant::OBJECT))) {
-			variant = &p_variant;
-		} else {
-			converted = p_variant;
-			valid = p_type.validate(converted, p_operation);
-			variant = &converted;
-		}
 	}
 };

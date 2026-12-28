@@ -1171,16 +1171,11 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 		return ERR_CANT_ACQUIRE_RESOURCE; //no emit, signals blocked
 	}
 
-#ifdef DEBUG_ENABLED
-	const auto signal_exists = [this, &p_name]() {
-		//check in script
-		return get_gdtype().get_signal_map(false).has(p_name) || !script_instance || script_instance->get_script()->has_script_signal(p_name);
-	};
-#endif
-
 	if (_is_signal_unused(p_name)) {
 #ifdef DEBUG_ENABLED
-		ERR_FAIL_COND_V_MSG(!signal_exists(), ERR_UNAVAILABLE, vformat("Can't emit non-existing signal \"%s\".", p_name));
+		bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_name);
+		//check in script
+		ERR_FAIL_COND_V_MSG(!signal_is_valid && script_instance && !script_instance->get_script()->has_script_signal(p_name), ERR_UNAVAILABLE, vformat("Can't emit non-existing signal \"%s\".", p_name));
 #endif
 		return ERR_UNAVAILABLE;
 	}
@@ -1200,7 +1195,9 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 		SignalData *s = signal_map.getptr(p_name);
 		if (!s || (s->slot_map.is_empty() && get_gdtype().get_signal_map(false).has(p_name))) {
 #ifdef DEBUG_ENABLED
-			ERR_FAIL_COND_V_MSG(!signal_exists(), ERR_UNAVAILABLE, vformat("Can't emit non-existing signal \"%s\".", p_name));
+			bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_name);
+			//check in script
+			ERR_FAIL_COND_V_MSG(!signal_is_valid && script_instance && !script_instance->get_script()->has_script_signal(p_name), ERR_UNAVAILABLE, vformat("Can't emit non-existing signal \"%s\".", p_name));
 #endif
 			//not connected? just return
 			return ERR_UNAVAILABLE;
