@@ -525,6 +525,9 @@ bool String::operator==(const char32_t *p_str) const {
 }
 
 bool String::operator==(const String &p_str) const {
+	if (ptr() == p_str.ptr()) {
+		return true; // Copies share their memory.
+	}
 	return span() == p_str.span();
 }
 
@@ -5529,6 +5532,10 @@ bool String::is_relative_path() const {
 	return !is_absolute_path();
 }
 
+static _FORCE_INLINE_ bool _is_path_separator(char32_t p_char) {
+	return p_char == '/' || p_char == '\\';
+}
+
 String String::get_base_dir() const {
 	int end = 0;
 
@@ -5573,35 +5580,42 @@ String String::get_base_dir() const {
 		}
 	}
 
-	String rs;
-	String base;
-	if (end != 0) {
-		rs = substr(end, length());
-		base = substr(0, end);
-	} else {
-		rs = *this;
+	const char32_t *path = ptr();
+	int sep = length() - 1;
+	while (sep >= end && !_is_path_separator(path[sep])) {
+		sep--;
 	}
-
-	int sep = MAX(rs.rfind_char('/'), rs.rfind_char('\\'));
-	if (sep == -1) {
-		return base;
-	}
-
-	return base + rs.substr(0, sep);
+	return substr(0, MAX(sep, end));
 }
 
 String String::get_file() const {
-	int sep = MAX(rfind_char('/'), rfind_char('\\'));
-	if (sep == -1) {
-		return *this;
+	const char32_t *path = ptr();
+	const int len = length();
+	int start = len;
+	while (start > 0 && !_is_path_separator(path[start - 1])) {
+		start--;
 	}
+	return substr(start, len);
+}
 
-	return substr(sep + 1, length());
+// The position of the point, or -1.
+static int _find_extension(const String &p_path) {
+	const char32_t *path = p_path.ptr();
+	for (int i = p_path.length() - 1; i >= 0; i--) {
+		const char32_t c = path[i];
+		if (c == '.') {
+			return i;
+		}
+		if (_is_path_separator(c)) {
+			break;
+		}
+	}
+	return -1;
 }
 
 String String::get_extension() const {
-	int pos = rfind_char('.');
-	if (pos < 0 || pos < MAX(rfind_char('/'), rfind_char('\\'))) {
+	const int pos = _find_extension(*this);
+	if (pos == -1) {
 		return "";
 	}
 
@@ -5612,10 +5626,20 @@ String String::path_join(const String &p_file) const {
 	if (is_empty()) {
 		return p_file;
 	}
-	if (operator[](length() - 1) == '/' || (p_file.size() > 0 && p_file.operator[](0) == '/')) {
+	const int len = length();
+	const int file_len = p_file.length();
+	if (ptr()[len - 1] == '/' || (file_len > 0 && p_file[0] == '/')) {
 		return *this + p_file;
 	}
-	return *this + "/" + p_file;
+
+	String path;
+	path.resize_uninitialized(len + 1 + file_len + 1);
+	char32_t *dst = path.ptrw();
+	memcpy(dst, ptr(), len * sizeof(char32_t));
+	dst[len] = '/';
+	memcpy(dst + len + 1, p_file.ptr(), file_len * sizeof(char32_t));
+	dst[len + 1 + file_len] = 0;
+	return path;
 }
 
 String String::property_name_encode() const {
@@ -5708,8 +5732,8 @@ String String::validate_node_name() const {
 }
 
 String String::get_basename() const {
-	int pos = rfind_char('.');
-	if (pos < 0 || pos < MAX(rfind_char('/'), rfind_char('\\'))) {
+	const int pos = _find_extension(*this);
+	if (pos == -1) {
 		return *this;
 	}
 
