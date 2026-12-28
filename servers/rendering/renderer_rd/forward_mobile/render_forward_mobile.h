@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/prefetch.h"
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/render_list_sorter.h"
@@ -500,6 +501,11 @@ protected:
 
 		GeometryInstanceSurfaceDataCache() :
 				compilation_dirty_element(this), compilation_all_element(this) {}
+
+		_FORCE_INLINE_ void prefetch_for_draw() const {
+			prefetch_read(this);
+			prefetch_read(&owner);
+		}
 	};
 
 	class GeometryInstanceForwardMobile : public RenderGeometryInstanceBase {
@@ -536,6 +542,15 @@ protected:
 		RendererRD::ForwardID decals[MAX_RDL_CULL];
 
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
+
+		_FORCE_INLINE_ void prefetch_for_draw() const {
+			prefetch_read(&base_flags);
+			prefetch_read(&mirror);
+			prefetch_read(&transforms_uniform_set);
+			prefetch_read(&reflection_probe_count);
+			prefetch_read(&spot_light_count);
+			prefetch_read(&decals_count);
+		}
 
 		// do we use this?
 		SelfList<GeometryInstanceForwardMobile> dirty_list_element;

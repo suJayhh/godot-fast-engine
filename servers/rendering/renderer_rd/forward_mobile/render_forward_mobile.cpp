@@ -2437,8 +2437,30 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 	SceneShaderForwardMobile::ShaderData *shader = nullptr;
 	SceneShaderForwardMobile::ShaderData *prev_shader = nullptr;
 	SceneShaderForwardMobile::ShaderData::PipelineKey pipeline_key;
-	uint32_t pipeline_hash = 0;
-	uint32_t prev_pipeline_hash = 0;
+	SceneShaderForwardMobile::ShaderData::PipelineKey prev_pipeline_key;
+	pipeline_key.framebuffer_format_id = framebuffer_format;
+	pipeline_key.wireframe = p_params->force_wireframe;
+	pipeline_key.render_pass = p_params->subpass;
+
+	SceneShaderForwardMobile::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
+	uint64_t prev_specialization_flags = UINT64_MAX;
+
+	// Consecutive elements often use the same shader.
+	struct {
+		SceneShaderForwardMobile::ShaderData *shader = nullptr;
+		SceneShaderForwardMobile::ShaderVersion version = SceneShaderForwardMobile::SHADER_VERSION_MAX;
+		uint32_t ubershader = 0;
+		uint64_t mask = 0;
+	} prev_input_mask;
+
+	// Consecutive elements often use the same surface.
+	struct {
+		void *surface = nullptr;
+		uint64_t input_mask = 0;
+		bool emulate_point_size = false;
+		RID vertex_array;
+		RD::VertexFormatID vertex_format = -1;
+	} prev_surface;
 
 	bool shadow_pass = (p_params->pass_mode == PASS_MODE_SHADOW) || (p_params->pass_mode == PASS_MODE_SHADOW_DP);
 
@@ -2447,15 +2469,20 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		const RenderElementInfo &element_info = p_params->element_info[i];
 		const GeometryInstanceForwardMobile *inst = surf->owner;
 
+		// Request the memory of the next draws in advance, as it's spread all over the place.
+		// First the element of the second one, and once it's the next one, what it points to.
+		if (i + 2 < p_to_element) {
+			p_params->elements[i + 2]->prefetch_for_draw();
+		}
+		if (i + 1 < p_to_element) {
+			const GeometryInstanceSurfaceDataCache *next_surf = p_params->elements[i + 1];
+			next_surf->owner->prefetch_for_draw();
+			mesh_storage->mesh_surface_prefetch(shadow_pass ? next_surf->surface_shadow : next_surf->surface);
+		}
+
 		if (inst->instance_count == 0) {
 			continue;
 		}
-
-		SceneShaderForwardMobile::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
-		pipeline_specialization.multimesh = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH);
-		pipeline_specialization.multimesh_format_2d = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
-		pipeline_specialization.multimesh_has_color = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
-		pipeline_specialization.multimesh_has_custom_data = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
 
 		SceneState::PushConstant push_constant;
 		push_constant.base_index = i + p_params->element_offset;
@@ -2473,14 +2500,6 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			mesh_surface = surf->surface_shadow;
 
 		} else {
-			pipeline_specialization.use_light_projector = inst->use_projector;
-			pipeline_specialization.use_light_soft_shadows = inst->use_soft_shadow;
-			pipeline_specialization.omni_lights = SceneShaderForwardMobile::shader_count_for(inst->omni_light_count);
-			pipeline_specialization.spot_lights = SceneShaderForwardMobile::shader_count_for(inst->spot_light_count);
-			pipeline_specialization.area_lights = SceneShaderForwardMobile::shader_count_for(inst->area_light_count);
-			pipeline_specialization.reflection_probes = SceneShaderForwardMobile::shader_count_for(inst->reflection_probe_count);
-			pipeline_specialization.decals = inst->decals_count > 0;
-
 #ifdef DEBUG_ENABLED
 			if (unlikely(get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_LIGHTING)) {
 				material_uniform_set = scene_shader.default_material_uniform_set;
@@ -2524,7 +2543,35 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			cull_variant = mirror ? SceneShaderForwardMobile::ShaderData::CULL_VARIANT_REVERSED : SceneShaderForwardMobile::ShaderData::CULL_VARIANT_NORMAL;
 		}
 
-		pipeline_key.primitive_type = surf->primitive;
+		// Writing single bits and then reading all of them at once is slow, so only update them when necessary.
+		uint64_t specialization_flags = inst->flags_cache & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
+		if (!shadow_pass) {
+			uint64_t lighting_flags = uint64_t(inst->use_projector) | (uint64_t(inst->use_soft_shadow) << 1) | (uint64_t(inst->decals_count > 0) << 2);
+			lighting_flags |= uint64_t(SceneShaderForwardMobile::shader_count_for(inst->omni_light_count)) << 4;
+			lighting_flags |= uint64_t(SceneShaderForwardMobile::shader_count_for(inst->spot_light_count)) << 8;
+			lighting_flags |= uint64_t(SceneShaderForwardMobile::shader_count_for(inst->area_light_count)) << 12;
+			lighting_flags |= uint64_t(SceneShaderForwardMobile::shader_count_for(inst->reflection_probe_count)) << 16;
+			specialization_flags |= lighting_flags << 32;
+		}
+		if (specialization_flags != prev_specialization_flags) {
+			pipeline_specialization.multimesh = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH);
+			pipeline_specialization.multimesh_format_2d = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
+			pipeline_specialization.multimesh_has_color = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
+			pipeline_specialization.multimesh_has_custom_data = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
+
+			if (!shadow_pass) {
+				pipeline_specialization.use_light_projector = inst->use_projector;
+				pipeline_specialization.use_light_soft_shadows = inst->use_soft_shadow;
+				pipeline_specialization.omni_lights = SceneShaderForwardMobile::shader_count_for(inst->omni_light_count);
+				pipeline_specialization.spot_lights = SceneShaderForwardMobile::shader_count_for(inst->spot_light_count);
+				pipeline_specialization.area_lights = SceneShaderForwardMobile::shader_count_for(inst->area_light_count);
+				pipeline_specialization.reflection_probes = SceneShaderForwardMobile::shader_count_for(inst->reflection_probe_count);
+				pipeline_specialization.decals = inst->decals_count > 0;
+			}
+
+			prev_specialization_flags = specialization_flags;
+		}
+
 		RID xforms_uniform_set = surf->owner->transforms_uniform_set;
 
 		switch (p_params->pass_mode) {
@@ -2552,9 +2599,6 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			}
 		}
 
-		pipeline_key.framebuffer_format_id = framebuffer_format;
-		pipeline_key.wireframe = p_params->force_wireframe;
-		pipeline_key.render_pass = p_params->subpass;
 		pipeline_key.ubershader = 0;
 
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
@@ -2568,14 +2612,37 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		bool pipeline_valid = false;
 		while (pipeline_key.ubershader < ubershader_iterations) {
 			// Skeleton and blend shape.
-			uint64_t input_mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.ubershader);
+			if (prev_input_mask.mask == 0 || prev_input_mask.shader != shader || prev_input_mask.version != pipeline_key.version || prev_input_mask.ubershader != pipeline_key.ubershader) {
+				prev_input_mask.shader = shader;
+				prev_input_mask.version = pipeline_key.version;
+				prev_input_mask.ubershader = pipeline_key.ubershader;
+				prev_input_mask.mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.ubershader);
+			}
+			const uint64_t input_mask = prev_input_mask.mask;
 			if (surf->owner->mesh_instance.is_valid()) {
 				mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, emulate_point_size, vertex_array_rd, vertex_format);
+			} else if (prev_surface.surface == mesh_surface && prev_surface.input_mask == input_mask && prev_surface.emulate_point_size == emulate_point_size) {
+				vertex_array_rd = prev_surface.vertex_array;
+				vertex_format = prev_surface.vertex_format;
 			} else {
 				mesh_storage->mesh_surface_get_vertex_arrays_and_format(mesh_surface, input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, emulate_point_size, vertex_array_rd, vertex_format);
+				prev_surface.surface = mesh_surface;
+				prev_surface.input_mask = input_mask;
+				prev_surface.emulate_point_size = emulate_point_size;
+				prev_surface.vertex_array = vertex_array_rd;
+				prev_surface.vertex_format = vertex_format;
+			}
+
+			// Check whether the same pipeline is bound already before changing the key.
+			// The members that aren't checked are the same for all the elements.
+			if (shader == prev_shader && pipeline_key.ubershader == prev_pipeline_key.ubershader && pipeline_key.version == prev_pipeline_key.version && vertex_format == prev_pipeline_key.vertex_format_id && surf->primitive == prev_pipeline_key.primitive_type &&
+					(pipeline_key.ubershader || (cull_mode == prev_pipeline_key.cull_mode && pipeline_specialization.packed_0 == prev_pipeline_key.shader_specialization.packed_0 && pipeline_specialization.packed_1 == prev_pipeline_key.shader_specialization.packed_1 && pipeline_specialization.packed_2 == prev_pipeline_key.shader_specialization.packed_2))) {
+				pipeline_valid = true;
+				break;
 			}
 
 			pipeline_key.vertex_format_id = vertex_format;
+			pipeline_key.primitive_type = surf->primitive;
 
 			if (pipeline_key.ubershader) {
 				pipeline_key.shader_specialization = {};
@@ -2585,31 +2652,23 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				pipeline_key.cull_mode = cull_mode;
 			}
 
-			pipeline_hash = pipeline_key.hash();
+			RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
+			pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_key.hash(), pipeline_key.ubershader == (ubershader_iterations - 1), pipeline_source);
 
-			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
-				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
-				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader == (ubershader_iterations - 1), pipeline_source);
-
-				if (pipeline_rd.is_valid()) {
-					pipeline_valid = true;
-					prev_shader = shader;
-					prev_pipeline_hash = pipeline_hash;
-					break;
-				} else {
-					if (pipeline_key.ubershader == 1) {
-						// If ubershader failed to compile, retry specialized shader and wait for it to finish compilation.
-						// This prevents pop-in at the cost of shader compilation stutters.
-						pipeline_key.ubershader = 0;
-						ubershader_iterations = 1;
-					} else {
-						pipeline_key.ubershader++;
-					}
-				}
-			} else {
-				// The same pipeline is bound already.
+			if (pipeline_rd.is_valid()) {
 				pipeline_valid = true;
+				prev_shader = shader;
+				prev_pipeline_key = pipeline_key;
 				break;
+			}
+
+			if (pipeline_key.ubershader == 1) {
+				// If ubershader failed to compile, retry specialized shader and wait for it to finish compilation.
+				// This prevents pop-in at the cost of shader compilation stutters.
+				pipeline_key.ubershader = 0;
+				ubershader_iterations = 1;
+			} else {
+				pipeline_key.ubershader++;
 			}
 		}
 
