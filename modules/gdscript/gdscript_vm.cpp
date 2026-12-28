@@ -735,10 +735,10 @@ void (*type_init_function_table[])(Variant *) = {
 
 #ifdef DEBUG_ENABLED
 #define DISPATCH_OPCODE \
-	last_opcode = _code_ptr[ip]; \
+	last_opcode = LOAD_OPCODE; \
 	goto *switch_table_ops[last_opcode]
 #else // !DEBUG_ENABLED
-#define DISPATCH_OPCODE goto *switch_table_ops[_code_ptr[ip]]
+#define DISPATCH_OPCODE goto *switch_table_ops[LOAD_OPCODE]
 #endif // DEBUG_ENABLED
 
 #define OPCODE_FALLTHROUGH
@@ -964,6 +964,9 @@ _FORCE_INLINE_ static std::atomic<int> *_get_atomic(int *p_code) {
 	return reinterpret_cast<std::atomic<int> *>(p_code);
 }
 
+// Another thread may be specializing the instruction. Both opcodes work, so the order doesn't matter.
+#define LOAD_OPCODE _get_atomic(&_code_ptr[ip])->load(std::memory_order_relaxed)
+
 // Turns the given `OPCODE_OPERATOR` into the instruction which only works with the given types, if there's one.
 _NO_INLINE_ static void _specialize_operator(int *p_code, Variant::Type p_left, Variant::Type p_right) {
 	struct Definition {
@@ -1011,13 +1014,14 @@ _NO_INLINE_ static void _specialize_operator(int *p_code, Variant::Type p_left, 
 		int opcode = definition.opcode;
 		const int target = p_code[3];
 		const int *next = &p_code[GENERIC_OPERATOR_SIZE];
+		const int next_opcode = _get_atomic(&p_code[GENERIC_OPERATOR_SIZE])->load(std::memory_order_relaxed);
 		if (definition.is_comparison) {
-			if (next[0] == GDScriptFunction::OPCODE_JUMP_IF && next[1] == target) {
+			if (next_opcode == GDScriptFunction::OPCODE_JUMP_IF && next[1] == target) {
 				opcode += 1; // The one ending in `_JUMP_IF`.
-			} else if (next[0] == GDScriptFunction::OPCODE_JUMP_IF_NOT && next[1] == target) {
+			} else if (next_opcode == GDScriptFunction::OPCODE_JUMP_IF_NOT && next[1] == target) {
 				opcode += 2; // The one ending in `_JUMP_IF_NOT`.
 			}
-		} else if (next[0] == GDScriptFunction::OPCODE_ASSIGN && next[2] == target) {
+		} else if (next_opcode == GDScriptFunction::OPCODE_ASSIGN && next[2] == target) {
 			opcode += 1; // The one ending in `_ASSIGN`.
 		}
 		_get_atomic(&p_code[0])->store(opcode, std::memory_order_relaxed);
@@ -1715,12 +1719,12 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 
 #ifdef DEBUG_ENABLED
 	OPCODE_WHILE(_code_ptr.get_index(ip) < _code_size) {
-		int last_opcode = _code_ptr[ip];
+		int last_opcode = LOAD_OPCODE;
 #else
 	OPCODE_WHILE(true) {
 #endif
 
-		OPCODE_SWITCH(_code_ptr[ip]) {
+		OPCODE_SWITCH(LOAD_OPCODE) {
 		generic_operator:
 			OPCODE(OPCODE_OPERATOR) {
 				CHECK_SPACE(GENERIC_OPERATOR_SIZE);
