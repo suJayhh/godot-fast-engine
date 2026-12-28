@@ -262,10 +262,6 @@ void TileSet::TerrainsPattern::set_terrain(int p_terrain) {
 	terrain = p_terrain;
 }
 
-int TileSet::TerrainsPattern::get_terrain() const {
-	return terrain;
-}
-
 void TileSet::TerrainsPattern::set_terrain_peering_bit(TileSet::CellNeighbor p_peering_bit, int p_terrain) {
 	ERR_FAIL_COND(p_peering_bit == TileSet::CELL_NEIGHBOR_MAX);
 	ERR_FAIL_COND(!is_valid_bit[p_peering_bit]);
@@ -279,12 +275,6 @@ void TileSet::TerrainsPattern::set_terrain_peering_bit(TileSet::CellNeighbor p_p
 	}
 
 	bits[p_peering_bit] = p_terrain;
-}
-
-int TileSet::TerrainsPattern::get_terrain_peering_bit(TileSet::CellNeighbor p_peering_bit) const {
-	ERR_FAIL_COND_V(p_peering_bit == TileSet::CELL_NEIGHBOR_MAX, -1);
-	ERR_FAIL_COND_V(!is_valid_bit[p_peering_bit], -1);
-	return bits[p_peering_bit];
 }
 
 void TileSet::TerrainsPattern::from_array(Array p_terrains) {
@@ -401,6 +391,8 @@ void TileSet::_update_terrains_cache() {
 		for (RBMap<TileSet::TerrainsPattern, RBSet<TileMapCell>> &tiles : per_terrain_pattern_tiles) {
 			tiles.clear();
 		}
+		per_terrain_patterns.clear();
+		per_terrain_patterns.resize(terrain_sets.size());
 
 		for (const KeyValue<int, Ref<TileSetSource>> &kv : sources) {
 			Ref<TileSetSource> source = kv.value;
@@ -1397,16 +1389,41 @@ RBSet<TileSet::TerrainsPattern> TileSet::get_terrains_pattern_set(int p_terrain_
 	_update_terrains_cache();
 
 	RBSet<TileSet::TerrainsPattern> output;
-	for (KeyValue<TileSet::TerrainsPattern, RBSet<TileMapCell>> kv : per_terrain_pattern_tiles[p_terrain_set]) {
+	for (const KeyValue<TileSet::TerrainsPattern, RBSet<TileMapCell>> &kv : per_terrain_pattern_tiles[p_terrain_set]) {
 		output.insert(kv.key);
 	}
 	return output;
 }
 
+const LocalVector<TileSet::TerrainsPattern> &TileSet::get_terrains_patterns(int p_terrain_set) {
+	static const LocalVector<TerrainsPattern> no_patterns;
+	ERR_FAIL_INDEX_V(p_terrain_set, terrain_sets.size(), no_patterns);
+	_update_terrains_cache();
+
+	LocalVector<TerrainsPattern> &terrain_patterns = per_terrain_patterns[p_terrain_set];
+	if (terrain_patterns.is_empty()) {
+		for (const KeyValue<TileSet::TerrainsPattern, RBSet<TileMapCell>> &kv : per_terrain_pattern_tiles[p_terrain_set]) {
+			terrain_patterns.push_back(kv.key);
+		}
+	}
+	return terrain_patterns;
+}
+
+const RBSet<TileMapCell> &TileSet::_get_tiles_for_terrains_pattern(int p_terrain_set, const TerrainsPattern &p_terrain_tile_pattern) {
+	RBMap<TerrainsPattern, RBSet<TileMapCell>> &pattern_tiles = per_terrain_pattern_tiles[p_terrain_set];
+	const int pattern_count = pattern_tiles.size();
+	const RBSet<TileMapCell> &tiles = pattern_tiles[p_terrain_tile_pattern];
+	if (pattern_tiles.size() != pattern_count) {
+		// The pattern was added.
+		per_terrain_patterns[p_terrain_set].clear();
+	}
+	return tiles;
+}
+
 RBSet<TileMapCell> TileSet::get_tiles_for_terrains_pattern(int p_terrain_set, TerrainsPattern p_terrain_tile_pattern) {
 	ERR_FAIL_INDEX_V(p_terrain_set, terrain_sets.size(), RBSet<TileMapCell>());
 	_update_terrains_cache();
-	return RBSet<TileMapCell>(per_terrain_pattern_tiles[p_terrain_set][p_terrain_tile_pattern]);
+	return RBSet<TileMapCell>(_get_tiles_for_terrains_pattern(p_terrain_set, p_terrain_tile_pattern));
 }
 
 TileMapCell TileSet::get_random_tile_from_terrains_pattern(int p_terrain_set, TileSet::TerrainsPattern p_terrain_tile_pattern) {
@@ -1415,7 +1432,7 @@ TileMapCell TileSet::get_random_tile_from_terrains_pattern(int p_terrain_set, Ti
 
 	// Count the sum of probabilities.
 	double sum = 0.0;
-	RBSet<TileMapCell> set(per_terrain_pattern_tiles[p_terrain_set][p_terrain_tile_pattern]);
+	const RBSet<TileMapCell> &set = _get_tiles_for_terrains_pattern(p_terrain_set, p_terrain_tile_pattern);
 	for (const TileMapCell &E : set) {
 		if (E.source_id >= 0) {
 			Ref<TileSetSource> source = sources[E.source_id];
@@ -3215,6 +3232,7 @@ void TileSet::reset_state() {
 	terrain_meshes.clear();
 	terrain_peering_bits_meshes.clear();
 	per_terrain_pattern_tiles.clear();
+	per_terrain_patterns.clear();
 	terrains_cache_dirty = true;
 
 	// Navigation

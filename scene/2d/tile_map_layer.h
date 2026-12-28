@@ -47,7 +47,7 @@ enum TileMapLayerDataFormat {
 
 class TerrainConstraint {
 private:
-	Ref<TileSet> tile_set;
+	const TileSet *tile_set = nullptr; // Constraints are only used while the TileSet exists.
 	Vector2i base_cell_coords;
 	int bit = -1;
 	int terrain = -1;
@@ -55,6 +55,27 @@ private:
 	int priority = 1;
 
 public:
+	// The cells with a peering bit at the same place. There are at most 4 of them.
+	struct OverlappingBits {
+		struct Bit {
+			Vector2i coords;
+			TileSet::CellNeighbor bit = TileSet::CELL_NEIGHBOR_MAX;
+		};
+		Bit bits[4];
+		int count = 0;
+
+		// Adds the cell if needed.
+		TileSet::CellNeighbor &operator[](const Vector2i &p_coords) {
+			for (int i = 0; i < count; i++) {
+				if (bits[i].coords == p_coords) {
+					return bits[i].bit;
+				}
+			}
+			bits[count].coords = p_coords;
+			return bits[count++].bit;
+		}
+	};
+
 	bool operator<(const TerrainConstraint &p_other) const {
 		if (base_cell_coords == p_other.base_cell_coords) {
 			return bit < p_other.bit;
@@ -70,11 +91,15 @@ public:
 		return base_cell_coords;
 	}
 
+	int get_bit() const {
+		return bit;
+	}
+
 	bool is_center_bit() const {
 		return bit == 0;
 	}
 
-	HashMap<Vector2i, TileSet::CellNeighbor> get_overlapping_coords_and_peering_bits() const;
+	OverlappingBits get_overlapping_coords_and_peering_bits() const;
 
 	void set_terrain(int p_terrain) {
 		terrain = p_terrain;
@@ -92,9 +117,47 @@ public:
 		return priority;
 	}
 
-	TerrainConstraint(Ref<TileSet> p_tile_set, const Vector2i &p_position, int p_terrain); // For the center terrain bit
-	TerrainConstraint(Ref<TileSet> p_tile_set, const Vector2i &p_position, const TileSet::CellNeighbor &p_bit, int p_terrain); // For peering bits
+	TerrainConstraint(const Ref<TileSet> &p_tile_set, const Vector2i &p_position, int p_terrain); // For the center terrain bit
+	TerrainConstraint(const Ref<TileSet> &p_tile_set, const Vector2i &p_position, const TileSet::CellNeighbor &p_bit, int p_terrain); // For peering bits
 	TerrainConstraint() {}
+};
+
+// Constraints by what they apply to, which is what they are compared by in a `RBSet<TerrainConstraint>` too.
+class TerrainConstraintMap {
+public:
+	struct Value {
+		int terrain = -1;
+		int priority = 1;
+	};
+
+private:
+	struct Key {
+		Vector2i coords;
+		int bit = 0;
+
+		bool operator==(const Key &p_other) const { return coords == p_other.coords && bit == p_other.bit; }
+		uint32_t hash() const {
+			uint32_t h = hash_murmur3_one_32(coords.x);
+			h = hash_murmur3_one_32(coords.y, h);
+			h = hash_murmur3_one_32(bit, h);
+			return hash_fmix32(h);
+		}
+		Key() {}
+		Key(const TerrainConstraint &p_constraint) :
+				coords(p_constraint.get_base_cell_coords()), bit(p_constraint.get_bit()) {}
+	};
+	AHashMap<Key, Value> map;
+
+public:
+	const Value *getptr(const TerrainConstraint &p_constraint) const { return map.getptr(p_constraint); }
+	bool has(const TerrainConstraint &p_constraint) const { return map.has(p_constraint); }
+	void set(const TerrainConstraint &p_constraint) { map[p_constraint] = { p_constraint.get_terrain(), p_constraint.get_priority() }; }
+	// Like in a set, an existing constraint isn't replaced.
+	void insert(const TerrainConstraint &p_constraint) {
+		if (!map.has(p_constraint)) {
+			map.insert_new(p_constraint, { p_constraint.get_terrain(), p_constraint.get_priority() });
+		}
+	}
 };
 
 #ifdef DEBUG_ENABLED
@@ -526,9 +589,11 @@ private:
 	void _set_scene_transform_with_alternative(Node2D *p_scene, const Vector2 &p_cell_position, const int p_alternative_id);
 
 	// Terrains.
-	TileSet::TerrainsPattern _get_best_terrain_pattern_for_constraints(int p_terrain_set, const Vector2i &p_position, const RBSet<TerrainConstraint> &p_constraints, TileSet::TerrainsPattern p_current_pattern) const;
 	RBSet<TerrainConstraint> _get_terrain_constraints_from_added_pattern(const Vector2i &p_position, int p_terrain_set, TileSet::TerrainsPattern p_terrains_pattern) const;
-	RBSet<TerrainConstraint> _get_terrain_constraints_from_painted_cells_list(const RBSet<Vector2i> &p_painted, int p_terrain_set, bool p_ignore_empty_terrains) const;
+	void _add_terrain_constraints_from_painted_cells(const HashSet<Vector2i> &p_painted, int p_terrain_set, bool p_ignore_empty_terrains, TerrainConstraintMap &r_constraints) const;
+	TileData *_get_terrain_tile_data(const Vector2i &p_coords, int p_terrain_set) const;
+	HashMap<Vector2i, TileSet::TerrainsPattern> _terrain_fill_constraints(const Vector<Vector2i> &p_to_replace, int p_terrain_set, TerrainConstraintMap &r_constraints) const;
+	void _set_cells_to_terrain_patterns(const HashMap<Vector2i, TileSet::TerrainsPattern> &p_patterns, const HashSet<Vector2i> &p_painted, int p_terrain_set);
 
 	void _tile_set_changed();
 
