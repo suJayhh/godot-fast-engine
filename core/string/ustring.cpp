@@ -2810,6 +2810,45 @@ static double built_in_strtod(
 	}
 
 	/*
+	 * Most numbers don't have an exponent, nor more digits than what fits in an
+	 * integer, so reading them once is enough. The powers of 10 are exact, so
+	 * this gives the same result as the code below.
+	 */
+
+	{
+		static const double exactPowersOf10[] = {
+			1., 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9,
+			1.0e10, 1.0e11, 1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18
+		};
+		constexpr int maxDigits = 18;
+
+		uint64_t mantissa = 0;
+		int decimals = 0;
+		const C *q = p;
+		const C *begin = p;
+		while (is_digit(char32_t(*q))) {
+			mantissa = mantissa * 10 + (*q - '0');
+			q++;
+		}
+		int digits = q - begin;
+		if (*q == '.') {
+			q++;
+			begin = q;
+			while (is_digit(char32_t(*q))) {
+				mantissa = mantissa * 10 + (*q - '0');
+				q++;
+			}
+			decimals = q - begin;
+			digits += decimals;
+		}
+		if (likely(digits > 0 && digits <= maxDigits && *q != 'e' && *q != 'E')) {
+			fraction = double(int64_t(mantissa)) / exactPowersOf10[decimals];
+			p = q;
+			goto done;
+		}
+	}
+
+	/*
 	 * Count the number of digits in the mantissa (including the decimal
 	 * point), and also locate the decimal point.
 	 */
