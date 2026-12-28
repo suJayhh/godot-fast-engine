@@ -643,13 +643,15 @@ struct VariantInternalAccessor<IPAddress> {
 template <typename T>
 struct VariantInternalAccessor<TypedArray<T>> {
 	static _FORCE_INLINE_ TypedArray<T> get(const Variant *v) { return TypedArray<T>(*VariantInternal::get_array(v)); }
-	static _FORCE_INLINE_ void set(Variant *v, const TypedArray<T> &p_array) { *VariantInternal::get_array(v) = Array(p_array); }
+	static _FORCE_INLINE_ void set(Variant *v, const TypedArray<T> &p_array) { *VariantInternal::get_array(v) = static_cast<const Array &>(p_array); }
+	static _FORCE_INLINE_ void set(Variant *v, TypedArray<T> &&p_array) { *VariantInternal::get_array(v) = static_cast<Array &&>(p_array); }
 };
 
 template <typename K, typename V>
 struct VariantInternalAccessor<TypedDictionary<K, V>> {
 	static _FORCE_INLINE_ TypedDictionary<K, V> get(const Variant *v) { return TypedDictionary<K, V>(*VariantInternal::get_dictionary(v)); }
-	static _FORCE_INLINE_ void set(Variant *v, const TypedDictionary<K, V> &p_dictionary) { *VariantInternal::get_dictionary(v) = Dictionary(p_dictionary); }
+	static _FORCE_INLINE_ void set(Variant *v, const TypedDictionary<K, V> &p_dictionary) { *VariantInternal::get_dictionary(v) = static_cast<const Dictionary &>(p_dictionary); }
+	static _FORCE_INLINE_ void set(Variant *v, TypedDictionary<K, V> &&p_dictionary) { *VariantInternal::get_dictionary(v) = static_cast<Dictionary &&>(p_dictionary); }
 };
 
 template <>

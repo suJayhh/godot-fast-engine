@@ -1006,6 +1006,29 @@ const void *Array::id() const {
 	return _p;
 }
 
+Array::Array(uint32_t p_type, const StringName &p_class_name) {
+	_p = memnew(ArrayPrivate);
+	_p->refcount.init();
+	_p->typed.type = Variant::Type(p_type);
+	_p->typed.class_name = p_class_name;
+	_p->typed.where = "TypedArray";
+}
+
+Array::Array(const Array &p_from, uint32_t p_type, const StringName &p_class_name) {
+	const ContainerTypeValidate &typed = p_from._p->typed;
+	if (typed.type == Variant::Type(p_type) && typed.class_name == p_class_name && typed.script.is_null()) {
+		_p = nullptr;
+		_ref(p_from);
+		return;
+	}
+	_p = memnew(ArrayPrivate);
+	_p->refcount.init();
+	_p->typed.type = Variant::Type(p_type);
+	_p->typed.class_name = p_class_name;
+	_p->typed.where = "TypedArray";
+	assign(p_from);
+}
+
 Array::Array(const Array &p_from, uint32_t p_type, const StringName &p_class_name, const Variant &p_script) {
 	_p = memnew(ArrayPrivate);
 	_p->refcount.init();

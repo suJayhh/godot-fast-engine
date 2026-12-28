@@ -49,6 +49,11 @@ class Dictionary {
 	void _ref(const Dictionary &p_from) const;
 	void _unref() const;
 
+protected:
+	// For typed dictionaries without any script types.
+	Dictionary(uint32_t p_key_type, const StringName &p_key_class_name, uint32_t p_value_type, const StringName &p_value_class_name);
+	Dictionary(const Dictionary &p_from, uint32_t p_key_type, const StringName &p_key_class_name, uint32_t p_value_type, const StringName &p_value_class_name);
+
 public:
 	using ConstIterator = HashMap<Variant, Variant, HashMapHasherDefault, StringLikeVariantComparator>::ConstIterator;
 

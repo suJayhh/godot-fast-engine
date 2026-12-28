@@ -49,6 +49,11 @@ class Array {
 	void _ref(const Array &p_from) const;
 	void _unref() const;
 
+protected:
+	// For typed arrays without a script type.
+	Array(uint32_t p_type, const StringName &p_class_name);
+	Array(const Array &p_from, uint32_t p_type, const StringName &p_class_name);
+
 public:
 	struct ConstIterator {
 		_FORCE_INLINE_ const Variant &operator*() const { return *element_ptr; }

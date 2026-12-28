@@ -749,6 +749,37 @@ const void *Dictionary::id() const {
 	return _p;
 }
 
+Dictionary::Dictionary(uint32_t p_key_type, const StringName &p_key_class_name, uint32_t p_value_type, const StringName &p_value_class_name) {
+	_p = memnew(DictionaryPrivate);
+	_p->refcount.init();
+	_p->typed_key.type = Variant::Type(p_key_type);
+	_p->typed_key.class_name = p_key_class_name;
+	_p->typed_key.where = "TypedDictionary.Key";
+	_p->typed_value.type = Variant::Type(p_value_type);
+	_p->typed_value.class_name = p_value_class_name;
+	_p->typed_value.where = "TypedDictionary.Value";
+}
+
+Dictionary::Dictionary(const Dictionary &p_from, uint32_t p_key_type, const StringName &p_key_class_name, uint32_t p_value_type, const StringName &p_value_class_name) {
+	const ContainerTypeValidate &key = p_from._p->typed_key;
+	const ContainerTypeValidate &value = p_from._p->typed_value;
+	if (key.type == Variant::Type(p_key_type) && key.class_name == p_key_class_name && key.script.is_null() &&
+			value.type == Variant::Type(p_value_type) && value.class_name == p_value_class_name && value.script.is_null()) {
+		_p = nullptr;
+		_ref(p_from);
+		return;
+	}
+	_p = memnew(DictionaryPrivate);
+	_p->refcount.init();
+	_p->typed_key.type = Variant::Type(p_key_type);
+	_p->typed_key.class_name = p_key_class_name;
+	_p->typed_key.where = "TypedDictionary.Key";
+	_p->typed_value.type = Variant::Type(p_value_type);
+	_p->typed_value.class_name = p_value_class_name;
+	_p->typed_value.where = "TypedDictionary.Value";
+	assign(p_from);
+}
+
 Dictionary::Dictionary(const Dictionary &p_base, uint32_t p_key_type, const StringName &p_key_class_name, const Variant &p_key_script, uint32_t p_value_type, const StringName &p_value_class_name, const Variant &p_value_script) {
 	_p = memnew(DictionaryPrivate);
 	_p->refcount.init();
