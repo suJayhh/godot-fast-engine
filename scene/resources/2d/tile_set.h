@@ -964,6 +964,7 @@ public:
 	Vector2i get_texture_origin() const;
 	void set_material(Ref<Material> p_material);
 	Ref<Material> get_material() const;
+	_FORCE_INLINE_ const Ref<Material> &get_material_ref() const { return material; }
 	void set_modulate(Color p_modulate);
 	Color get_modulate() const;
 	void set_z_index(int p_z_index);

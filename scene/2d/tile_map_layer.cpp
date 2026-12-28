@@ -222,6 +222,53 @@ Color TileMapLayer::_highlight_color(const Color &p_modulate) const {
 }
 
 /////////////////////////////// Rendering //////////////////////////////////////
+template <typename C>
+static void _sort_cells(SelfList<CellData>::List &r_cells) {
+	// They usually are already sorted if none was added.
+	const C compare{};
+	for (const SelfList<CellData> *E = r_cells.first(); E && E->next(); E = E->next()) {
+		if (!compare(*E->self(), *E->next()->self())) {
+			r_cells.sort_custom<C>();
+			return;
+		}
+	}
+}
+
+const TileMapLayer::CellRenderingInfo &TileMapLayer::_get_cell_rendering_info(const TileMapCell &p_cell, CellRenderingCache &r_cache) const {
+	if (r_cache.last_info && r_cache.last_cell == p_cell) {
+		return *r_cache.last_info;
+	}
+
+	CellRenderingInfo *info = r_cache.infos.getptr(p_cell);
+	if (!info) {
+		CellRenderingInfo new_info;
+		const Vector2i atlas_coords = p_cell.get_atlas_coords();
+
+		if (tile_set->has_source(p_cell.source_id)) {
+			TileSetAtlasSource *atlas_source = Object::cast_to<TileSetAtlasSource>(*tile_set->get_source(p_cell.source_id));
+			if (atlas_source && atlas_source->has_tile(atlas_coords) && atlas_source->has_alternative_tile(atlas_coords, p_cell.alternative_tile)) {
+				new_info.atlas_source = atlas_source;
+				new_info.tile_data = atlas_source->get_tile_data(atlas_coords, p_cell.alternative_tile);
+				new_info.random_animation_start = atlas_source->get_tile_animation_mode(atlas_coords) != TileSetAtlasSource::TILE_ANIMATION_MODE_DEFAULT;
+
+				const Vector2i grid_size = atlas_source->get_atlas_grid_size();
+				new_info.texture = atlas_source->get_runtime_texture();
+				new_info.is_drawn = new_info.texture.is_valid() && atlas_coords.x < grid_size.x && atlas_coords.y < grid_size.y;
+				new_info.is_animated = atlas_source->get_tile_animation_frames_count(atlas_coords) != 1;
+				if (new_info.is_drawn && !new_info.is_animated) {
+					new_info.source_rect = atlas_source->get_runtime_tile_texture_region(atlas_coords, 0);
+					compute_transformed_tile_dest_rect(new_info.dest_rect, new_info.transpose, Vector2(), new_info.source_rect.size, new_info.tile_data, p_cell.alternative_tile);
+				}
+			}
+		}
+		info = &r_cache.infos.insert(p_cell, new_info)->value;
+	}
+
+	r_cache.last_cell = p_cell;
+	r_cache.last_info = info;
+	return *info;
+}
+
 void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 
@@ -263,22 +310,27 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 			kv.value->cells.clear();
 		}
 		rendering_quadrant_map.clear();
+		sorted_rendering_quadrants.clear();
+		rendering_quadrants_order_dirty = true;
 		_rendering_was_cleaned_up = true;
 	}
 
 	if (!forced_cleanup) {
+		// Most of the cells use the same few tiles, so what is needed to draw them is only looked up once per update.
+		CellRenderingCache rendering_cache;
+
 		// List all quadrants to update, recreating them if needed.
 		if (dirty.flags[DIRTY_FLAGS_TILE_SET] || dirty.flags[DIRTY_FLAGS_LAYER_IN_TREE] || _rendering_was_cleaned_up) {
 			// Update all cells.
 			for (KeyValue<Vector2i, CellData> &kv : tile_map_layer_data) {
 				CellData &cell_data = kv.value;
-				_rendering_quadrants_update_cell(cell_data, dirty_rendering_quadrant_list);
+				_rendering_quadrants_update_cell(cell_data, dirty_rendering_quadrant_list, rendering_cache);
 			}
 		} else {
 			// Update dirty cells.
 			for (SelfList<CellData> *cell_data_list_element = dirty.cell_list.first(); cell_data_list_element; cell_data_list_element = cell_data_list_element->next()) {
 				CellData &cell_data = *cell_data_list_element->self();
-				_rendering_quadrants_update_cell(cell_data, dirty_rendering_quadrant_list);
+				_rendering_quadrants_update_cell(cell_data, dirty_rendering_quadrant_list, rendering_cache);
 			}
 		}
 
@@ -307,12 +359,13 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 					rs->free_rid(ci);
 				}
 				rendering_quadrant->canvas_items.clear();
+				rendering_quadrant->draw_indices_valid = false;
 
 				// Sort the quadrant cells.
 				if (is_y_sort_enabled() && x_draw_order_reversed) {
-					rendering_quadrant->cells.sort_custom<CellDataYSortedXReversedComparator>();
+					_sort_cells<CellDataYSortedXReversedComparator>(rendering_quadrant->cells);
 				} else {
-					rendering_quadrant->cells.sort();
+					_sort_cells<Comparator<CellData>>(rendering_quadrant->cells);
 				}
 
 				// Those allow to group cell per material or z-index.
@@ -323,17 +376,12 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 				for (SelfList<CellData> *cell_data_quadrant_list_element = rendering_quadrant->cells.first(); cell_data_quadrant_list_element; cell_data_quadrant_list_element = cell_data_quadrant_list_element->next()) {
 					CellData &cell_data = *cell_data_quadrant_list_element->self();
 
-					TileSetAtlasSource *atlas_source = Object::cast_to<TileSetAtlasSource>(*tile_set->get_source(cell_data.cell.source_id));
+					const CellRenderingInfo &rendering_info = _get_cell_rendering_info(cell_data.cell, rendering_cache);
 
 					// Get the tile data.
-					const TileData *tile_data;
-					if (cell_data.runtime_tile_data_cache) {
-						tile_data = cell_data.runtime_tile_data_cache;
-					} else {
-						tile_data = atlas_source->get_tile_data(cell_data.cell.get_atlas_coords(), cell_data.cell.alternative_tile);
-					}
+					const TileData *tile_data = cell_data.runtime_tile_data_cache ? cell_data.runtime_tile_data_cache : rendering_info.tile_data;
 
-					Ref<Material> mat = tile_data->get_material();
+					const Ref<Material> &mat = tile_data->get_material_ref();
 					int tile_z_index = tile_data->get_z_index();
 
 					// Quandrant pos.
@@ -378,9 +426,19 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 
 					const Vector2 local_tile_pos = tile_set->map_to_local(cell_data.coords);
 
+					if (!cell_data.runtime_tile_data_cache && !rendering_info.is_animated) {
+						// The same as `draw_tile()`, with what is already known.
+						if (rendering_info.is_drawn) {
+							Rect2 dest_rect = rendering_info.dest_rect;
+							dest_rect.position += local_tile_pos - rendering_quadrant->canvas_items_position;
+							rendering_info.texture->draw_rect_region(ci, dest_rect, rendering_info.source_rect, tile_data->get_modulate(), rendering_info.transpose, tile_set->is_uv_clipping());
+						}
+						continue;
+					}
+
 					// Random animation offset.
 					real_t random_animation_offset = 0.0;
-					if (atlas_source->get_tile_animation_mode(cell_data.cell.get_atlas_coords()) != TileSetAtlasSource::TILE_ANIMATION_MODE_DEFAULT) {
+					if (rendering_info.random_animation_start) {
 						Array to_hash = { local_tile_pos, get_instance_id() }; // Use instance id as a random hash
 						random_animation_offset = RandomPCG(to_hash.hash()).randf();
 					}
@@ -405,6 +463,7 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 				}
 				rendering_quadrant->cells.clear();
 				rendering_quadrant_map.erase(rendering_quadrant->quadrant_coords);
+				rendering_quadrants_order_dirty = true;
 			}
 
 			quadrant_list_element = next_quadrant_list_element;
@@ -416,24 +475,39 @@ void TileMapLayer::_rendering_update(bool p_force_cleanup) {
 		{
 			int index = -(int64_t)0x80000000; // Always must be drawn below children.
 
-			// Sort the quadrants coords per local coordinates.
-			LocalVector<Pair<Vector2, Ref<RenderingQuadrant>>> sortable_quadrant_keys;
-			sortable_quadrant_keys.reserve(rendering_quadrant_map.size());
-			for (KeyValue<Vector2i, Ref<RenderingQuadrant>> &kv : rendering_quadrant_map) {
-				Vector2 local_coords = tile_set->map_to_local(kv.value->quadrant_coords);
-				sortable_quadrant_keys.push_back(Pair<Vector2, Ref<RenderingQuadrant>>(local_coords, kv.value));
-			}
-			struct PairedQuadrantSorter {
-				RenderingQuadrant::CoordsWorldComparator comparator;
-				_ALWAYS_INLINE_ bool operator()(const Pair<Vector2, Ref<RenderingQuadrant>> &p_a, const Pair<Vector2, Ref<RenderingQuadrant>> &p_b) const {
-					return comparator(p_a.first, p_b.first);
+			if (rendering_quadrants_order_dirty) {
+				// Sort the quadrants coords per local coordinates.
+				LocalVector<Pair<Vector2, Ref<RenderingQuadrant>>> sortable_quadrant_keys;
+				sortable_quadrant_keys.reserve(rendering_quadrant_map.size());
+				for (KeyValue<Vector2i, Ref<RenderingQuadrant>> &kv : rendering_quadrant_map) {
+					Vector2 local_coords = tile_set->map_to_local(kv.value->quadrant_coords);
+					sortable_quadrant_keys.push_back(Pair<Vector2, Ref<RenderingQuadrant>>(local_coords, kv.value));
 				}
-			};
-			sortable_quadrant_keys.sort_custom<PairedQuadrantSorter>();
+				struct PairedQuadrantSorter {
+					RenderingQuadrant::CoordsWorldComparator comparator;
+					_ALWAYS_INLINE_ bool operator()(const Pair<Vector2, Ref<RenderingQuadrant>> &p_a, const Pair<Vector2, Ref<RenderingQuadrant>> &p_b) const {
+						return comparator(p_a.first, p_b.first);
+					}
+				};
+				sortable_quadrant_keys.sort_custom<PairedQuadrantSorter>();
 
-			// Set the draw indices.
-			for (const Pair<Vector2, Ref<RenderingQuadrant>> &E : sortable_quadrant_keys) {
-				for (const RID &ci : E.second->canvas_items) {
+				sorted_rendering_quadrants.clear();
+				sorted_rendering_quadrants.reserve(sortable_quadrant_keys.size());
+				for (const Pair<Vector2, Ref<RenderingQuadrant>> &E : sortable_quadrant_keys) {
+					sorted_rendering_quadrants.push_back(E.second);
+				}
+				rendering_quadrants_order_dirty = false;
+			}
+
+			// Set the draw indices, of the canvas items for which they changed.
+			for (const Ref<RenderingQuadrant> &rendering_quadrant : sorted_rendering_quadrants) {
+				if (rendering_quadrant->draw_indices_valid && rendering_quadrant->first_draw_index == index) {
+					index += rendering_quadrant->canvas_items.size();
+					continue;
+				}
+				rendering_quadrant->draw_indices_valid = true;
+				rendering_quadrant->first_draw_index = index;
+				for (const RID &ci : rendering_quadrant->canvas_items) {
 					RS::get_singleton()->canvas_item_set_draw_index(ci, index++);
 				}
 			}
@@ -524,24 +598,15 @@ void TileMapLayer::_rendering_notification(int p_what) {
 	}
 }
 
-void TileMapLayer::_rendering_quadrants_update_cell(CellData &r_cell_data, SelfList<RenderingQuadrant>::List &r_dirty_rendering_quadrant_list) {
+void TileMapLayer::_rendering_quadrants_update_cell(CellData &r_cell_data, SelfList<RenderingQuadrant>::List &r_dirty_rendering_quadrant_list, CellRenderingCache &r_cache) {
 	// Check if the cell is valid and retrieve its y_sort_origin.
 	bool is_valid = false;
 	int tile_y_sort_origin = 0;
-	TileSetSource *source;
-	if (tile_set->has_source(r_cell_data.cell.source_id)) {
-		source = *tile_set->get_source(r_cell_data.cell.source_id);
-		TileSetAtlasSource *atlas_source = Object::cast_to<TileSetAtlasSource>(source);
-		if (atlas_source && atlas_source->has_tile(r_cell_data.cell.get_atlas_coords()) && atlas_source->has_alternative_tile(r_cell_data.cell.get_atlas_coords(), r_cell_data.cell.alternative_tile)) {
-			is_valid = true;
-			const TileData *tile_data;
-			if (r_cell_data.runtime_tile_data_cache) {
-				tile_data = r_cell_data.runtime_tile_data_cache;
-			} else {
-				tile_data = atlas_source->get_tile_data(r_cell_data.cell.get_atlas_coords(), r_cell_data.cell.alternative_tile);
-			}
-			tile_y_sort_origin = tile_data->get_y_sort_origin();
-		}
+	const CellRenderingInfo &rendering_info = _get_cell_rendering_info(r_cell_data.cell, r_cache);
+	if (rendering_info.tile_data) {
+		is_valid = true;
+		const TileData *tile_data = r_cell_data.runtime_tile_data_cache ? r_cell_data.runtime_tile_data_cache : rendering_info.tile_data;
+		tile_y_sort_origin = tile_data->get_y_sort_origin();
 	}
 
 	if (is_valid) {
@@ -559,33 +624,37 @@ void TileMapLayer::_rendering_quadrants_update_cell(CellData &r_cell_data, SelfL
 			canvas_items_position = tile_set->map_to_local(rendering_quadrant_size * quadrant_coords);
 		}
 
-		Ref<RenderingQuadrant> rendering_quadrant;
-		if (rendering_quadrant_map.has(quadrant_coords)) {
-			// Reuse existing rendering quadrant.
-			rendering_quadrant = rendering_quadrant_map[quadrant_coords];
-		} else {
-			// Create a new rendering quadrant.
-			rendering_quadrant.instantiate();
-			rendering_quadrant->quadrant_coords = quadrant_coords;
-			rendering_quadrant->canvas_items_position = canvas_items_position;
-			rendering_quadrant_map[quadrant_coords] = rendering_quadrant;
-		}
-
-		// Mark the old quadrant as dirty (if it exists).
-		if (r_cell_data.rendering_quadrant.is_valid()) {
-			if (!r_cell_data.rendering_quadrant->dirty_quadrant_list_element.in_list()) {
-				r_dirty_rendering_quadrant_list.add(&r_cell_data.rendering_quadrant->dirty_quadrant_list_element);
+		// Cells next to each other tend to be in the same quadrant.
+		if (r_cache.last_quadrant.is_null() || r_cache.last_quadrant->quadrant_coords != quadrant_coords) {
+			Ref<RenderingQuadrant> &map_quadrant = rendering_quadrant_map[quadrant_coords];
+			if (map_quadrant.is_null()) {
+				// Create a new rendering quadrant.
+				map_quadrant.instantiate();
+				map_quadrant->quadrant_coords = quadrant_coords;
+				map_quadrant->canvas_items_position = canvas_items_position;
+				rendering_quadrants_order_dirty = true;
 			}
+			r_cache.last_quadrant = map_quadrant;
 		}
+		const Ref<RenderingQuadrant> &rendering_quadrant = r_cache.last_quadrant;
 
-		// Remove the cell from that quadrant.
-		if (r_cell_data.rendering_quadrant_list_element.in_list()) {
-			r_cell_data.rendering_quadrant_list_element.remove_from_list();
+		if (r_cell_data.rendering_quadrant != rendering_quadrant || !r_cell_data.rendering_quadrant_list_element.in_list()) {
+			// Mark the old quadrant as dirty (if it exists).
+			if (r_cell_data.rendering_quadrant.is_valid()) {
+				if (!r_cell_data.rendering_quadrant->dirty_quadrant_list_element.in_list()) {
+					r_dirty_rendering_quadrant_list.add(&r_cell_data.rendering_quadrant->dirty_quadrant_list_element);
+				}
+			}
+
+			// Remove the cell from that quadrant.
+			if (r_cell_data.rendering_quadrant_list_element.in_list()) {
+				r_cell_data.rendering_quadrant_list_element.remove_from_list();
+			}
+
+			// Add the cell to its new quadrant.
+			r_cell_data.rendering_quadrant = rendering_quadrant;
+			r_cell_data.rendering_quadrant->cells.add(&r_cell_data.rendering_quadrant_list_element);
 		}
-
-		// Add the cell to its new quadrant.
-		r_cell_data.rendering_quadrant = rendering_quadrant;
-		r_cell_data.rendering_quadrant->cells.add(&r_cell_data.rendering_quadrant_list_element);
 
 		// Add the new quadrant to the dirty quadrant list.
 		if (!rendering_quadrant->dirty_quadrant_list_element.in_list()) {
