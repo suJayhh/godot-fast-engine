@@ -35,12 +35,16 @@
 
 #include "core/doc_data.h"
 #include "core/object/script_language.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
 #include "core/templates/self_list.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/plugins/editor_plugin.h"
 #endif
+
+#include <atomic>
 
 class CSharpScript;
 class CSharpInstance;
@@ -146,6 +150,57 @@ private:
 	 * native Godot class.
 	 */
 	Ref<CSharpScript> base_script;
+
+	/**
+	 * Remembers which methods the C# class has, for the names that the engine asks for.
+	 * Most of these are callbacks that the class doesn't implement, and finding that out
+	 * in C# means comparing the name with every method of the class and its base classes.
+	 * Looking up a name doesn't lock, as methods can be called from any thread.
+	 */
+	class MethodPresenceCache {
+		static constexpr uint32_t CAPACITY_BITS = 7;
+		static constexpr uint32_t CAPACITY = 1 << CAPACITY_BITS;
+		static constexpr uint32_t MAX_NAMES = CAPACITY / 2;
+		static constexpr uintptr_t PRESENT_BIT = 1;
+
+		// Unique pointer of the name, plus `PRESENT_BIT` if the class has the method. 0 if unused.
+		std::atomic<uintptr_t> entries[CAPACITY] = {};
+		std::atomic<uint32_t> name_count = 0;
+		// Keeps the names alive, so that no other name can get the same pointer.
+		LocalVector<StringName> names;
+		Mutex mutex;
+
+		_FORCE_INLINE_ static uint32_t _get_first_slot(uintptr_t p_name) {
+			return uint32_t((uint64_t(p_name) * 0x9E3779B97F4A7C15) >> (64 - CAPACITY_BITS));
+		}
+
+	public:
+		enum Presence {
+			UNKNOWN,
+			MISSING,
+			PRESENT,
+		};
+
+		_FORCE_INLINE_ Presence find(const StringName &p_method) const {
+			const uintptr_t name = uintptr_t(p_method.data_unique_pointer());
+			for (uint32_t slot = _get_first_slot(name);; slot = (slot + 1) % CAPACITY) {
+				const uintptr_t entry = entries[slot].load(std::memory_order_acquire);
+				if ((entry & ~PRESENT_BIT) == name) {
+					return (entry & PRESENT_BIT) ? PRESENT : MISSING;
+				}
+				if (entry == 0) {
+					return UNKNOWN;
+				}
+			}
+		}
+
+		_FORCE_INLINE_ bool is_full() const { return name_count.load(std::memory_order_relaxed) >= MAX_NAMES; }
+
+		void insert(const StringName &p_method, bool p_present);
+		void clear();
+	};
+
+	mutable MethodPresenceCache method_presence_cache;
 
 	HashSet<Object *> instances;
 
@@ -318,6 +373,12 @@ class CSharpInstance : public ScriptInstance {
 
 	List<Callable> connected_event_signals;
 
+	/*
+	 * Whether the C# class has the method. Returns UNKNOWN when only C# can tell.
+	 */
+	CSharpScript::MethodPresenceCache::Presence _get_method_presence(const StringName &p_method) const;
+	bool _call_method(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error, Variant &r_ret) const;
+
 	bool _reference_owner_unsafe();
 
 	/*
@@ -408,11 +469,20 @@ class CSharpLanguage : public ScriptLanguage {
 	GDMono *gdmono = nullptr;
 	SelfList<CSharpScript>::List script_list;
 
+	// Scripts stay loaded even if nothing uses them for a moment. Otherwise, every new object whose class
+	// has no other instances would load its script and gather the information about its class again.
+	LocalVector<Ref<CSharpScript>> loaded_scripts;
+	Mutex loaded_scripts_mutex;
+
+	void _keep_script_loaded(const Ref<CSharpScript> &p_script);
+	void _release_loaded_scripts();
+
 	Mutex script_instances_mutex;
 	Mutex script_gchandle_release_mutex;
 	Mutex language_bind_mutex;
 
-	RBMap<Object *, CSharpScriptBinding> script_bindings;
+	// The instance binding of an object is a pointer to its element, which keeps its address.
+	HashMap<Object *, CSharpScriptBinding> script_bindings;
 
 #ifdef DEBUG_ENABLED
 	// List of unsafe object references
@@ -569,7 +639,11 @@ public:
 	bool overrides_external_editor() override;
 #endif
 
-	RBMap<Object *, CSharpScriptBinding>::Element *insert_script_binding(Object *p_object, const CSharpScriptBinding &p_script_binding);
+	_FORCE_INLINE_ static CSharpScriptBinding &get_script_binding(void *p_binding) {
+		return ((KeyValue<Object *, CSharpScriptBinding> *)p_binding)->value;
+	}
+
+	KeyValue<Object *, CSharpScriptBinding> *insert_script_binding(Object *p_object, const CSharpScriptBinding &p_script_binding);
 	bool setup_csharp_script_binding(CSharpScriptBinding &r_script_binding, Object *p_object);
 
 	static void tie_native_managed_to_unmanaged(GCHandleIntPtr p_gchandle_intptr, Object *p_unmanaged, const StringName *p_native_name, bool p_ref_counted);

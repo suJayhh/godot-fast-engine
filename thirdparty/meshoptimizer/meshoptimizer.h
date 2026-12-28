@@ -927,6 +927,13 @@ MESHOPTIMIZER_API float meshopt_dequantizeHalf(unsigned short h);
  */
 MESHOPTIMIZER_API void meshopt_setAllocator(void* (MESHOPTIMIZER_ALLOC_CALLCONV* allocate)(size_t), void (MESHOPTIMIZER_ALLOC_CALLCONV* deallocate)(void*));
 
+/**
+ * Set a function that runs work on several threads, which simplification of large meshes can use
+ * parallelFor must call task(context, index) for every index in [0, count) on any threads, and return after all calls are finished.
+ * The results don't depend on it. Pass NULL to go back to running everything on the calling thread.
+ */
+MESHOPTIMIZER_API void meshopt_setParallelFor(void (*parallelFor)(size_t count, void (*task)(void* context, size_t index), void* context));
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

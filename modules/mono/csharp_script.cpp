@@ -148,6 +148,8 @@ void CSharpLanguage::finalize() {
 
 	finalizing = true;
 
+	_release_loaded_scripts();
+
 	// Make sure all script binding gchandles are released before finalizing GDMono.
 	for (KeyValue<Object *, CSharpScriptBinding> &E : script_bindings) {
 		CSharpScriptBinding &script_binding = E.value;
@@ -187,6 +189,27 @@ void CSharpLanguage::finalize() {
 
 	finalizing = false;
 	finalized = true;
+}
+
+void CSharpLanguage::_keep_script_loaded(const Ref<CSharpScript> &p_script) {
+	// The editor has to be able to unload scripts, as their files can be removed or moved.
+	if (Engine::get_singleton()->is_editor_hint() || finalizing) {
+		return;
+	}
+
+	MutexLock lock(loaded_scripts_mutex);
+	if (!loaded_scripts.has(p_script)) {
+		loaded_scripts.push_back(p_script);
+	}
+}
+
+void CSharpLanguage::_release_loaded_scripts() {
+	LocalVector<Ref<CSharpScript>> released_scripts;
+	{
+		MutexLock lock(loaded_scripts_mutex);
+		SWAP(released_scripts, loaded_scripts);
+	}
+	// The scripts are freed here, without holding the lock.
 }
 
 Vector<String> CSharpLanguage::get_reserved_words() const {
@@ -1193,8 +1216,8 @@ bool CSharpLanguage::setup_csharp_script_binding(CSharpScriptBinding &r_script_b
 	return true;
 }
 
-RBMap<Object *, CSharpScriptBinding>::Element *CSharpLanguage::insert_script_binding(Object *p_object, const CSharpScriptBinding &p_script_binding) {
-	return script_bindings.insert(p_object, p_script_binding);
+KeyValue<Object *, CSharpScriptBinding> *CSharpLanguage::insert_script_binding(Object *p_object, const CSharpScriptBinding &p_script_binding) {
+	return &*script_bindings.insert(p_object, p_script_binding);
 }
 
 void *CSharpLanguage::_instance_binding_create_callback(void *, void *p_instance) {
@@ -1202,9 +1225,9 @@ void *CSharpLanguage::_instance_binding_create_callback(void *, void *p_instance
 
 	MutexLock lock(csharp_lang->language_bind_mutex);
 
-	RBMap<Object *, CSharpScriptBinding>::Element *match = csharp_lang->script_bindings.find((Object *)p_instance);
+	HashMap<Object *, CSharpScriptBinding>::Iterator match = csharp_lang->script_bindings.find((Object *)p_instance);
 	if (match) {
-		return (void *)match;
+		return (void *)&*match;
 	}
 
 	CSharpScriptBinding script_binding;
@@ -1230,9 +1253,9 @@ void CSharpLanguage::_instance_binding_free_callback(void *, void *, void *p_bin
 	{
 		MutexLock lock(csharp_lang->language_bind_mutex);
 
-		RBMap<Object *, CSharpScriptBinding>::Element *data = (RBMap<Object *, CSharpScriptBinding>::Element *)p_binding;
+		KeyValue<Object *, CSharpScriptBinding> *data = (KeyValue<Object *, CSharpScriptBinding> *)p_binding;
 
-		CSharpScriptBinding &script_binding = data->value();
+		CSharpScriptBinding &script_binding = data->value;
 
 		if (script_binding.inited) {
 			// Set the native instance field to IntPtr.Zero, if not yet garbage collected.
@@ -1244,7 +1267,9 @@ void CSharpLanguage::_instance_binding_free_callback(void *, void *, void *p_bin
 			script_binding.inited = false;
 		}
 
-		csharp_lang->script_bindings.erase(data);
+		// Copied, because `erase()` may still use the key after freeing the element.
+		Object *object = data->key;
+		csharp_lang->script_bindings.erase(object);
 	}
 }
 
@@ -1256,7 +1281,7 @@ GDExtensionBool CSharpLanguage::_instance_binding_reference_callback(void *p_tok
 
 	CRASH_COND(!p_binding);
 
-	CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)p_binding)->get();
+	CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(p_binding);
 
 	RefCounted *rc_owner = Object::cast_to<RefCounted>(script_binding.owner);
 
@@ -1338,7 +1363,7 @@ void *CSharpLanguage::get_instance_binding_with_setup(Object *p_object) {
 	// `setup_csharp_script_binding` may call `reference()`. It was moved here outside to fix that.
 
 	if (binding) {
-		CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)binding)->value();
+		CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(binding);
 
 		if (!script_binding.inited) {
 			MutexLock lock(CSharpLanguage::get_singleton()->get_language_bind_mutex());
@@ -1400,7 +1425,7 @@ void CSharpLanguage::tie_native_managed_to_unmanaged(GCHandleIntPtr p_gchandle_i
 
 	void *binding = CSharpLanguage::get_singleton()->get_instance_binding(p_unmanaged);
 
-	CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)binding)->value();
+	CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(binding);
 	script_binding.inited = true;
 	script_binding.type_name = *p_native_name;
 	script_binding.gchandle = gchandle;
@@ -1537,8 +1562,7 @@ void CSharpInstance::get_property_list(List<PropertyInfo> *p_properties) const {
 
 	Variant ret;
 	Callable::CallError call_error;
-	bool ok = GDMonoCache::managed_callbacks.CSharpInstanceBridge_Call(
-			gchandle.get_intptr(), &method, nullptr, 0, &call_error, &ret);
+	bool ok = _call_method(method, nullptr, 0, call_error, ret);
 
 	// CALL_ERROR_INVALID_METHOD would simply mean it was not overridden
 	if (call_error.error != Callable::CallError::CALL_ERROR_INVALID_METHOD) {
@@ -1599,8 +1623,7 @@ bool CSharpInstance::property_can_revert(const StringName &p_name) const {
 
 	Variant ret;
 	Callable::CallError call_error;
-	GDMonoCache::managed_callbacks.CSharpInstanceBridge_Call(
-			gchandle.get_intptr(), &SNAME("_property_can_revert"), args, 1, &call_error, &ret);
+	_call_method(SNAME("_property_can_revert"), args, 1, call_error, ret);
 
 	if (call_error.error != Callable::CallError::CALL_OK) {
 		return false;
@@ -1612,13 +1635,16 @@ bool CSharpInstance::property_can_revert(const StringName &p_name) const {
 void CSharpInstance::validate_property(PropertyInfo &p_property) const {
 	ERR_FAIL_COND(script.is_null());
 
+	if (_get_method_presence(SNAME("_validate_property")) == CSharpScript::MethodPresenceCache::MISSING) {
+		return;
+	}
+
 	Variant property_arg = (Dictionary)p_property;
 	const Variant *args[1] = { &property_arg };
 
 	Variant ret;
 	Callable::CallError call_error;
-	GDMonoCache::managed_callbacks.CSharpInstanceBridge_Call(
-			gchandle.get_intptr(), &SNAME("_validate_property"), args, 1, &call_error, &ret);
+	_call_method(SNAME("_validate_property"), args, 1, call_error, ret);
 
 	if (call_error.error != Callable::CallError::CALL_OK) {
 		return;
@@ -1635,8 +1661,7 @@ bool CSharpInstance::property_get_revert(const StringName &p_name, Variant &r_re
 
 	Variant ret;
 	Callable::CallError call_error;
-	GDMonoCache::managed_callbacks.CSharpInstanceBridge_Call(
-			gchandle.get_intptr(), &SNAME("_property_get_revert"), args, 1, &call_error, &ret);
+	_call_method(SNAME("_property_get_revert"), args, 1, call_error, ret);
 
 	if (call_error.error != Callable::CallError::CALL_OK) {
 		return false;
@@ -1663,8 +1688,49 @@ bool CSharpInstance::has_method(const StringName &p_method) const {
 		return false;
 	}
 
+	switch (_get_method_presence(p_method)) {
+		case CSharpScript::MethodPresenceCache::MISSING:
+			return false;
+		case CSharpScript::MethodPresenceCache::PRESENT:
+			return true;
+		case CSharpScript::MethodPresenceCache::UNKNOWN:
+			break;
+	}
+
 	return GDMonoCache::managed_callbacks.CSharpInstanceBridge_HasMethodUnknownParams(
 			gchandle.get_intptr(), &p_method);
+}
+
+CSharpScript::MethodPresenceCache::Presence CSharpInstance::_get_method_presence(const StringName &p_method) const {
+	using PresenceCache = CSharpScript::MethodPresenceCache;
+
+	// Without a strong handle, the C# object may be gone already, and then the calls have to fail in C#.
+	if (gchandle.is_released() || gchandle.is_weak()) {
+		return PresenceCache::UNKNOWN;
+	}
+
+	PresenceCache &cache = script->method_presence_cache;
+
+	PresenceCache::Presence presence = cache.find(p_method);
+	if (unlikely(presence == PresenceCache::UNKNOWN) && !cache.is_full()) {
+		const bool present = GDMonoCache::managed_callbacks.CSharpInstanceBridge_HasMethodUnknownParams(
+				gchandle.get_intptr(), &p_method);
+		cache.insert(p_method, present);
+		presence = present ? PresenceCache::PRESENT : PresenceCache::MISSING;
+	}
+
+	return presence;
+}
+
+bool CSharpInstance::_call_method(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error, Variant &r_ret) const {
+	if (_get_method_presence(p_method) == CSharpScript::MethodPresenceCache::MISSING) {
+		// The same result as calling it, without entering C#.
+		r_error.error = Callable::CallError::CALL_ERROR_INVALID_METHOD;
+		return false;
+	}
+
+	return GDMonoCache::managed_callbacks.CSharpInstanceBridge_Call(
+			gchandle.get_intptr(), &p_method, p_args, p_argcount, &r_error, &r_ret);
 }
 
 int CSharpInstance::get_method_argument_count(const StringName &p_method, bool *r_is_valid) const {
@@ -1699,8 +1765,7 @@ Variant CSharpInstance::callp(const StringName &p_method, const Variant **p_args
 	ERR_FAIL_COND_V(script.is_null(), Variant());
 
 	Variant ret;
-	GDMonoCache::managed_callbacks.CSharpInstanceBridge_Call(
-			gchandle.get_intptr(), &p_method, p_args, p_argcount, &r_error, &ret);
+	_call_method(p_method, p_args, p_argcount, r_error, ret);
 
 	return ret;
 }
@@ -1959,8 +2024,7 @@ void CSharpInstance::_call_notification(int p_notification, bool p_reversed) {
 
 	Variant ret;
 	Callable::CallError call_error;
-	GDMonoCache::managed_callbacks.CSharpInstanceBridge_Call(
-			gchandle.get_intptr(), &SNAME("_notification"), args, 1, &call_error, &ret);
+	_call_method(SNAME("_notification"), args, 1, call_error, ret);
 }
 
 String CSharpInstance::to_string(bool *r_valid) {
@@ -2029,7 +2093,7 @@ CSharpInstance::~CSharpInstance() {
 
 		void *data = CSharpLanguage::get_instance_binding_with_setup(owner);
 		CRASH_COND(data == nullptr);
-		CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
+		CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(data);
 		CRASH_COND(!script_binding.inited);
 
 #ifdef DEBUG_ENABLED
@@ -2240,6 +2304,8 @@ void CSharpScript::reload_registered_script(Ref<CSharpScript> p_script) {
 
 	p_script->_update_exports();
 
+	CSharpLanguage::get_singleton()->_keep_script_loaded(p_script);
+
 #ifdef TOOLS_ENABLED
 	// If the EditorFileSystem singleton is available, update the file;
 	// otherwise, the file will be updated when the singleton becomes available.
@@ -2250,8 +2316,42 @@ void CSharpScript::reload_registered_script(Ref<CSharpScript> p_script) {
 #endif
 }
 
+void CSharpScript::MethodPresenceCache::insert(const StringName &p_method, bool p_present) {
+	MutexLock lock(mutex);
+
+	if (is_full() || find(p_method) != UNKNOWN) {
+		return;
+	}
+
+	const uintptr_t name = uintptr_t(p_method.data_unique_pointer());
+	if (name == 0) {
+		return;
+	}
+
+	names.push_back(p_method);
+	name_count.store(names.size(), std::memory_order_relaxed);
+
+	uint32_t slot = _get_first_slot(name);
+	while (entries[slot].load(std::memory_order_relaxed) != 0) {
+		slot = (slot + 1) % CAPACITY;
+	}
+	entries[slot].store(name | (p_present ? PRESENT_BIT : 0), std::memory_order_release);
+}
+
+void CSharpScript::MethodPresenceCache::clear() {
+	MutexLock lock(mutex);
+
+	for (std::atomic<uintptr_t> &entry : entries) {
+		entry.store(0, std::memory_order_relaxed);
+	}
+	names.clear();
+	name_count.store(0, std::memory_order_relaxed);
+}
+
 // Extract information about the script using the mono class.
 void CSharpScript::update_script_class_info(Ref<CSharpScript> p_script) {
+	p_script->method_presence_cache.clear();
+
 	TypeInfo type_info;
 
 	// TODO: Use GDExtension godot_dictionary
@@ -2381,7 +2481,7 @@ CSharpInstance *CSharpScript::_create_instance(const Variant **p_args, int p_arg
 		void *data = CSharpLanguage::get_existing_instance_binding(p_owner);
 		CRASH_COND(data == nullptr);
 
-		CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
+		CSharpScriptBinding &script_binding = CSharpLanguage::get_script_binding(data);
 		if (script_binding.inited && !script_binding.gchandle.is_released()) {
 			GDMonoCache::managed_callbacks.CSharpInstanceBridge_CallDispose(
 					script_binding.gchandle.get_intptr(), /* okIfNull */ true);

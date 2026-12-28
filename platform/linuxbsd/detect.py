@@ -203,6 +203,22 @@ def configure(env: "SConsEnvironment"):
 
     env.Append(CCFLAGS=["-ffp-contract=off"])
 
+    # Some distributions enable hardening in their compilers by default. It makes the engine about 6% slower
+    # and official builds don't have it. These flags come first, so `ccflags` and `linkflags` can turn it on.
+    if not env.dev_build and not (
+        env["use_ubsan"] or env["use_asan"] or env["use_lsan"] or env["use_tsan"] or env["use_msan"]
+    ):
+        hardening_flags = ["-fno-stack-protector"]
+        if env["arch"] in ["x86_32", "x86_64"]:
+            hardening_flags += ["-fcf-protection=none"]
+        if not env["use_llvm"]:
+            hardening_flags += ["-fno-stack-clash-protection"]
+        hardening_flags += ["-U_FORTIFY_SOURCE"]
+        if env["library_type"] == "executable":
+            hardening_flags.insert(0, "-fno-pie")
+            env.Prepend(LINKFLAGS=["-no-pie"])
+        env.Prepend(CCFLAGS=hardening_flags)
+
     if env["library_type"] == "shared_library":
         env.Append(CCFLAGS=["-fPIC"])
 

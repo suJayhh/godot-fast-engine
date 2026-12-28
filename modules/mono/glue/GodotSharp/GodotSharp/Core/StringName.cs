@@ -17,7 +17,14 @@ namespace Godot
     {
         internal godot_string_name.movable NativeValue;
 
-        private WeakReference<IDisposable>? _weakReferenceToSelf;
+        private int _trackerSlot;
+
+        // The names that were converted from strings recently. Most conversions are of string literals,
+        // which would otherwise create the same StringName again for each call.
+        private static readonly StringConversionCache<StringName> _conversionCache = new(static name => new StringName(name) { _isShared = true });
+
+        // Others may get this instance for the same string, so it can only be disposed by the finalizer.
+        private bool _isShared;
 
         ~StringName()
         {
@@ -29,25 +36,28 @@ namespace Godot
         /// </summary>
         public void Dispose()
         {
+            if (_isShared && !DisposablesTracker.IsShuttingDown)
+                return;
+
             Dispose(true);
             GC.SuppressFinalize(this);
         }
 
         public void Dispose(bool disposing)
         {
+            if (disposing && _isShared && !DisposablesTracker.IsShuttingDown)
+                return;
+
             // Always dispose `NativeValue` even if disposing is true
             NativeValue.DangerousSelfRef.Dispose();
 
-            if (_weakReferenceToSelf != null)
-            {
-                DisposablesTracker.UnregisterDisposable(_weakReferenceToSelf);
-            }
+            DisposablesTracker.UnregisterDisposable(ref _trackerSlot);
         }
 
         private StringName(godot_string_name nativeValueToOwn)
         {
             NativeValue = (godot_string_name.movable)nativeValueToOwn;
-            _weakReferenceToSelf = DisposablesTracker.RegisterDisposable(this);
+            _trackerSlot = DisposablesTracker.RegisterDisposable(this);
         }
 
         // Explicit name to make it very clear
@@ -70,7 +80,7 @@ namespace Godot
             if (!string.IsNullOrEmpty(name))
             {
                 NativeValue = (godot_string_name.movable)NativeFuncs.godotsharp_string_name_new_from_string(name);
-                _weakReferenceToSelf = DisposablesTracker.RegisterDisposable(this);
+                _trackerSlot = DisposablesTracker.RegisterDisposable(this);
             }
         }
 
@@ -78,7 +88,7 @@ namespace Godot
         /// Converts a string to a <see cref="StringName"/>.
         /// </summary>
         /// <param name="from">The string to convert.</param>
-        public static implicit operator StringName(string from) => new StringName(from);
+        public static implicit operator StringName(string from) => _conversionCache.Get(from) ?? new StringName(from);
 
         /// <summary>
         /// Converts a <see cref="StringName"/> to a string.

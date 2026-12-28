@@ -30,9 +30,37 @@
 
 #include "register_types.h"
 
+#include "core/object/worker_thread_pool.h"
 #include "scene/resources/surface_tool.h"
 
 #include <thirdparty/meshoptimizer/meshoptimizer.h>
+
+struct ParallelForJob {
+	void (*task)(void *p_context, size_t p_index) = nullptr;
+	void *context = nullptr;
+};
+
+static void _parallel_for_task(void *p_job, uint32_t p_index) {
+	const ParallelForJob *job = static_cast<const ParallelForJob *>(p_job);
+	job->task(job->context, p_index);
+}
+
+static void _parallel_for(size_t p_count, void (*p_task)(void *p_context, size_t p_index), void *p_context) {
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (!pool || pool->get_thread_count() < 2 || pool->get_thread_index() != -1) {
+		// Threads of the pool don't wait for each other.
+		for (size_t i = 0; i < p_count; i++) {
+			p_task(p_context, i);
+		}
+		return;
+	}
+
+	ParallelForJob job;
+	job.task = p_task;
+	job.context = p_context;
+	WorkerThreadPool::GroupID group_task = pool->add_native_group_task(&_parallel_for_task, &job, p_count, -1, true, "meshoptimizer");
+	pool->wait_for_group_task_completion(group_task);
+}
 
 void initialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
@@ -47,6 +75,8 @@ void initialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
 	SurfaceTool::generate_remap_func = meshopt_generateVertexRemap;
 	SurfaceTool::remap_vertex_func = meshopt_remapVertexBuffer;
 	SurfaceTool::remap_index_func = meshopt_remapIndexBuffer;
+
+	meshopt_setParallelFor(_parallel_for);
 }
 
 void uninitialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
@@ -61,4 +91,6 @@ void uninitialize_meshoptimizer_module(ModuleInitializationLevel p_level) {
 	SurfaceTool::generate_remap_func = nullptr;
 	SurfaceTool::remap_vertex_func = nullptr;
 	SurfaceTool::remap_index_func = nullptr;
+
+	meshopt_setParallelFor(nullptr);
 }

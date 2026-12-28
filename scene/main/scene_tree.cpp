@@ -1230,7 +1230,18 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 	uint32_t node_count = nodes_copy.size();
 	Node **nodes_ptr = (Node **)nodes_copy.ptr(); // Force cast, pointer will not change.
 
+	constexpr uint32_t PREFETCH_DISTANCE = 6;
+
 	for (uint32_t i = 0; i < node_count; i++) {
+		if (i + PREFETCH_DISTANCE < node_count) {
+			// Nodes are all over the memory. These are only hints, it doesn't matter if the node doesn't exist anymore.
+			const Node *next = nodes_ptr[i + PREFETCH_DISTANCE];
+			prefetch_read(next); // The virtual methods.
+			prefetch_read(&next->data.tree);
+			prefetch_read(&next->data.physics_process_priority); // Next to the flags for processing.
+			prefetch_read(next + 1); // What the inheriting class adds.
+		}
+
 		Node *n = nodes_ptr[i];
 		if (nodes_removed_on_group_call.has(n)) {
 			// Node may have been removed during process, skip it.

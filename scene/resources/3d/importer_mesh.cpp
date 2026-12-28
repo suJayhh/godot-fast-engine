@@ -33,6 +33,7 @@
 #include "core/io/marshalls.h"
 #include "core/math/random_pcg.h"
 #include "core/object/class_db.h"
+#include "core/templates/a_hash_map.h"
 #include "scene/resources/surface_tool.h"
 
 #ifndef PHYSICS_3D_DISABLED
@@ -643,13 +644,21 @@ void ImporterMesh::generate_lods(float p_normal_merge_angle, Array p_bone_transf
 		float normal_merge_threshold = Math::cos(Math::deg_to_rad(p_normal_merge_angle));
 		const Vector3 *normals_ptr = normals.ptr();
 
-		HashMap<Vector3, LocalVector<Pair<int, int>>> unique_vertices;
+		// First merged vertex at each position. The others at the same position follow in `next_close_vertex`.
+		AHashMap<Vector3, int> unique_vertices(vertex_count);
+		LocalVector<int> next_close_vertex;
 
 		LocalVector<int> vertex_remap;
 		LocalVector<int> vertex_inverse_remap;
 		LocalVector<Vector3> merged_vertices;
 		LocalVector<Vector3> merged_normals;
 		LocalVector<int> merged_normals_counts;
+		next_close_vertex.reserve(vertex_count);
+		vertex_remap.reserve(vertex_count);
+		vertex_inverse_remap.reserve(vertex_count);
+		merged_vertices.reserve(vertex_count);
+		merged_normals.reserve(vertex_count);
+		merged_normals_counts.reserve(vertex_count);
 		const Vector2 *uvs_ptr = uvs.ptr();
 		const Vector2 *uv2s_ptr = uv2s.ptr();
 		const float *tangents_ptr = tangents.ptr();
@@ -659,45 +668,40 @@ void ImporterMesh::generate_lods(float p_normal_merge_angle, Array p_bone_transf
 			const Vector3 &v = vertices_ptr[j];
 			const Vector3 &n = normals_ptr[j];
 
-			HashMap<Vector3, LocalVector<Pair<int, int>>>::Iterator E = unique_vertices.find(v);
+			int *first_close_vertex = unique_vertices.getptr(v);
+			int last_close_vertex = -1;
+			bool found = false;
 
-			if (E) {
-				const LocalVector<Pair<int, int>> &close_verts = E->value;
-
-				bool found = false;
-				for (const Pair<int, int> &idx : close_verts) {
-					bool is_uvs_close = (!uvs_ptr || uvs_ptr[j].distance_squared_to(uvs_ptr[idx.second]) < CMP_EPSILON2);
-					bool is_uv2s_close = (!uv2s_ptr || uv2s_ptr[j].distance_squared_to(uv2s_ptr[idx.second]) < CMP_EPSILON2);
-					bool is_tang_aligned = !tangents_ptr || (tangents_ptr[j * 4 + 3] < 0) == (tangents_ptr[idx.second * 4 + 3] < 0);
-					ERR_FAIL_INDEX(idx.second, normals.size());
-					bool is_normals_close = normals[idx.second].dot(n) > normal_merge_threshold;
-					bool is_col_close = (!colors_ptr || colors_ptr[j].is_equal_approx(colors_ptr[idx.second]));
-					if (is_uvs_close && is_uv2s_close && is_normals_close && is_tang_aligned && is_col_close) {
-						vertex_remap.push_back(idx.first);
-						merged_normals[idx.first] += normals[idx.second];
-						merged_normals_counts[idx.first]++;
-						found = true;
-						break;
-					}
+			for (int k = first_close_vertex ? *first_close_vertex : -1; k != -1; k = next_close_vertex[k]) {
+				const Pair<int, int> idx(k, vertex_inverse_remap[k]);
+				bool is_uvs_close = (!uvs_ptr || uvs_ptr[j].distance_squared_to(uvs_ptr[idx.second]) < CMP_EPSILON2);
+				bool is_uv2s_close = (!uv2s_ptr || uv2s_ptr[j].distance_squared_to(uv2s_ptr[idx.second]) < CMP_EPSILON2);
+				bool is_tang_aligned = !tangents_ptr || (tangents_ptr[j * 4 + 3] < 0) == (tangents_ptr[idx.second * 4 + 3] < 0);
+				ERR_FAIL_INDEX(idx.second, normals.size());
+				bool is_normals_close = normals_ptr[idx.second].dot(n) > normal_merge_threshold;
+				bool is_col_close = (!colors_ptr || colors_ptr[j].is_equal_approx(colors_ptr[idx.second]));
+				if (is_uvs_close && is_uv2s_close && is_normals_close && is_tang_aligned && is_col_close) {
+					vertex_remap.push_back(idx.first);
+					merged_normals[idx.first] += normals_ptr[idx.second];
+					merged_normals_counts[idx.first]++;
+					found = true;
+					break;
 				}
+				last_close_vertex = k;
+			}
 
-				if (!found) {
-					int vcount = merged_vertices.size();
-					unique_vertices[v].push_back(Pair<int, int>(vcount, j));
-					vertex_inverse_remap.push_back(j);
-					merged_vertices.push_back(v);
-					vertex_remap.push_back(vcount);
-					merged_normals.push_back(normals_ptr[j]);
-					merged_normals_counts.push_back(1);
-				}
-			} else {
+			if (!found) {
 				int vcount = merged_vertices.size();
-				unique_vertices[v] = LocalVector<Pair<int, int>>();
-				unique_vertices[v].push_back(Pair<int, int>(vcount, j));
+				if (last_close_vertex == -1) {
+					unique_vertices.insert_new(v, vcount);
+				} else {
+					next_close_vertex[last_close_vertex] = vcount;
+				}
+				next_close_vertex.push_back(-1);
 				vertex_inverse_remap.push_back(j);
 				merged_vertices.push_back(v);
 				vertex_remap.push_back(vcount);
-				merged_normals.push_back(normals_ptr[j]);
+				merged_normals.push_back(n);
 				merged_normals_counts.push_back(1);
 			}
 		}
@@ -705,7 +709,7 @@ void ImporterMesh::generate_lods(float p_normal_merge_angle, Array p_bone_transf
 		LocalVector<int> merged_indices;
 		merged_indices.resize(index_count);
 		for (unsigned int j = 0; j < index_count; j++) {
-			merged_indices[j] = vertex_remap[indices[j]];
+			merged_indices[j] = vertex_remap[indices_ptr[j]];
 		}
 
 		unsigned int merged_vertex_count = merged_vertices.size();
