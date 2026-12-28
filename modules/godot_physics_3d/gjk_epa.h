@@ -37,4 +37,6 @@ bool gjk_epa_calculate_penetration(const GodotShape3D *p_shape_A, const Transfor
 bool gjk_epa_calculate_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 &r_result_A, Vector3 &r_result_B);
 // Returns the same as `gjk_epa_calculate_distance()`, but it's faster as it doesn't have to find the closest points.
 // The direction is tried before searching for another one, and it's set to the one that was found, if any. It must be zero if it isn't known yet.
-bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_direction = nullptr, const Vector3 *p_other_directions = nullptr, int p_other_direction_count = 0);
+bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_direction = nullptr);
+// Same as above for the faces of concave shapes, which are also tried with other directions.
+bool gjk_epa_is_face_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotFaceShape3D *p_face, const Transform3D &p_transform_B, Vector3 *r_direction = nullptr, const Vector3 *p_other_directions = nullptr, int p_other_direction_count = 0);

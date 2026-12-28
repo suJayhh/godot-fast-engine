@@ -30,6 +30,10 @@
 
 #include "gjk_epa.h"
 
+#include "core/math/simd_config.h"
+
+#include <cfloat>
+
 /* Disabling formatting for thirdparty code snippet */
 /* clang-format off */
 
@@ -174,9 +178,26 @@ struct	MinkowskiDiff {
 
 typedef	MinkowskiDiff tShape;
 
+// -- GODOT start --
+// Same as `MinkowskiDiff` without margins, for shapes with known types.
+template <typename SupportA, typename SupportB>
+struct	MinkowskiDiffOf {
+	SupportA support_A;
+	SupportB support_B;
+
+	MinkowskiDiffOf(const SupportA& p_support_A, const SupportB& p_support_B) :
+		support_A(p_support_A), support_B(p_support_B) {}
+
+	_FORCE_INLINE_ Vector3 Support0(const Vector3& d) const { return support_A.get_support(d); }
+	_FORCE_INLINE_ Vector3 Support1(const Vector3& d) const { return support_B.get_support(d); }
+	_FORCE_INLINE_ Vector3 Support(const Vector3& d) const { return support_A.get_support(d) - support_B.get_support(-d); }
+};
+// -- GODOT end --
+
 
 // GJK
-struct	GJK
+template <typename TShape>
+struct	GJKOf
 {
 	/* Types		*/
 	struct	sSV
@@ -194,7 +215,7 @@ struct	GJK
 		Inside,
 		Failed		};};
 		/* Fields		*/
-		tShape			m_shape;
+		const TShape*	m_shape = nullptr;
 		Vector3		m_ray;
 		real_t		m_distance = 0.0f;
 		sSimplex		m_simplices[2];
@@ -203,9 +224,9 @@ struct	GJK
 		U				m_nfree = 0;
 		U				m_current = 0;
 		sSimplex*		m_simplex = nullptr;
-		eStatus::_		m_status;
+		typename eStatus::_		m_status;
 		/* Methods		*/
-		GJK()
+		GJKOf()
 		{
 			Initialize();
 		}
@@ -219,7 +240,7 @@ struct	GJK
 		}
 		// -- GODOT start --
 		// If only the status is needed, it doesn't have to find the closest points to know that the shapes are separated.
-		eStatus::_			Evaluate(const tShape& shapearg,const Vector3& guess,bool status_only=false)
+		typename eStatus::_			Evaluate(const TShape& shapearg,const Vector3& guess,bool status_only=false)
 		// -- GODOT end --
 		{
 			U			iterations=0;
@@ -235,7 +256,7 @@ struct	GJK
 			m_nfree				=	4;
 			m_current			=	0;
 			m_status			=	eStatus::Valid;
-			m_shape				=	shapearg;
+			m_shape				=	&shapearg;
 			m_distance			=	0;
 			/* Initialize simplex		*/
 			m_simplices[0].rank	=	0;
@@ -424,7 +445,7 @@ struct	GJK
 		void				getsupport(const Vector3& d,sSV& sv) const
 		{
 			sv.d	=	d/d.length();
-			sv.w	=	m_shape.Support(sv.d);
+			sv.w	=	m_shape->Support(sv.d);
 		}
 		void				removevertice(sSimplex& simplex)
 		{
@@ -553,6 +574,8 @@ struct	GJK
 			return(-1);
 		}
 };
+
+typedef	GJKOf<tShape> GJK;
 
 	// EPA
 	struct	EPA
@@ -1007,7 +1030,137 @@ bool Penetration(	const GodotShape3D*	shape0,
 
 /* clang-format on */
 
-static _FORCE_INLINE_ bool _is_separating_direction(const GjkEpa2::tShape &p_shape, const Vector3 &p_direction) {
+#ifdef MATH_SSE2
+struct _SupportVector {
+	__m128 v;
+
+	_FORCE_INLINE_ operator Vector3() const {
+		float components[4];
+		_mm_storeu_ps(components, v);
+		return Vector3(components[0], components[1], components[2]);
+	}
+	_FORCE_INLINE_ _SupportVector operator+(const _SupportVector &p_other) const { return { _mm_add_ps(v, p_other.v) }; }
+	_FORCE_INLINE_ _SupportVector operator-(const _SupportVector &p_other) const { return { _mm_sub_ps(v, p_other.v) }; }
+	_FORCE_INLINE_ _SupportVector operator*(real_t p_value) const { return { _mm_mul_ps(v, _mm_set1_ps(p_value)) }; }
+
+	_SupportVector(__m128 p_vector) :
+			v(p_vector) {}
+	_SupportVector(const Vector3 &p_vector) :
+			v(_mm_movelh_ps(_mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&p_vector.x), _mm_load_ss(&p_vector.z))) {}
+};
+#else
+typedef Vector3 _SupportVector;
+#endif
+
+// The support points of shapes in a direction, both in global coordinates. They're the same as those of `get_support()`.
+
+struct _TransformSupport {
+	const Transform3D &transform;
+#ifdef MATH_SSE2
+	__m128 rows[3];
+	__m128 columns[4];
+#endif
+
+	_FORCE_INLINE_ _SupportVector get_local_direction(const Vector3 &p_direction) const {
+#ifdef MATH_SSE2
+		const __m128 x = _mm_mul_ps(rows[0], _mm_set1_ps(p_direction.x));
+		const __m128 y = _mm_mul_ps(rows[1], _mm_set1_ps(p_direction.y));
+		const __m128 z = _mm_mul_ps(rows[2], _mm_set1_ps(p_direction.z));
+		const __m128 direction = _mm_add_ps(_mm_add_ps(x, y), z);
+		const __m128 squares = _mm_mul_ps(direction, direction);
+		const __m128 length_squared = _mm_add_ss(_mm_add_ss(squares, _mm_shuffle_ps(squares, squares, _MM_SHUFFLE(1, 1, 1, 1))), _mm_movehl_ps(squares, squares));
+		// It isn't normalized like this if any of the components isn't finite, or all of them are 0.
+		const float length_squared_f = _mm_cvtss_f32(length_squared);
+		if (likely(length_squared_f > 0.0f && length_squared_f < FLT_MAX)) {
+			const __m128 length = _mm_sqrt_ss(length_squared);
+			return _mm_div_ps(direction, _mm_shuffle_ps(length, length, _MM_SHUFFLE(0, 0, 0, 0)));
+		}
+#endif
+		return transform.basis.xform_inv(p_direction).normalized();
+	}
+
+	_FORCE_INLINE_ _SupportVector xform(const _SupportVector &p_vector) const {
+#ifdef MATH_SSE2
+		const __m128 x = _mm_mul_ps(columns[0], _mm_shuffle_ps(p_vector.v, p_vector.v, _MM_SHUFFLE(0, 0, 0, 0)));
+		const __m128 y = _mm_mul_ps(columns[1], _mm_shuffle_ps(p_vector.v, p_vector.v, _MM_SHUFFLE(1, 1, 1, 1)));
+		const __m128 z = _mm_mul_ps(columns[2], _mm_shuffle_ps(p_vector.v, p_vector.v, _MM_SHUFFLE(2, 2, 2, 2)));
+		return _mm_add_ps(_mm_add_ps(_mm_add_ps(x, y), z), columns[3]);
+#else
+		return transform.xform(p_vector);
+#endif
+	}
+
+	_TransformSupport(const Transform3D &p_transform) :
+			transform(p_transform) {
+#ifdef MATH_SSE2
+		for (int i = 0; i < 3; i++) {
+			const Vector3 &row = p_transform.basis.rows[i];
+			rows[i] = _mm_setr_ps(row.x, row.y, row.z, 0.0f);
+			columns[i] = rows[i];
+		}
+		columns[3] = _mm_setzero_ps();
+		_MM_TRANSPOSE4_PS(columns[0], columns[1], columns[2], columns[3]);
+		columns[3] = _SupportVector(p_transform.origin).v;
+#endif
+	}
+};
+
+struct _ShapeSupport : public _TransformSupport {
+	const GodotShape3D *shape;
+
+	_FORCE_INLINE_ _SupportVector get_support(const Vector3 &p_direction) const {
+		return xform(shape->get_support(get_local_direction(p_direction)));
+	}
+
+	_ShapeSupport(const GodotShape3D *p_shape, const Transform3D &p_transform) :
+			_TransformSupport(p_transform), shape(p_shape) {}
+};
+
+struct _CapsuleSupport : public _TransformSupport {
+	real_t radius;
+	Vector3 half_axis; // Without the spheres. X and Z are -0, adding it never changes other values.
+	Vector3 motion;
+	bool moves;
+
+	_FORCE_INLINE_ _SupportVector get_support(const Vector3 &p_direction) const {
+		const _SupportVector direction = get_local_direction(p_direction);
+		_SupportVector support = direction * radius;
+#ifdef MATH_SSE2
+		// Set the sign of the half axis.
+		const __m128 y = _mm_shuffle_ps(support.v, support.v, _MM_SHUFFLE(1, 1, 1, 1));
+		const __m128 sign = _mm_andnot_ps(_mm_cmpgt_ps(y, _mm_setzero_ps()), _mm_setr_ps(0.0f, -0.0f, 0.0f, 0.0f));
+		support = support + _SupportVector(_mm_xor_ps(_SupportVector(half_axis).v, sign));
+#else
+		support.y += (support.y > 0) ? half_axis.y : -half_axis.y;
+#endif
+		if (moves && Vector3(direction).dot(motion) > 0) {
+			support = support + _SupportVector(motion);
+		}
+		return xform(support);
+	}
+
+	_CapsuleSupport(const GodotCapsuleShape3D *p_capsule, const Vector3 &p_motion, const Transform3D &p_transform) :
+			_TransformSupport(p_transform), radius(p_capsule->get_radius()), half_axis(-0.0, p_capsule->get_height() * 0.5 - p_capsule->get_radius(), -0.0), motion(p_motion), moves(p_motion != Vector3()) {}
+};
+
+struct _FaceSupport : public _TransformSupport {
+	const Vector3 *local_vertices;
+	_SupportVector vertices[3];
+
+	_FORCE_INLINE_ _SupportVector get_support(const Vector3 &p_direction) const {
+		const Vector3 direction = get_local_direction(p_direction);
+		const real_t distances[3] = { direction.dot(local_vertices[0]), direction.dot(local_vertices[1]), direction.dot(local_vertices[2]) };
+		int best = distances[1] > distances[0] ? 1 : 0;
+		best = distances[2] > distances[best] ? 2 : best;
+		return vertices[best];
+	}
+
+	_FaceSupport(const GodotFaceShape3D *p_face, const Transform3D &p_transform) :
+			_TransformSupport(p_transform), local_vertices(p_face->vertex), vertices{ xform(p_face->vertex[0]), xform(p_face->vertex[1]), xform(p_face->vertex[2]) } {}
+};
+
+template <typename TShape>
+static _FORCE_INLINE_ bool _is_separating_direction(const TShape &p_shape, const Vector3 &p_direction) {
 	const Vector3 support_A = p_shape.Support0(p_direction);
 	const Vector3 support_B = p_shape.Support1(-p_direction);
 	// Must be more than the rounding errors, these depend on how large the coordinates are.
@@ -1016,9 +1169,11 @@ static _FORCE_INLINE_ bool _is_separating_direction(const GjkEpa2::tShape &p_sha
 	return p_direction.dot(support_B - support_A) > min_distance;
 }
 
-bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_direction, const Vector3 *p_other_directions, int p_other_direction_count) {
-	GjkEpa2::tShape shape;
-	shape.Initialize(p_shape_A, p_transform_A, 0.0, p_shape_B, p_transform_B, 0.0);
+template <typename SupportA, typename SupportB>
+static bool _are_separated(const SupportA &p_support_A, const SupportB &p_support_B, Vector3 *r_direction, const Vector3 *p_other_directions, int p_other_direction_count) {
+	typedef GjkEpa2::MinkowskiDiffOf<SupportA, SupportB> TShape;
+	const TShape shape(p_support_A, p_support_B);
+	const Vector3 guess = p_support_B.transform.origin - p_support_A.transform.origin;
 
 	if (r_direction && *r_direction != Vector3() && _is_separating_direction(shape, *r_direction)) {
 		return true;
@@ -1032,12 +1187,31 @@ bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_t
 		}
 	}
 
-	GjkEpa2::GJK gjk;
-	const bool separated = gjk.Evaluate(shape, p_transform_B.origin - p_transform_A.origin, true) == GjkEpa2::GJK::eStatus::Valid;
+	GjkEpa2::GJKOf<TShape> gjk;
+	const bool separated = gjk.Evaluate(shape, guess, true) == GjkEpa2::GJKOf<TShape>::eStatus::Valid;
 	if (r_direction && separated) {
 		*r_direction = -gjk.m_ray.normalized();
 	}
 	return separated;
+}
+
+template <typename SupportB>
+static _FORCE_INLINE_ bool _are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const SupportB &p_support_B, Vector3 *r_direction, const Vector3 *p_other_directions, int p_other_direction_count) {
+	const GodotMotionShape3D *motion_shape = p_shape_A->as_motion_shape();
+	const GodotShape3D *shape = motion_shape ? motion_shape->shape : p_shape_A;
+	if (shape->get_type() == PhysicsServer3D::SHAPE_CAPSULE) {
+		const _CapsuleSupport support_A(static_cast<const GodotCapsuleShape3D *>(shape), motion_shape ? motion_shape->motion : Vector3(), p_transform_A);
+		return _are_separated(support_A, p_support_B, r_direction, p_other_directions, p_other_direction_count);
+	}
+	return _are_separated(_ShapeSupport(p_shape_A, p_transform_A), p_support_B, r_direction, p_other_directions, p_other_direction_count);
+}
+
+bool gjk_epa_are_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 *r_direction) {
+	return _are_separated(p_shape_A, p_transform_A, _ShapeSupport(p_shape_B, p_transform_B), r_direction, nullptr, 0);
+}
+
+bool gjk_epa_is_face_separated(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotFaceShape3D *p_face, const Transform3D &p_transform_B, Vector3 *r_direction, const Vector3 *p_other_directions, int p_other_direction_count) {
+	return _are_separated(p_shape_A, p_transform_A, _FaceSupport(p_face, p_transform_B), r_direction, p_other_directions, p_other_direction_count);
 }
 
 bool gjk_epa_calculate_distance(const GodotShape3D *p_shape_A, const Transform3D &p_transform_A, const GodotShape3D *p_shape_B, const Transform3D &p_transform_B, Vector3 &r_result_A, Vector3 &r_result_B) {
