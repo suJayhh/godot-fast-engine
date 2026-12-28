@@ -36,6 +36,7 @@
 #include "core/config/project_settings.h"
 #include "core/math/transform_interpolator.h"
 #include "core/os/os.h"
+#include "core/os/prefetch.h"
 #include "scene/3d/visual_instance_3d.h"
 
 #ifdef GODOT_SCENE_TREE_FTI_VERIFY
@@ -262,6 +263,8 @@ void SceneTreeFTI::_node_3d_notify_set_property(Node3D &r_node) {
 }
 
 void SceneTreeFTI::_create_depth_lists() {
+	constexpr uint32_t PREFETCH_DISTANCE = 6;
+
 	uint32_t first_list = data.frame_start ? 0 : 1;
 
 	for (uint32_t l = first_list; l < 2; l++) {
@@ -279,6 +282,16 @@ void SceneTreeFTI::_create_depth_lists() {
 #endif
 
 		for (uint32_t n = 0; n < source_list.size(); n++) {
+			if (n + PREFETCH_DISTANCE < source_list.size()) {
+				// Load what's needed here and to interpolate the transforms, as that's usually not in the cache with lots of nodes.
+				const Node3D *upcoming = source_list[n + PREFETCH_DISTANCE];
+				upcoming->_prefetch_scene_tree_depth();
+				prefetch_read(&upcoming->data.global_transform_interpolated);
+				prefetch_read(&upcoming->data.local_transform);
+				prefetch_read(&upcoming->data.local_transform_prev);
+				prefetch_read(&upcoming->data.visibility_parent);
+			}
+
 			Node3D *s = source_list[n];
 			s->data.fti_processed = false;
 
