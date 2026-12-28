@@ -1479,8 +1479,15 @@ void ClassDB::add_property(const StringName &p_class, const PropertyInfo &p_pinf
 	ERR_FAIL_COND_MSG(type->property_setget.has(p_pinfo.name), vformat("Object '%s' already has property '%s'.", p_class, p_pinfo.name));
 #endif // DEBUG_ENABLED
 
-	type->property_list.push_back(p_pinfo);
-	type->property_map[p_pinfo.name] = p_pinfo;
+	// These are looked up and copied a lot. Using the same string for all of them makes comparing them faster.
+	StringName property_name = p_pinfo.name;
+	property_name.make_immortal();
+	PropertyInfo pinfo = p_pinfo;
+	pinfo.name = property_name;
+	pinfo.class_name.make_immortal();
+
+	type->property_list.push_back(pinfo);
+	type->property_map[property_name] = pinfo;
 #ifdef DEBUG_ENABLED
 	// Used to filter out setters and getters in the editor (e.g. autocomplete) to not clutter menus. We only want to filter methods from properties that are easily available to users.
 	if (p_index == -1 && !(p_pinfo.usage & PropertyUsageFlags::PROPERTY_USAGE_INTERNAL)) {
@@ -1500,7 +1507,7 @@ void ClassDB::add_property(const StringName &p_class, const PropertyInfo &p_pinf
 	psg.index = p_index;
 	psg.type = p_pinfo.type;
 
-	type->property_setget[p_pinfo.name] = psg;
+	type->property_setget[property_name] = psg;
 }
 
 void ClassDB::set_property_default_value(const StringName &p_class, const StringName &p_name, const Variant &p_default) {
