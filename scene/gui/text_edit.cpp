@@ -136,6 +136,7 @@ int TextEdit::Text::get_max_width() const {
 			new_max_line_width = MAX(new_max_line_width, l.width);
 		}
 		max_line_width = new_max_line_width;
+		max_line_width_dirty = false;
 	}
 
 	return max_line_width;
@@ -151,6 +152,7 @@ int TextEdit::Text::get_line_height() const {
 			new_max_line_height = MAX(new_max_line_height, l.height);
 		}
 		max_line_height = new_max_line_height;
+		max_line_height_dirty = false;
 	}
 
 	return max_line_height;
@@ -269,7 +271,19 @@ inline bool is_inline_info_valid(const Variant &p_info) {
 	return true;
 }
 
+Vector<float> TextEdit::Text::_get_tab_stops() const {
+	Vector<float> tabs;
+	if (tab_size > 0 && font.is_valid()) {
+		tabs.push_back(MAX(1, (font->get_char_size(' ', font_size).width + font->get_spacing(TextServer::SPACING_SPACE)) * tab_size));
+	}
+	return tabs;
+}
+
 void TextEdit::Text::invalidate_cache(int p_line, bool p_text_changed) {
+	_invalidate_cache(p_line, p_text_changed, _get_tab_stops());
+}
+
+void TextEdit::Text::_invalidate_cache(int p_line, bool p_text_changed, const Vector<float> &p_tab_stops) {
 	ERR_FAIL_INDEX(p_line, text.size());
 
 	Line &l = text.write[p_line];
@@ -354,10 +368,8 @@ void TextEdit::Text::invalidate_cache(int p_line, bool p_text_changed) {
 	}
 
 	// Apply tab align.
-	if (tab_size > 0) {
-		Vector<float> tabs;
-		tabs.push_back(MAX(1, (font->get_char_size(' ', font_size).width + font->get_spacing(TextServer::SPACING_SPACE)) * tab_size));
-		text_line.data_buf->tab_align(tabs);
+	if (!p_tab_stops.is_empty()) {
+		text_line.data_buf->tab_align(p_tab_stops);
 	}
 
 	// Update wrap amount.
@@ -398,15 +410,9 @@ void TextEdit::Text::invalidate_cache(int p_line, bool p_text_changed) {
 }
 
 void TextEdit::Text::invalidate_all_lines() {
+	const Vector<float> tab_stops = _get_tab_stops();
 	for (int i = 0; i < text.size(); i++) {
-		if (tab_size_dirty) {
-			if (tab_size > 0) {
-				Vector<float> tabs;
-				tabs.push_back(MAX(1, (font->get_char_size(' ', font_size).width + font->get_spacing(TextServer::SPACING_SPACE)) * tab_size));
-				text[i].data_buf->tab_align(tabs);
-			}
-		}
-		invalidate_cache(i, false);
+		_invalidate_cache(i, false, tab_stops);
 	}
 	tab_size_dirty = false;
 }
@@ -423,8 +429,9 @@ void TextEdit::Text::invalidate_font() {
 		font_height = font->get_height(font_size);
 	}
 
+	const Vector<float> tab_stops = _get_tab_stops();
 	for (int i = 0; i < text.size(); i++) {
-		invalidate_cache(i, false);
+		_invalidate_cache(i, false, tab_stops);
 	}
 	is_dirty = false;
 }
@@ -441,8 +448,9 @@ void TextEdit::Text::invalidate_all() {
 		font_height = font->get_height(font_size);
 	}
 
+	const Vector<float> tab_stops = _get_tab_stops();
 	for (int i = 0; i < text.size(); i++) {
-		invalidate_cache(i, true);
+		_invalidate_cache(i, true, tab_stops);
 	}
 	is_dirty = false;
 }
@@ -516,25 +524,24 @@ void TextEdit::Text::insert(int p_at, const Vector<String> &p_text, const Vector
 	int new_line_count = p_text.size() - 1;
 	if (new_line_count > 0) {
 		text.resize(text.size() + new_line_count);
-		for (int i = (text.size() - 1); i > p_at; i--) {
-			if ((i - new_line_count) <= 0) {
-				break;
-			}
-			text.write[i] = text[i - new_line_count];
+		// Move the lines after the inserted ones, the new lines end up in their place.
+		Line *lines = text.ptrw();
+		for (int i = (text.size() - 1); i > p_at + new_line_count; i--) {
+			SWAP(lines[i], lines[i - new_line_count]);
 		}
 	}
 
+	const Vector<float> tab_stops = _get_tab_stops();
 	for (int i = 0; i < p_text.size(); i++) {
 		if (i == 0) {
 			set(p_at + i, p_text[i], p_bidi_override[i]);
 			continue;
 		}
-		Line line;
+		Line &line = text.write[p_at + i];
 		line.gutters.resize(gutter_count);
 		line.data = p_text[i];
 		line.bidi_override = p_bidi_override[i];
-		text.write[p_at + i] = line;
-		invalidate_cache(p_at + i, true);
+		_invalidate_cache(p_at + i, true, tab_stops);
 	}
 }
 
@@ -559,8 +566,9 @@ void TextEdit::Text::remove_range(int p_from_line, int p_to_line) {
 	}
 
 	int diff = p_to_line - p_from_line;
+	Line *lines = text.ptrw();
 	for (int i = p_to_line + 1; i < text.size(); i++) {
-		text.write[i - diff] = text[i];
+		SWAP(lines[i - diff], lines[i]);
 	}
 	text.resize(text.size() - diff);
 
@@ -601,6 +609,7 @@ void TextEdit::Text::set_use_default_word_separators(bool p_enabled) {
 		return;
 	}
 	use_default_word_separators = p_enabled;
+	enabled_word_separators_dirty = true;
 	invalidate_all_lines();
 }
 
@@ -609,6 +618,7 @@ void TextEdit::Text::set_use_custom_word_separators(bool p_enabled) {
 		return;
 	}
 	use_custom_word_separators = p_enabled;
+	enabled_word_separators_dirty = true;
 	invalidate_all_lines();
 }
 
@@ -637,14 +647,18 @@ String TextEdit::Text::get_default_word_separators() const {
 
 // Get default and/or custom word separators depending on the option enabled.
 String TextEdit::Text::get_enabled_word_separators() const {
-	String all_separators;
-	if (use_default_word_separators) {
-		all_separators += get_default_word_separators();
+	if (enabled_word_separators_dirty) {
+		String all_separators;
+		if (use_default_word_separators) {
+			all_separators += get_default_word_separators();
+		}
+		if (use_custom_word_separators) {
+			all_separators += get_custom_word_separators();
+		}
+		enabled_word_separators = all_separators;
+		enabled_word_separators_dirty = false;
 	}
-	if (use_custom_word_separators) {
-		all_separators += get_custom_word_separators();
-	}
-	return all_separators;
+	return enabled_word_separators;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -7090,6 +7104,7 @@ void TextEdit::Text::set_custom_word_separators(const String &p_separators) {
 		return;
 	}
 	custom_word_separators = p_separators;
+	enabled_word_separators_dirty = true;
 	invalidate_all_lines();
 }
 

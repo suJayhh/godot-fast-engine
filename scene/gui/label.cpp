@@ -171,7 +171,7 @@ void Label::_shape() const {
 		if (visible_chars >= 0 && visible_chars_behavior == TextServer::VC_CHARS_BEFORE_SHAPING) {
 			txt = txt.substr(0, visible_chars);
 		}
-		String ps = paragraph_separator.c_unescape();
+		const String &ps = unescaped_paragraph_separator;
 		Vector<String> para_text = txt.split(ps);
 		int start = 0;
 		for (const String &str : para_text) {
@@ -1245,6 +1245,7 @@ String Label::get_language() const {
 void Label::set_paragraph_separator(const String &p_paragraph_separator) {
 	if (paragraph_separator != p_paragraph_separator) {
 		paragraph_separator = p_paragraph_separator;
+		unescaped_paragraph_separator = paragraph_separator.c_unescape();
 		text_dirty = true;
 		queue_accessibility_update();
 		queue_redraw();

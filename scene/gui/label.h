@@ -65,6 +65,7 @@ private:
 	mutable Vector<Paragraph> paragraphs;
 	mutable int total_line_count = 0;
 	String paragraph_separator = "\\n";
+	String unescaped_paragraph_separator = "\n";
 
 	String language;
 	TextDirection text_direction = TEXT_DIRECTION_AUTO;

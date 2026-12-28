@@ -1224,7 +1224,54 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 			sel_end = MIN(chr_range.y, (selection.to_frame->lines[selection.to_line].char_offset + selection.to_char) - l.char_offset);
 		}
 
-		int processed_glyphs_step = 0;
+		// Look up the attributes only once for all of the glyphs that share an item.
+		draw_runs.clear();
+		int line_glyphs = 0;
+		bool has_outline = false;
+		bool has_bg_color = false;
+		bool has_fg_color = false;
+		{
+			Item *it = it_from;
+			int span = -1;
+			for (int i = 0; i < gl_size; i++) {
+				line_glyphs += glyphs[i].repeat;
+				bool item_changed = (i == 0);
+				if (glyphs[i].span_index != span) {
+					span = glyphs[i].span_index;
+					if (span >= 0) {
+						Item *new_it = nullptr;
+						if ((glyphs[i].flags & TextServer::GRAPHEME_IS_EMBEDDED_OBJECT) == TextServer::GRAPHEME_IS_EMBEDDED_OBJECT) {
+							new_it = items.get_or_null(TS->shaped_get_span_embedded_object(rid, span));
+						} else {
+							new_it = items.get_or_null(TS->shaped_get_span_meta(rid, span));
+						}
+						if (new_it && new_it != it) {
+							it = new_it;
+							item_changed = true;
+						}
+					}
+				}
+				if (item_changed) {
+					DrawRun run;
+					run.color = p_base_color;
+					run.outline_size = p_outline_size;
+					run.outline_color = p_outline_color;
+					_fetch_draw_attributes(it, run);
+					has_outline = has_outline || (run.outline_size > 0 && run.outline_color.a != 0);
+					has_bg_color = has_bg_color || run.bg_color.a > 0.0;
+					has_fg_color = has_fg_color || run.fg_color.a > 0.0;
+					draw_runs.push_back(run);
+				}
+				draw_runs[draw_runs.size() - 1].end = i + 1;
+			}
+		}
+
+		// Tables in the line are drawn by this method as well, and use the same list.
+		LocalVector<DrawRun> runs;
+		SWAP(runs, draw_runs);
+
+		const bool snap_to_pixel = is_inside_tree() && get_viewport()->is_snap_2d_transforms_to_pixel_enabled();
+
 		for (int step = DRAW_STEP_BACKGROUND; step < DRAW_STEP_MAX; step++) {
 			if (step == DRAW_STEP_TEXT) {
 				// Draw inlined objects.
@@ -1334,8 +1381,29 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 					}
 				}
 			}
+			bool draw_glyphs = true;
+			switch (step) {
+				case DRAW_STEP_BACKGROUND: {
+					draw_glyphs = has_bg_color;
+				} break;
+				case DRAW_STEP_SHADOW_OUTLINE: {
+					draw_glyphs = p_font_shadow_color.a != 0 && p_shadow_outline_size > 0;
+				} break;
+				case DRAW_STEP_SHADOW: {
+					draw_glyphs = p_font_shadow_color.a != 0;
+				} break;
+				case DRAW_STEP_OUTLINE: {
+					draw_glyphs = has_outline;
+				} break;
+				case DRAW_STEP_FOREGROUND: {
+					draw_glyphs = has_fg_color;
+				} break;
+				default:
+					break;
+			}
+
 			Vector2 off_step = off;
-			processed_glyphs_step = r_processed_glyphs;
+			int processed_glyphs_step = r_processed_glyphs;
 
 			Vector2 ul_start;
 			bool ul_started = false;
@@ -1355,50 +1423,28 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 			float box_start = 0.0;
 			Color last_color = Color(0, 0, 0, 0);
 
-			Item *it = it_from;
-			int span = -1;
-			for (int i = 0; i < gl_size; i++) {
+			const DrawRun *run = runs.ptr();
+			for (int i = 0; draw_glyphs && i < gl_size; i++) {
 				bool selected = selection.active && (sel_start != -1) && (glyphs[i].start >= sel_start) && (glyphs[i].end <= sel_end);
-				if (glyphs[i].span_index != span) {
-					span = glyphs[i].span_index;
-					if (span >= 0) {
-						if ((glyphs[i].flags & TextServer::GRAPHEME_IS_EMBEDDED_OBJECT) == TextServer::GRAPHEME_IS_EMBEDDED_OBJECT) {
-							Item *new_it = items.get_or_null(TS->shaped_get_span_embedded_object(rid, span));
-							if (new_it) {
-								it = new_it;
-							}
-						} else {
-							Item *new_it = items.get_or_null(TS->shaped_get_span_meta(rid, span));
-							if (new_it) {
-								it = new_it;
-							}
-						}
-					}
+				if (i >= run->end) {
+					run++;
 				}
 
-				Color font_color = (step == DRAW_STEP_SHADOW_OUTLINE || step == DRAW_STEP_SHADOW || step == DRAW_STEP_OUTLINE || step == DRAW_STEP_TEXT) ? _find_color(it, p_base_color) : Color();
-				int outline_size = (step == DRAW_STEP_OUTLINE) ? _find_outline_size(it, p_outline_size) : 0;
-				Color font_outline_color = (step == DRAW_STEP_OUTLINE) ? _find_outline_color(it, p_outline_color) : Color();
-				Color font_shadow_color = p_font_shadow_color;
+				Color font_color = run->color;
+				const int outline_size = run->outline_size;
+				const Color &font_outline_color = run->outline_color;
+				const Color &font_shadow_color = p_font_shadow_color;
 				bool txt_visible = (font_color.a != 0);
 				if (step == DRAW_STEP_OUTLINE && (outline_size <= 0 || font_outline_color.a == 0)) {
 					processed_glyphs_step += glyphs[i].repeat;
 					off_step.x += glyphs[i].advance * glyphs[i].repeat;
 					continue;
-				} else if (step == DRAW_STEP_SHADOW_OUTLINE && (font_shadow_color.a == 0 || p_shadow_outline_size <= 0)) {
-					processed_glyphs_step += glyphs[i].repeat;
-					off_step.x += glyphs[i].advance * glyphs[i].repeat;
-					continue;
-				} else if (step == DRAW_STEP_SHADOW && (font_shadow_color.a == 0)) {
-					processed_glyphs_step += glyphs[i].repeat;
-					off_step.x += glyphs[i].advance * glyphs[i].repeat;
-					continue;
 				} else if (step == DRAW_STEP_TEXT) {
-					Color user_ul_color = Color(0, 0, 0, 0);
-					bool has_ul = _find_underline(it, &user_ul_color);
+					const Color &user_ul_color = run->underline_color;
+					bool has_ul = run->has_underline;
 					if (!has_ul && underline_meta) {
-						ItemMeta *meta = nullptr;
-						if (_find_meta(it, nullptr, &meta) && meta) {
+						const ItemMeta *meta = run->meta;
+						if (meta) {
 							switch (meta->underline) {
 								case META_UNDERLINE_ALWAYS: {
 									has_ul = true;
@@ -1439,7 +1485,7 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						float underline_width = MAX(1.0, uth * theme_cache.base_scale);
 						draw_line(ul_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), ul_color, underline_width);
 					}
-					if (_find_hint(it, nullptr) && underline_hint) {
+					if (run->has_hint && underline_hint) {
 						if (dot_ul_started && font_color != dot_ul_color_prev) {
 							float y_off = upos;
 							float underline_width = MAX(1.0, uth * theme_cache.base_scale);
@@ -1461,8 +1507,8 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						float underline_width = MAX(1.0, uth * theme_cache.base_scale);
 						draw_dashed_line(dot_ul_start + Vector2(0, y_off), p_ofs + Vector2(off_step.x, off_step.y + y_off), dot_ul_color, underline_width, MAX(2.0, underline_width * 2));
 					}
-					Color user_st_color = Color(0, 0, 0, 0);
-					if (_find_strikethrough(it, &user_st_color)) {
+					const Color &user_st_color = run->strikethrough_color;
+					if (run->has_strikethrough) {
 						Color new_st_color;
 						if (user_st_color.a == 0.0) {
 							new_st_color = font_color;
@@ -1491,18 +1537,8 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 					}
 				}
 				if (step == DRAW_STEP_SHADOW_OUTLINE || step == DRAW_STEP_SHADOW || step == DRAW_STEP_OUTLINE || step == DRAW_STEP_TEXT) {
-					ItemFade *fade = nullptr;
-					Item *fade_item = it;
-					while (fade_item) {
-						if (fade_item->type == ITEM_FADE) {
-							fade = static_cast<ItemFade *>(fade_item);
-							break;
-						}
-						fade_item = fade_item->parent;
-					}
-
-					Vector<ItemFX *> fx_stack;
-					_fetch_item_fx_stack(it, fx_stack);
+					const ItemFade *fade = run->fade;
+					const bool has_fx = run->has_fx;
 					bool custom_fx_ok = true;
 
 					Point2 fx_offset = Vector2(glyphs[i].x_off, glyphs[i].y_off);
@@ -1538,8 +1574,11 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 					Transform2D char_xform;
 					char_xform.set_origin(p_ofs + off_step);
 
-					for (int j = 0; j < fx_stack.size(); j++) {
-						ItemFX *item_fx = fx_stack[j];
+					for (Item *fx_item = has_fx ? run->item : nullptr; fx_item; fx_item = fx_item->parent) {
+						if (!_is_fx_item(fx_item)) {
+							continue;
+						}
+						ItemFX *item_fx = static_cast<ItemFX *>(fx_item);
 						bool cn = cprev_cluster || (cprev_conn && item_fx->connected);
 
 						if (item_fx->type == ITEM_CUSTOMFX && custom_fx_ok) {
@@ -1614,33 +1653,41 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						}
 					}
 
-					if (is_inside_tree() && get_viewport()->is_snap_2d_transforms_to_pixel_enabled()) {
+					if (snap_to_pixel) {
 						fx_offset = (fx_offset + Point2(0.5, 0.5)).floor();
 					}
 
 					Vector2 char_off = char_xform.get_origin();
 					Transform2D char_reverse_xform;
+					bool has_transform = has_fx; // Without effects, the characters aren't transformed.
 					if (step == DRAW_STEP_TEXT) {
 						if (selected && use_selected_font_color) {
 							font_color = theme_cache.font_selected_color;
 						}
 
-						char_reverse_xform.set_origin(-char_off);
-						Transform2D char_final_xform = char_xform * char_reverse_xform;
-						draw_set_transform_matrix(char_final_xform);
+						if (has_fx) {
+							char_reverse_xform.set_origin(-char_off);
+							Transform2D char_final_xform = char_xform * char_reverse_xform;
+							draw_set_transform_matrix(char_final_xform);
+						}
 					} else if (step == DRAW_STEP_SHADOW_OUTLINE || step == DRAW_STEP_SHADOW) {
 						font_color = font_shadow_color * Color(1, 1, 1, font_color.a);
 
 						char_reverse_xform.set_origin(-char_off - p_shadow_ofs);
 						Transform2D char_final_xform = char_xform * char_reverse_xform;
 						char_final_xform.columns[2] += p_shadow_ofs;
-						draw_set_transform_matrix(char_final_xform);
+						if (has_fx || char_final_xform != Transform2D()) {
+							draw_set_transform_matrix(char_final_xform);
+							has_transform = true;
+						}
 					} else if (step == DRAW_STEP_OUTLINE) {
 						font_color = font_outline_color * Color(1, 1, 1, font_color.a);
 
-						char_reverse_xform.set_origin(-char_off);
-						Transform2D char_final_xform = char_xform * char_reverse_xform;
-						draw_set_transform_matrix(char_final_xform);
+						if (has_fx) {
+							char_reverse_xform.set_origin(-char_off);
+							Transform2D char_final_xform = char_xform * char_reverse_xform;
+							draw_set_transform_matrix(char_final_xform);
+						}
 					}
 
 					// Draw glyphs.
@@ -1689,19 +1736,16 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 						}
 						off_step.x += glyphs[i].advance;
 					}
-					draw_set_transform_matrix(Transform2D());
+					if (has_transform) {
+						draw_set_transform_matrix(Transform2D());
+					}
 				}
 				// Draw boxes.
 				if (step == DRAW_STEP_BACKGROUND || step == DRAW_STEP_FOREGROUND) {
 					for (int j = 0; j < glyphs[i].repeat; j++) {
 						bool skip = (trim_chars && l.char_offset + glyphs[i].end > visible_characters) || (trim_glyphs_ltr && (processed_glyphs_step >= visible_glyphs)) || (trim_glyphs_rtl && (processed_glyphs_step < total_glyphs - visible_glyphs));
 						if (!skip) {
-							Color color;
-							if (step == DRAW_STEP_BACKGROUND) {
-								color = _find_bgcolor(it);
-							} else if (step == DRAW_STEP_FOREGROUND) {
-								color = _find_fgcolor(it);
-							}
+							const Color &color = (step == DRAW_STEP_BACKGROUND) ? run->bg_color : run->fg_color;
 							if (color != last_color) {
 								if (last_color.a > 0.0) {
 									Vector2 rect_off = p_ofs + Vector2(box_start - theme_cache.text_highlight_h_padding, off_step.y - l_ascent - theme_cache.text_highlight_v_padding);
@@ -1767,7 +1811,9 @@ int RichTextLabel::_draw_line(ItemFrame *p_frame, int p_line, const Vector2 &p_o
 			}
 		}
 
-		r_processed_glyphs = processed_glyphs_step;
+		SWAP(runs, draw_runs); // Reuse the memory for the next line.
+
+		r_processed_glyphs += line_glyphs;
 		off.y += TS->shaped_text_get_descent(rid);
 		if (has_visible_chars) {
 			line_count++;
@@ -3852,46 +3898,88 @@ Color RichTextLabel::_find_outline_color(Item *p_item, const Color &p_default_co
 	return p_default_color;
 }
 
-bool RichTextLabel::_find_underline(Item *p_item, Color *r_color) {
-	Item *item = p_item;
+void RichTextLabel::_fetch_draw_attributes(Item *p_item, DrawRun &r_run) {
+	bool has_color = false;
+	bool has_outline_size = false;
+	bool has_outline_color = false;
+	bool has_bg_color = false;
+	bool has_fg_color = false;
 
-	while (item) {
-		if (item->type == ITEM_UNDERLINE) {
-			if (r_color) {
-				ItemUnderline *ul = static_cast<ItemUnderline *>(item);
-				*r_color = ul->color;
-			}
-			return true;
+	r_run.item = p_item;
+
+	// The item that is closest to the text has priority.
+	for (Item *item = p_item; item; item = item->parent) {
+		switch (item->type) {
+			case ITEM_COLOR: {
+				if (!has_color) {
+					has_color = true;
+					r_run.color = static_cast<ItemColor *>(item)->color;
+				}
+			} break;
+			case ITEM_OUTLINE_SIZE: {
+				if (!has_outline_size) {
+					has_outline_size = true;
+					r_run.outline_size = static_cast<ItemOutlineSize *>(item)->outline_size;
+				}
+			} break;
+			case ITEM_OUTLINE_COLOR: {
+				if (!has_outline_color) {
+					has_outline_color = true;
+					r_run.outline_color = static_cast<ItemOutlineColor *>(item)->color;
+				}
+			} break;
+			case ITEM_BGCOLOR: {
+				if (!has_bg_color) {
+					has_bg_color = true;
+					r_run.bg_color = static_cast<ItemBGColor *>(item)->color;
+				}
+			} break;
+			case ITEM_FGCOLOR: {
+				if (!has_fg_color) {
+					has_fg_color = true;
+					r_run.fg_color = static_cast<ItemFGColor *>(item)->color;
+				}
+			} break;
+			case ITEM_UNDERLINE: {
+				if (!r_run.has_underline) {
+					r_run.has_underline = true;
+					r_run.underline_color = static_cast<ItemUnderline *>(item)->color;
+				}
+			} break;
+			case ITEM_STRIKETHROUGH: {
+				if (!r_run.has_strikethrough) {
+					r_run.has_strikethrough = true;
+					r_run.strikethrough_color = static_cast<ItemStrikethrough *>(item)->color;
+				}
+			} break;
+			case ITEM_META: {
+				if (!r_run.meta) {
+					r_run.meta = static_cast<ItemMeta *>(item);
+				}
+			} break;
+			case ITEM_HINT: {
+				r_run.has_hint = true;
+			} break;
+			case ITEM_FADE: {
+				if (!r_run.fade) {
+					r_run.fade = static_cast<ItemFade *>(item);
+				}
+			} break;
+			default: {
+				r_run.has_fx = r_run.has_fx || _is_fx_item(item);
+			} break;
 		}
-
-		item = item->parent;
 	}
-
-	return false;
 }
 
-bool RichTextLabel::_find_strikethrough(Item *p_item, Color *r_color) {
-	Item *item = p_item;
-
-	while (item) {
-		if (item->type == ITEM_STRIKETHROUGH) {
-			if (r_color) {
-				ItemStrikethrough *st = static_cast<ItemStrikethrough *>(item);
-				*r_color = st->color;
-			}
-			return true;
-		}
-
-		item = item->parent;
-	}
-
-	return false;
+bool RichTextLabel::_is_fx_item(const Item *p_item) {
+	return p_item->type == ITEM_CUSTOMFX || p_item->type == ITEM_SHAKE || p_item->type == ITEM_WAVE || p_item->type == ITEM_TORNADO || p_item->type == ITEM_RAINBOW || p_item->type == ITEM_PULSE;
 }
 
 void RichTextLabel::_fetch_item_fx_stack(Item *p_item, Vector<ItemFX *> &r_stack) {
 	Item *item = p_item;
 	while (item) {
-		if (item->type == ITEM_CUSTOMFX || item->type == ITEM_SHAKE || item->type == ITEM_WAVE || item->type == ITEM_TORNADO || item->type == ITEM_RAINBOW || item->type == ITEM_PULSE) {
+		if (_is_fx_item(item)) {
 			r_stack.push_back(static_cast<ItemFX *>(item));
 		}
 
@@ -3942,36 +4030,6 @@ bool RichTextLabel::_find_hint(Item *p_item, String *r_description) {
 	}
 
 	return false;
-}
-
-Color RichTextLabel::_find_bgcolor(Item *p_item) {
-	Item *item = p_item;
-
-	while (item) {
-		if (item->type == ITEM_BGCOLOR) {
-			ItemBGColor *color = static_cast<ItemBGColor *>(item);
-			return color->color;
-		}
-
-		item = item->parent;
-	}
-
-	return Color(0, 0, 0, 0);
-}
-
-Color RichTextLabel::_find_fgcolor(Item *p_item) {
-	Item *item = p_item;
-
-	while (item) {
-		if (item->type == ITEM_FGCOLOR) {
-			ItemFGColor *color = static_cast<ItemFGColor *>(item);
-			return color->color;
-		}
-
-		item = item->parent;
-	}
-
-	return Color(0, 0, 0, 0);
 }
 
 bool RichTextLabel::_find_layout_subitem(Item *from, Item *to) {
