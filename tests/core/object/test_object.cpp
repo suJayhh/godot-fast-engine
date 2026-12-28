@@ -36,6 +36,7 @@ TEST_FORCE_LINK(test_object)
 #include "core/object/class_db.h"
 #include "core/object/object.h"
 #include "core/object/script_language.h"
+#include "core/object/worker_thread_pool.h"
 #include "tests/signal_watcher.h"
 
 namespace TestObject {
@@ -741,6 +742,68 @@ TEST_CASE("[Object] RequiredResult") {
 
 	CHECK_EQ(ref, unpacked);
 	CHECK_EQ(ref, var);
+}
+
+TEST_CASE("[Object] Members that were never used read as empty") {
+	Object object;
+
+	CHECK_FALSE(object.has_meta("missing"));
+	CHECK(object.get_meta("missing", 5) == Variant(5));
+	object.set_meta("missing", Variant());
+	CHECK_FALSE(object.has_meta("missing"));
+	List<StringName> meta_list;
+	object.get_meta_list(&meta_list);
+	CHECK(meta_list.is_empty());
+	bool valid = true;
+	CHECK(object.get("metadata/missing", &valid) == Variant());
+	CHECK_FALSE(valid);
+
+	CHECK_FALSE(bool(object.call("has_user_signal", "missing")));
+	CHECK_FALSE(object.has_connections("script_changed"));
+	CHECK(object.get_persistent_signal_connection_count() == 0);
+	List<Object::Connection> connections;
+	object.get_all_signal_connections(&connections);
+	object.get_signals_connected_to_this(&connections);
+	CHECK(connections.is_empty());
+
+	CHECK(object.get_instance_binding(&object, nullptr) == nullptr);
+	CHECK_FALSE(object.has_instance_binding(&object));
+	object.free_instance_binding(&object);
+}
+
+struct ConcurrentConnections {
+	Object *target = nullptr;
+	LocalVector<Object *> sources;
+
+	void connect(uint32_t p_index, void *p_userdata) {
+		sources[p_index]->connect("script_changed", Callable(target, "notify_property_list_changed"));
+	}
+};
+
+TEST_CASE("[Object] Many threads can connect to an object that had no connections yet") {
+	constexpr int SOURCE_COUNT = 64;
+
+	for (int round = 0; round < 20; round++) {
+		ConcurrentConnections data;
+		data.target = memnew(Object);
+		for (int i = 0; i < SOURCE_COUNT; i++) {
+			data.sources.push_back(memnew(Object));
+		}
+		const WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_template_group_task(&data, &ConcurrentConnections::connect, (void *)nullptr, SOURCE_COUNT, -1, true);
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+
+		List<Object::Connection> connections;
+		data.target->get_signals_connected_to_this(&connections);
+		CHECK(connections.size() == SOURCE_COUNT);
+
+		for (Object *source : data.sources) {
+			memdelete(source);
+		}
+		connections.clear();
+		data.target->get_signals_connected_to_this(&connections);
+		CHECK(connections.is_empty());
+		memdelete(data.target);
+	}
 }
 
 } // namespace TestObject

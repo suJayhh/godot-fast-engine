@@ -60,11 +60,15 @@ struct ObjectSignalLock {
 	Mutex *mutex1 = nullptr;
 	Mutex *mutex2 = nullptr;
 
+	_FORCE_INLINE_ static Mutex *_get_mutex(const Object *p_object) {
+		return p_object->_locks_signals ? &p_object->_get_or_create_signal_storage()->mutex : nullptr;
+	}
+
 	ObjectSignalLock(const Object *p_obj1, const Object *p_obj2 = nullptr) {
-		mutex1 = p_obj1->signal_mutex;
+		mutex1 = _get_mutex(p_obj1);
 
 		if (p_obj2 != nullptr) {
-			mutex2 = p_obj2->signal_mutex;
+			mutex2 = _get_mutex(p_obj2);
 
 			if (mutex2 < mutex1) {
 				// We must always lock two locks in the same order.
@@ -94,6 +98,17 @@ struct ObjectSignalLock {
 		}
 	}
 };
+
+Object::SignalStorage *Object::_create_signal_storage() const {
+	SignalStorage *storage = memnew(SignalStorage);
+	SignalStorage *existing = nullptr;
+	if (!_signal_storage.compare_exchange_strong(existing, storage, std::memory_order_acq_rel, std::memory_order_acquire)) {
+		// Another thread was faster.
+		memdelete(storage);
+		return existing;
+	}
+	return storage;
+}
 
 void Object::IncomingConnections::push_back(SignalData::Slot *p_slot) {
 	p_slot->in_target = true;
@@ -217,12 +232,12 @@ bool Object::_predelete() {
 		// _gdtype_ptr = nullptr; // The pointer already set to nullptr above, no need to do it again.
 	}
 #ifdef TOOLS_ENABLED
-	else if (_instance_bindings != nullptr) {
+	else if (const InstanceBindingStorage *storage = _instance_binding_storage.load(std::memory_order_acquire)) {
 		Engine *engine = Engine::get_singleton();
 		GDExtensionManager *gdextension_manager = GDExtensionManager::get_singleton();
 		if (engine && gdextension_manager && engine->is_extension_reloading_enabled()) {
-			for (uint32_t i = 0; i < _instance_binding_count; i++) {
-				gdextension_manager->untrack_instance_binding(_instance_bindings[i].token, this);
+			for (uint32_t i = 0; i < storage->count; i++) {
+				gdextension_manager->untrack_instance_binding(storage->bindings[i].token, this);
 			}
 		}
 	}
@@ -242,9 +257,7 @@ void Object::_initialize() {
 }
 
 void Object::_postinitialize() {
-	if (_uses_signal_mutex()) {
-		signal_mutex = memnew(Mutex);
-	}
+	_locks_signals = _uses_signal_mutex();
 	notification(NOTIFICATION_POSTINITIALIZE);
 }
 
@@ -287,7 +300,7 @@ void Object::set(const StringName &p_name, const Variant &p_value, bool *r_valid
 		return;
 
 	} else {
-		Variant **V = metadata_properties.getptr(p_name);
+		Variant **V = _metadata_storage ? _metadata_storage->metadata_properties.getptr(p_name) : nullptr;
 		if (V) {
 			**V = p_value;
 			if (r_valid) {
@@ -369,7 +382,7 @@ Variant Object::get(const StringName &p_name, bool *r_valid) const {
 		return ret;
 	}
 
-	const Variant *const *V = metadata_properties.getptr(p_name);
+	const Variant *const *V = _metadata_storage ? _metadata_storage->metadata_properties.getptr(p_name) : nullptr;
 
 	if (V) {
 		ret = **V;
@@ -553,19 +566,21 @@ void Object::get_property_list(List<PropertyInfo> *p_list, bool p_reversed) cons
 		script_instance->get_property_list(p_list);
 	}
 
-	for (const KeyValue<StringName, Variant> &K : metadata) {
-		PropertyInfo pi = PropertyInfo(K.value.get_type(), "metadata/" + K.key.operator String());
-		if (K.value.get_type() == Variant::OBJECT) {
-			pi.hint = PROPERTY_HINT_RESOURCE_TYPE;
-			Object *obj = K.value;
-			if (Object::cast_to<Script>(obj)) {
-				pi.hint_string = Script::get_class_static();
-				pi.usage |= PROPERTY_USAGE_NEVER_DUPLICATE;
-			} else {
-				pi.hint_string = Resource::get_class_static();
+	if (_metadata_storage) {
+		for (const KeyValue<StringName, Variant> &K : _metadata_storage->metadata) {
+			PropertyInfo pi = PropertyInfo(K.value.get_type(), "metadata/" + K.key.operator String());
+			if (K.value.get_type() == Variant::OBJECT) {
+				pi.hint = PROPERTY_HINT_RESOURCE_TYPE;
+				Object *obj = K.value;
+				if (Object::cast_to<Script>(obj)) {
+					pi.hint_string = Script::get_class_static();
+					pi.usage |= PROPERTY_USAGE_NEVER_DUPLICATE;
+				} else {
+					pi.hint_string = Resource::get_class_static();
+				}
 			}
+			p_list->push_back(pi);
 		}
-		p_list->push_back(pi);
 	}
 }
 
@@ -1044,16 +1059,16 @@ Variant Object::get_script() const {
 }
 
 bool Object::has_meta(const StringName &p_name) const {
-	return metadata.has(p_name);
+	return _metadata_storage && _metadata_storage->metadata.has(p_name);
 }
 
 void Object::set_meta(const StringName &p_name, const Variant &p_value) {
 	if (p_value.get_type() == Variant::NIL) {
-		if (metadata.has(p_name)) {
-			metadata.erase(p_name);
+		if (has_meta(p_name)) {
+			_metadata_storage->metadata.erase(p_name);
 
 			const String &sname = p_name;
-			metadata_properties.erase("metadata/" + sname);
+			_metadata_storage->metadata_properties.erase("metadata/" + sname);
 			if (!sname.begins_with("_")) {
 				// Metadata starting with _ don't show up in the inspector, so no need to update.
 				notify_property_list_changed();
@@ -1062,15 +1077,18 @@ void Object::set_meta(const StringName &p_name, const Variant &p_value) {
 		return;
 	}
 
-	HashMap<StringName, Variant>::Iterator E = metadata.find(p_name);
-	if (E) {
-		E->value = p_value;
+	Variant *existing_value = _metadata_storage ? _metadata_storage->metadata.getptr(p_name) : nullptr;
+	if (existing_value) {
+		*existing_value = p_value;
 	} else {
 		ERR_FAIL_COND_MSG(!p_name.operator String().is_valid_ascii_identifier(), vformat("Invalid metadata identifier: '%s'.", p_name));
-		Variant *V = &metadata.insert(p_name, p_value)->value;
+		if (!_metadata_storage) {
+			_metadata_storage = memnew(MetadataStorage);
+		}
+		Variant *V = &_metadata_storage->metadata.insert(p_name, p_value)->value;
 
 		const String &sname = p_name;
-		metadata_properties["metadata/" + sname] = V;
+		_metadata_storage->metadata_properties["metadata/" + sname] = V;
 		if (!sname.begins_with("_")) {
 			notify_property_list_changed();
 		}
@@ -1078,14 +1096,14 @@ void Object::set_meta(const StringName &p_name, const Variant &p_value) {
 }
 
 Variant Object::get_meta(const StringName &p_name, const Variant &p_default) const {
-	if (!metadata.has(p_name)) {
+	if (!has_meta(p_name)) {
 		if (p_default != Variant()) {
 			return p_default;
 		} else {
 			ERR_FAIL_V_MSG(Variant(), vformat("The object does not have any 'meta' values with the key '%s'.", p_name));
 		}
 	}
-	return metadata[p_name];
+	return _metadata_storage->metadata[p_name];
 }
 
 void Object::remove_meta(const StringName &p_name) {
@@ -1123,16 +1141,20 @@ TypedArray<Dictionary> Object::_get_method_list_bind() const {
 TypedArray<StringName> Object::_get_meta_list_bind() const {
 	TypedArray<StringName> _metaret;
 
-	for (const KeyValue<StringName, Variant> &K : metadata) {
-		_metaret.push_back(K.key);
+	if (_metadata_storage) {
+		for (const KeyValue<StringName, Variant> &K : _metadata_storage->metadata) {
+			_metaret.push_back(K.key);
+		}
 	}
 
 	return _metaret;
 }
 
 void Object::get_meta_list(List<StringName> *p_list) const {
-	for (const KeyValue<StringName, Variant> &K : metadata) {
-		p_list->push_back(K.key);
+	if (_metadata_storage) {
+		for (const KeyValue<StringName, Variant> &K : _metadata_storage->metadata) {
+			p_list->push_back(K.key);
+		}
 	}
 }
 
@@ -1142,6 +1164,7 @@ void Object::add_user_signal(const MethodInfo &p_signal) {
 
 	ObjectSignalLock signal_lock(this);
 
+	HashMap<StringName, SignalData> &signal_map = _get_or_create_signal_storage()->signal_map;
 	ERR_FAIL_COND_MSG(signal_map.has(p_signal.name), vformat("Trying to add already existing signal '%s'.", p_signal.name));
 	SignalData s;
 	s.user = p_signal;
@@ -1152,10 +1175,8 @@ void Object::add_user_signal(const MethodInfo &p_signal) {
 bool Object::_has_user_signal(const StringName &p_name) const {
 	ObjectSignalLock signal_lock(this);
 
-	if (!signal_map.has(p_name)) {
-		return false;
-	}
-	return signal_map[p_name].user.name.length() > 0;
+	const SignalData *s = _get_signal_data(p_name);
+	return s && s->user.name.length() > 0;
 }
 
 void Object::_remove_user_signal(const StringName &p_name) {
@@ -1164,19 +1185,19 @@ void Object::_remove_user_signal(const StringName &p_name) {
 	{
 		ObjectSignalLock signal_lock(this);
 
-		SignalData *s = signal_map.getptr(p_name);
+		SignalData *s = _get_signal_data(p_name);
 		ERR_FAIL_NULL_MSG(s, "Provided signal does not exist.");
 		ERR_FAIL_COND_MSG(!s->removable, "Signal is not removable (not added with add_user_signal).");
 
 		slots_to_disconnect = std::move(s->slot_map);
-		signal_map.erase(p_name);
+		_get_signal_storage()->signal_map.erase(p_name);
 	}
 
 	for (KeyValue<Callable, SignalData::Slot> &slot_kv : slots_to_disconnect) {
 		Object *target = slot_kv.key.get_object();
 		if (likely(target)) {
 			ObjectSignalLock signal_lock(target);
-			target->connections.erase(&slot_kv.value);
+			target->_get_or_create_signal_storage()->connections.erase(&slot_kv.value);
 		}
 	}
 }
@@ -1235,7 +1256,7 @@ Error Object::emit_signalp(const StringName &p_name, const Variant **p_args, int
 	{
 		ObjectSignalLock signal_lock(this);
 
-		SignalData *s = signal_map.getptr(p_name);
+		SignalData *s = _get_signal_data(p_name);
 		if (!s || (s->slot_map.is_empty() && get_gdtype().get_signal_map(false).has(p_name))) {
 #ifdef DEBUG_ENABLED
 			bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_name);
@@ -1439,8 +1460,9 @@ void Object::_add_user_signal(const String &p_name, const Array &p_args) {
 
 	add_user_signal(mi);
 
-	if (signal_map.has(p_name)) {
-		signal_map.getptr(p_name)->removable = true;
+	SignalData *s = _get_signal_data(p_name);
+	if (s) {
+		s->removable = true;
 	}
 }
 
@@ -1475,8 +1497,10 @@ TypedArray<Dictionary> Object::_get_incoming_connections() const {
 	ObjectSignalLock signal_lock(this);
 
 	TypedArray<Dictionary> ret;
-	for (const SignalData::Slot *slot = connections.first; slot; slot = slot->next_incoming) {
-		ret.push_back(slot->conn);
+	if (const SignalStorage *storage = _get_signal_storage()) {
+		for (const SignalData::Slot *slot = storage->connections.first; slot; slot = slot->next_incoming) {
+			ret.push_back(slot->conn);
+		}
 	}
 
 	return ret;
@@ -1508,10 +1532,12 @@ void Object::get_signal_list(List<MethodInfo> *p_signals) const {
 	ClassDB::get_signal_list(get_class_name(), p_signals);
 	//find maybe usersignals?
 
-	for (const KeyValue<StringName, SignalData> &E : signal_map) {
-		if (!E.value.user.name.is_empty()) {
-			//user signal
-			p_signals->push_back(E.value.user);
+	if (const SignalStorage *storage = _get_signal_storage()) {
+		for (const KeyValue<StringName, SignalData> &E : storage->signal_map) {
+			if (!E.value.user.name.is_empty()) {
+				//user signal
+				p_signals->push_back(E.value.user);
+			}
 		}
 	}
 }
@@ -1519,11 +1545,13 @@ void Object::get_signal_list(List<MethodInfo> *p_signals) const {
 void Object::get_all_signal_connections(List<Connection> *p_connections) const {
 	ObjectSignalLock signal_lock(this);
 
-	for (const KeyValue<StringName, SignalData> &E : signal_map) {
-		const SignalData *s = &E.value;
+	if (const SignalStorage *storage = _get_signal_storage()) {
+		for (const KeyValue<StringName, SignalData> &E : storage->signal_map) {
+			const SignalData *s = &E.value;
 
-		for (const KeyValue<Callable, SignalData::Slot> &slot_kv : s->slot_map) {
-			p_connections->push_back(slot_kv.value.conn);
+			for (const KeyValue<Callable, SignalData::Slot> &slot_kv : s->slot_map) {
+				p_connections->push_back(slot_kv.value.conn);
+			}
 		}
 	}
 }
@@ -1531,7 +1559,7 @@ void Object::get_all_signal_connections(List<Connection> *p_connections) const {
 void Object::get_signal_connection_list(const StringName &p_signal, List<Connection> *p_connections) const {
 	ObjectSignalLock signal_lock(this);
 
-	const SignalData *s = signal_map.getptr(p_signal);
+	const SignalData *s = _get_signal_data(p_signal);
 	if (!s) {
 		return; //nothing
 	}
@@ -1545,12 +1573,14 @@ int Object::get_persistent_signal_connection_count() const {
 	ObjectSignalLock signal_lock(this);
 	int count = 0;
 
-	for (const KeyValue<StringName, SignalData> &E : signal_map) {
-		const SignalData *s = &E.value;
+	if (const SignalStorage *storage = _get_signal_storage()) {
+		for (const KeyValue<StringName, SignalData> &E : storage->signal_map) {
+			const SignalData *s = &E.value;
 
-		for (const KeyValue<Callable, SignalData::Slot> &slot_kv : s->slot_map) {
-			if (slot_kv.value.conn.flags & CONNECT_PERSIST) {
-				count += 1;
+			for (const KeyValue<Callable, SignalData::Slot> &slot_kv : s->slot_map) {
+				if (slot_kv.value.conn.flags & CONNECT_PERSIST) {
+					count += 1;
+				}
 			}
 		}
 	}
@@ -1560,7 +1590,7 @@ int Object::get_persistent_signal_connection_count() const {
 
 uint32_t Object::get_signal_connection_flags(const StringName &p_name, const Callable &p_callable) const {
 	ObjectSignalLock signal_lock(this);
-	const SignalData *signal_data = signal_map.getptr(p_name);
+	const SignalData *signal_data = _get_signal_data(p_name);
 	if (signal_data) {
 		const SignalData::Slot *slot = signal_data->slot_map.getptr(p_callable);
 		if (slot) {
@@ -1573,8 +1603,10 @@ uint32_t Object::get_signal_connection_flags(const StringName &p_name, const Cal
 void Object::get_signals_connected_to_this(List<Connection> *p_connections) const {
 	ObjectSignalLock signal_lock(this);
 
-	for (const SignalData::Slot *slot = connections.first; slot; slot = slot->next_incoming) {
-		p_connections->push_back(slot->conn);
+	if (const SignalStorage *storage = _get_signal_storage()) {
+		for (const SignalData::Slot *slot = storage->connections.first; slot; slot = slot->next_incoming) {
+			p_connections->push_back(slot->conn);
+		}
 	}
 }
 
@@ -1592,7 +1624,7 @@ Error Object::connect(const StringName &p_signal, const Callable &p_callable, ui
 		ERR_FAIL_COND_V_MSG(!p_callable.is_valid(), ERR_INVALID_PARAMETER, vformat("Cannot connect to '%s': the provided callable is not valid: '%s'.", p_signal, p_callable));
 	}
 
-	SignalData *s = signal_map.getptr(p_signal);
+	SignalData *s = _get_signal_data(p_signal);
 	if (!s) {
 		bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_signal);
 		//check in script
@@ -1612,7 +1644,7 @@ Error Object::connect(const StringName &p_signal, const Callable &p_callable, ui
 
 		ERR_FAIL_COND_V_MSG(!signal_is_valid, ERR_INVALID_PARAMETER, vformat("In Object of type '%s': Attempt to connect nonexistent signal '%s' to callable '%s'.", String(get_class()), p_signal, p_callable));
 
-		s = &signal_map.insert(p_signal, SignalData())->value;
+		s = &_get_or_create_signal_storage()->signal_map.insert(p_signal, SignalData())->value;
 		signal_filter.fetch_or(_get_signal_filter_bit(p_signal), std::memory_order_relaxed);
 	}
 
@@ -1634,7 +1666,7 @@ Error Object::connect(const StringName &p_signal, const Callable &p_callable, ui
 	slot.conn.signal = ::Signal(this, p_signal);
 	slot.conn.flags = p_flags;
 	if (target_object) {
-		target_object->connections.push_back(&slot);
+		target_object->_get_or_create_signal_storage()->connections.push_back(&slot);
 	}
 	if (p_flags & CONNECT_REFERENCE_COUNTED) {
 		slot.reference_count = 1;
@@ -1647,7 +1679,7 @@ bool Object::is_connected(const StringName &p_signal, const Callable &p_callable
 	ERR_FAIL_COND_V_MSG(p_callable.is_null(), false, vformat("Cannot determine if connected to '%s': the provided callable is null.", p_signal)); // Should use `is_null`, see note in `connect` about the use of `is_valid`.
 	ObjectSignalLock signal_lock(this);
 
-	const SignalData *s = signal_map.getptr(p_signal);
+	const SignalData *s = _get_signal_data(p_signal);
 	if (!s) {
 		bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_signal);
 		if (signal_is_valid) {
@@ -1667,7 +1699,7 @@ bool Object::is_connected(const StringName &p_signal, const Callable &p_callable
 bool Object::has_connections(const StringName &p_signal) const {
 	ObjectSignalLock signal_lock(this);
 
-	const SignalData *s = signal_map.getptr(p_signal);
+	const SignalData *s = _get_signal_data(p_signal);
 	if (!s) {
 		bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_signal);
 		if (signal_is_valid) {
@@ -1693,7 +1725,7 @@ bool Object::_disconnect(const StringName &p_signal, const Callable &p_callable,
 	Object *target_object = p_callable.get_object();
 	ObjectSignalLock signal_lock(this, target_object);
 
-	SignalData *s = signal_map.getptr(p_signal);
+	SignalData *s = _get_signal_data(p_signal);
 	if (!s) {
 		bool signal_is_valid = get_gdtype().get_signal_map(false).has(p_signal) ||
 				(script_instance && script_instance->get_script()->has_script_signal(p_signal));
@@ -1714,7 +1746,7 @@ bool Object::_disconnect(const StringName &p_signal, const Callable &p_callable,
 	}
 
 	if (likely(target_object)) {
-		target_object->connections.erase(slot);
+		target_object->_get_or_create_signal_storage()->connections.erase(slot);
 	}
 
 	// The signal is kept even if there are no connections left, since it's likely that there will be more.
@@ -2207,13 +2239,29 @@ StringName Object::get_class_name_for_extension(const GDExtension *p_library) co
 	return SNAME("Object");
 }
 
+Object::InstanceBindingStorage *Object::_get_or_create_instance_binding_storage() {
+	InstanceBindingStorage *existing = _instance_binding_storage.load(std::memory_order_acquire);
+	if (existing) {
+		return existing;
+	}
+	InstanceBindingStorage *storage = memnew(InstanceBindingStorage);
+	if (!_instance_binding_storage.compare_exchange_strong(existing, storage, std::memory_order_acq_rel, std::memory_order_acquire)) {
+		// Another thread was faster.
+		memdelete(storage);
+		return existing;
+	}
+	return storage;
+}
+
 void Object::set_instance_binding(void *p_token, void *p_binding, const GDExtensionInstanceBindingCallbacks *p_callbacks) {
 	// This is only meant to be used on creation by the binder, but we also
 	// need to account for reloading (where the 'binding' will be cleared).
+	InstanceBindingStorage *storage = _get_or_create_instance_binding_storage();
+	InstanceBinding *&_instance_bindings = storage->bindings;
 	ERR_FAIL_COND(_instance_bindings != nullptr && _instance_bindings[0].binding != nullptr);
 	if (_instance_bindings == nullptr) {
 		_instance_bindings = (InstanceBinding *)memalloc(sizeof(InstanceBinding));
-		_instance_binding_count = 1;
+		storage->count = 1;
 	}
 	_instance_bindings[0].binding = p_binding;
 	_instance_bindings[0].free_callback = p_callbacks->free_callback;
@@ -2223,27 +2271,34 @@ void Object::set_instance_binding(void *p_token, void *p_binding, const GDExtens
 
 void *Object::get_instance_binding(void *p_token, const GDExtensionInstanceBindingCallbacks *p_callbacks) {
 	void *binding = nullptr;
-	MutexLock instance_binding_lock(_instance_binding_mutex);
-	for (uint32_t i = 0; i < _instance_binding_count; i++) {
-		if (_instance_bindings[i].token == p_token) {
-			binding = _instance_bindings[i].binding;
+	InstanceBindingStorage *storage = _instance_binding_storage.load(std::memory_order_acquire);
+	if (!storage) {
+		if (!p_callbacks) {
+			return nullptr;
+		}
+		storage = _get_or_create_instance_binding_storage();
+	}
+	MutexLock instance_binding_lock(storage->mutex);
+	for (uint32_t i = 0; i < storage->count; i++) {
+		if (storage->bindings[i].token == p_token) {
+			binding = storage->bindings[i].binding;
 			break;
 		}
 	}
 	if (unlikely(!binding && p_callbacks)) {
-		uint32_t current_size = Math::next_power_of_2(_instance_binding_count);
-		uint32_t new_size = Math::next_power_of_2(_instance_binding_count + 1);
+		uint32_t current_size = Math::next_power_of_2(storage->count);
+		uint32_t new_size = Math::next_power_of_2(storage->count + 1);
 
 		if (current_size == 0 || new_size > current_size) {
-			_instance_bindings = (InstanceBinding *)memrealloc(_instance_bindings, new_size * sizeof(InstanceBinding));
+			storage->bindings = (InstanceBinding *)memrealloc(storage->bindings, new_size * sizeof(InstanceBinding));
 		}
 
-		_instance_bindings[_instance_binding_count].free_callback = p_callbacks->free_callback;
-		_instance_bindings[_instance_binding_count].reference_callback = p_callbacks->reference_callback;
-		_instance_bindings[_instance_binding_count].token = p_token;
+		storage->bindings[storage->count].free_callback = p_callbacks->free_callback;
+		storage->bindings[storage->count].reference_callback = p_callbacks->reference_callback;
+		storage->bindings[storage->count].token = p_token;
 
 		binding = p_callbacks->create_callback(p_token, this);
-		_instance_bindings[_instance_binding_count].binding = binding;
+		storage->bindings[storage->count].binding = binding;
 
 #ifdef TOOLS_ENABLED
 		if (!_extension && Engine::get_singleton()->is_extension_reloading_enabled()) {
@@ -2251,17 +2306,22 @@ void *Object::get_instance_binding(void *p_token, const GDExtensionInstanceBindi
 		}
 #endif
 
-		_instance_binding_count++;
+		storage->count++;
 	}
 
 	return binding;
 }
 
 bool Object::has_instance_binding(void *p_token) {
+	InstanceBindingStorage *storage = _instance_binding_storage.load(std::memory_order_acquire);
+	if (!storage) {
+		return false;
+	}
+
 	bool found = false;
-	MutexLock instance_binding_lock(_instance_binding_mutex);
-	for (uint32_t i = 0; i < _instance_binding_count; i++) {
-		if (_instance_bindings[i].token == p_token) {
+	MutexLock instance_binding_lock(storage->mutex);
+	for (uint32_t i = 0; i < storage->count; i++) {
+		if (storage->bindings[i].token == p_token) {
 			found = true;
 			break;
 		}
@@ -2271,25 +2331,30 @@ bool Object::has_instance_binding(void *p_token) {
 }
 
 void Object::free_instance_binding(void *p_token) {
+	InstanceBindingStorage *storage = _instance_binding_storage.load(std::memory_order_acquire);
+	if (!storage) {
+		return;
+	}
+
 	bool found = false;
-	MutexLock instance_binding_lock(_instance_binding_mutex);
-	for (uint32_t i = 0; i < _instance_binding_count; i++) {
-		if (!found && _instance_bindings[i].token == p_token) {
-			if (_instance_bindings[i].free_callback) {
-				_instance_bindings[i].free_callback(_instance_bindings[i].token, this, _instance_bindings[i].binding);
+	MutexLock instance_binding_lock(storage->mutex);
+	for (uint32_t i = 0; i < storage->count; i++) {
+		if (!found && storage->bindings[i].token == p_token) {
+			if (storage->bindings[i].free_callback) {
+				storage->bindings[i].free_callback(storage->bindings[i].token, this, storage->bindings[i].binding);
 			}
 			found = true;
 		}
 		if (found) {
-			if (i + 1 < _instance_binding_count) {
-				_instance_bindings[i] = _instance_bindings[i + 1];
+			if (i + 1 < storage->count) {
+				storage->bindings[i] = storage->bindings[i + 1];
 			} else {
-				_instance_bindings[i] = { nullptr };
+				storage->bindings[i] = { nullptr };
 			}
 		}
 	}
 	if (found) {
-		_instance_binding_count--;
+		storage->count--;
 	}
 }
 
@@ -2307,17 +2372,18 @@ void Object::clear_internal_extension() {
 	_gdtype_ptr = &_get_typev();
 
 	// Clear the instance bindings.
-	_instance_binding_mutex.lock();
-	if (_instance_bindings) {
-		if (_instance_bindings[0].free_callback) {
-			_instance_bindings[0].free_callback(_instance_bindings[0].token, this, _instance_bindings[0].binding);
+	if (InstanceBindingStorage *storage = _instance_binding_storage.load(std::memory_order_acquire)) {
+		MutexLock instance_binding_lock(storage->mutex);
+		if (storage->bindings) {
+			if (storage->bindings[0].free_callback) {
+				storage->bindings[0].free_callback(storage->bindings[0].token, this, storage->bindings[0].binding);
+			}
+			storage->bindings[0].binding = nullptr;
+			storage->bindings[0].token = nullptr;
+			storage->bindings[0].free_callback = nullptr;
+			storage->bindings[0].reference_callback = nullptr;
 		}
-		_instance_bindings[0].binding = nullptr;
-		_instance_bindings[0].token = nullptr;
-		_instance_bindings[0].free_callback = nullptr;
-		_instance_bindings[0].reference_callback = nullptr;
 	}
-	_instance_binding_mutex.unlock();
 
 	// Clear the virtual methods.
 	while (virtual_method_list) {
@@ -2344,6 +2410,7 @@ void Object::_construct_object(bool p_reference) {
 	_emitting = false;
 	_is_queued_for_deletion = false;
 	_predelete_ok = false;
+	_locks_signals = false;
 
 	// ObjectDB::add_instance relies on AncestralClass::REF_COUNTED
 	// being already set in the case of references.
@@ -2399,30 +2466,34 @@ Object::~Object() {
 		ERR_PRINT(vformat("Object '%s' was freed or unreferenced while a signal is being emitted from it. Try connecting to the signal using 'CONNECT_DEFERRED' flag, or use queue_free() to free the object (if this object is a Node) to avoid this error and potential crashes.", to_string()));
 	}
 
-	// Drop all connections to the signals of this object.
-	while (signal_map.size()) {
-		// Avoid regular iteration so erasing is safe.
-		KeyValue<StringName, SignalData> &E = *signal_map.begin();
-		SignalData *s = &E.value;
+	if (SignalStorage *storage = _get_signal_storage()) {
+		// Drop all connections to the signals of this object.
+		HashMap<StringName, SignalData> &signal_map = storage->signal_map;
+		while (signal_map.size()) {
+			// Avoid regular iteration so erasing is safe.
+			KeyValue<StringName, SignalData> &E = *signal_map.begin();
+			SignalData *s = &E.value;
 
-		for (KeyValue<Callable, SignalData::Slot> &slot_kv : s->slot_map) {
-			Object *target = slot_kv.value.conn.callable.get_object();
-			if (likely(target)) {
-				ObjectSignalLock signal_lock(this, target);
-				target->connections.erase(&slot_kv.value);
+			for (KeyValue<Callable, SignalData::Slot> &slot_kv : s->slot_map) {
+				Object *target = slot_kv.value.conn.callable.get_object();
+				if (likely(target)) {
+					ObjectSignalLock signal_lock(this, target);
+					target->_get_or_create_signal_storage()->connections.erase(&slot_kv.value);
+				}
 			}
+
+			signal_map.erase(E.key);
 		}
 
-		signal_map.erase(E.key);
-	}
-
-	// Disconnect signals that connect to this object.
-	while (connections.first) {
-		Connection c = connections.first->conn;
-		bool disconnected = c.signal.get_object()->_disconnect(c.signal.get_name(), c.callable, true);
-		if (unlikely(!disconnected)) {
-			// If the disconnect has failed, abandon the connection to avoid getting trapped in an infinite loop here.
-			connections.erase(connections.first);
+		// Disconnect signals that connect to this object.
+		IncomingConnections &connections = storage->connections;
+		while (connections.first) {
+			Connection c = connections.first->conn;
+			bool disconnected = c.signal.get_object()->_disconnect(c.signal.get_name(), c.callable, true);
+			if (unlikely(!disconnected)) {
+				// If the disconnect has failed, abandon the connection to avoid getting trapped in an infinite loop here.
+				connections.erase(connections.first);
+			}
 		}
 	}
 
@@ -2432,17 +2503,31 @@ Object::~Object() {
 	}
 	_predelete_ok = true;
 
-	if (_instance_bindings != nullptr) {
-		for (uint32_t i = 0; i < _instance_binding_count; i++) {
-			if (_instance_bindings[i].free_callback) {
-				_instance_bindings[i].free_callback(_instance_bindings[i].token, this, _instance_bindings[i].binding);
+	if (InstanceBindingStorage *storage = _instance_binding_storage.load(std::memory_order_acquire)) {
+		if (storage->bindings != nullptr) {
+			for (uint32_t i = 0; i < storage->count; i++) {
+				if (storage->bindings[i].free_callback) {
+					storage->bindings[i].free_callback(storage->bindings[i].token, this, storage->bindings[i].binding);
+				}
 			}
+			memfree(storage->bindings);
 		}
-		memfree(_instance_bindings);
+		_instance_binding_storage.store(nullptr, std::memory_order_relaxed);
+		memdelete(storage);
 	}
 
-	if (signal_mutex) {
-		memdelete(signal_mutex);
+	// It can also have been created by what's above.
+	if (SignalStorage *storage = _get_signal_storage()) {
+		_signal_storage.store(nullptr, std::memory_order_relaxed);
+		_locks_signals = false;
+		memdelete(storage);
+	}
+
+	// Last, as this can free other objects.
+	if (_metadata_storage) {
+		MetadataStorage *storage = _metadata_storage;
+		_metadata_storage = nullptr;
+		memdelete(storage);
 	}
 }
 
@@ -2502,8 +2587,10 @@ void Object::get_argument_options(const StringName &p_function, int p_idx, List<
 				}
 			}
 		} else if (pf == "set_meta" || pf == "get_meta" || pf == "has_meta" || pf == "remove_meta") {
-			for (const KeyValue<StringName, Variant> &K : metadata) {
-				r_options->push_back(String(K.key).quote());
+			if (_metadata_storage) {
+				for (const KeyValue<StringName, Variant> &K : _metadata_storage->metadata) {
+					r_options->push_back(String(K.key).quote());
+				}
 			}
 		}
 	} else if (p_idx == 2) {

@@ -415,7 +415,7 @@ private:
 	ScriptInstance *script_instance = nullptr;
 	mutable const GDType *_gdtype_ptr = nullptr;
 	ObjectID _instance_id;
-	// Has a bit for each signal in `signal_map`, that others can share. Most of the emitted signals have never been connected,
+	// Has a bit for each signal in `SignalStorage::signal_map`, that others can share. Most of the emitted signals have never been connected,
 	// and this is enough to tell without having to lock the mutex.
 	std::atomic<uint64_t> signal_filter = 0;
 
@@ -430,6 +430,8 @@ public:
 	bool _is_queued_for_deletion : 1; // Set to true by SceneTree::queue_delete().
 
 private:
+	bool _locks_signals : 1; // Set after the initialization, see `_uses_signal_mutex()`.
+
 	struct SignalData {
 		struct Slot {
 			Connection conn;
@@ -443,9 +445,6 @@ private:
 		bool removable = false;
 		MethodInfo user;
 	};
-	mutable Mutex *signal_mutex = nullptr;
-	HashMap<StringName, SignalData> signal_map;
-
 	_FORCE_INLINE_ static uint64_t _get_signal_filter_bit(const StringName &p_name) {
 		// Equal names always have the same address.
 		return uint64_t(1) << ((uint64_t(uintptr_t(p_name.data_unique_pointer())) * 0x9E3779B97F4A7C15) >> 58);
@@ -461,7 +460,25 @@ private:
 		void push_back(SignalData::Slot *p_slot);
 		void erase(SignalData::Slot *p_slot);
 	};
-	IncomingConnections connections;
+	// Most of the objects never have connections, so this is only created when it's needed for the first time.
+	struct SignalStorage {
+		Mutex mutex; // Only used if `_locks_signals` is set.
+		HashMap<StringName, SignalData> signal_map;
+		IncomingConnections connections;
+	};
+	mutable std::atomic<SignalStorage *> _signal_storage = nullptr;
+
+	SignalStorage *_create_signal_storage() const;
+	_FORCE_INLINE_ SignalStorage *_get_signal_storage() const { return _signal_storage.load(std::memory_order_acquire); }
+	_FORCE_INLINE_ SignalStorage *_get_or_create_signal_storage() const {
+		SignalStorage *storage = _get_signal_storage();
+		return likely(storage) ? storage : _create_signal_storage();
+	}
+	_FORCE_INLINE_ SignalData *_get_signal_data(const StringName &p_name) const {
+		SignalStorage *storage = _get_signal_storage();
+		return storage ? storage->signal_map.getptr(p_name) : nullptr;
+	}
+
 #ifdef DEBUG_ENABLED
 	SafeRefCount _lock_index;
 #endif // DEBUG_ENABLED
@@ -474,8 +491,13 @@ private:
 	uint32_t _edited_version = 0;
 	HashSet<String> editor_section_folding;
 #endif
-	HashMap<StringName, Variant> metadata;
-	HashMap<StringName, Variant *> metadata_properties;
+	// Few objects have metadata, so this is only created when some is set.
+	struct MetadataStorage {
+		HashMap<StringName, Variant> metadata;
+		HashMap<StringName, Variant *> metadata_properties;
+	};
+	MetadataStorage *_metadata_storage = nullptr;
+
 	const GDType &_get_gdtype_uncached() const;
 	void _reset_gdtype() const;
 
@@ -514,15 +536,21 @@ private:
 
 	friend class RefCounted;
 
-	BinaryMutex _instance_binding_mutex;
 	struct InstanceBinding {
 		void *binding = nullptr;
 		void *token = nullptr;
 		GDExtensionInstanceBindingFreeCallback free_callback = nullptr;
 		GDExtensionInstanceBindingReferenceCallback reference_callback = nullptr;
 	};
-	InstanceBinding *_instance_bindings = nullptr;
-	uint32_t _instance_binding_count = 0;
+	// Created with the first binding, which only objects used by other languages have.
+	struct InstanceBindingStorage {
+		BinaryMutex mutex;
+		InstanceBinding *bindings = nullptr;
+		uint32_t count = 0;
+	};
+	std::atomic<InstanceBindingStorage *> _instance_binding_storage = nullptr;
+
+	InstanceBindingStorage *_get_or_create_instance_binding_storage();
 
 	Object(bool p_reference);
 
@@ -531,11 +559,12 @@ protected:
 
 	_FORCE_INLINE_ bool _instance_binding_reference(bool p_reference) {
 		bool can_die = true;
-		if (_instance_bindings) {
-			MutexLock instance_binding_lock(_instance_binding_mutex);
-			for (uint32_t i = 0; i < _instance_binding_count; i++) {
-				if (_instance_bindings[i].reference_callback) {
-					if (!_instance_bindings[i].reference_callback(_instance_bindings[i].token, _instance_bindings[i].binding, p_reference)) {
+		InstanceBindingStorage *storage = _instance_binding_storage.load(std::memory_order_acquire);
+		if (storage) {
+			MutexLock instance_binding_lock(storage->mutex);
+			for (uint32_t i = 0; i < storage->count; i++) {
+				if (storage->bindings[i].reference_callback) {
+					if (!storage->bindings[i].reference_callback(storage->bindings[i].token, storage->bindings[i].binding, p_reference)) {
 						can_die = false;
 					}
 				}
@@ -550,7 +579,7 @@ protected:
 	friend class GDExtensionMethodBind;
 	_ALWAYS_INLINE_ const ObjectGDExtension *_get_extension() const { return _extension; }
 	_ALWAYS_INLINE_ GDExtensionClassInstancePtr _get_extension_instance() const { return _extension_instance; }
-	_ALWAYS_INLINE_ bool _has_extension_or_bindings() const { return _extension != nullptr || _instance_bindings != nullptr; }
+	_ALWAYS_INLINE_ bool _has_extension_or_bindings() const { return _extension != nullptr || _instance_binding_storage.load(std::memory_order_relaxed) != nullptr; }
 	virtual void _initialize_classv() { initialize_class(); }
 	virtual bool _setv(const StringName &p_name, const Variant &p_property) { return false; }
 	virtual bool _getv(const StringName &p_name, Variant &r_property) const { return false; }
