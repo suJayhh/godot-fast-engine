@@ -800,16 +800,6 @@ void GDScriptFunction::_move_data_together() {
 GDScriptFunction::~GDScriptFunction() {
 	get_script()->member_functions.erase(name);
 
-	if (_data_block) {
-		for (int i = 0; i < _get_allocated_inline_cache_count(); i++) {
-			_inline_caches_ptr[i].~InlineCache();
-		}
-		for (int i = 0; i < _constant_count; i++) {
-			_constants_ptr[i].~Variant();
-		}
-		Memory::free_aligned_static(_data_block);
-	}
-
 	for (int i = 0; i < lambdas.size(); i++) {
 		memdelete(lambdas[i]);
 	}
@@ -820,9 +810,22 @@ GDScriptFunction::~GDScriptFunction() {
 	return_type.script_type_ref = Ref<Script>();
 
 #ifdef DEBUG_ENABLED
-	MutexLock lock(GDScriptLanguage::get_singleton()->mutex);
-	GDScriptLanguage::get_singleton()->function_list.remove(&function_list);
+	{
+		MutexLock lock(GDScriptLanguage::get_singleton()->mutex);
+		GDScriptLanguage::get_singleton()->function_list.remove(&function_list);
+	}
 #endif
+
+	// This has to be the last thing, as a constant can be what's keeping the script alive, and the lambdas still need it.
+	if (_data_block) {
+		for (int i = 0; i < _get_allocated_inline_cache_count(); i++) {
+			_inline_caches_ptr[i].~InlineCache();
+		}
+		for (int i = 0; i < _constant_count; i++) {
+			_constants_ptr[i].~Variant();
+		}
+		Memory::free_aligned_static(_data_block);
+	}
 }
 
 /////////////////////

@@ -1496,7 +1496,7 @@ void GDScriptFunction::call_to(Variant &r_ret, GDScriptInstance *p_instance, con
 	GODOT_MSVC_WARNING_POP
 	GODOT_CLANG_WARNING_POP
 	GODOT_GCC_WARNING_POP
-	prefetch_read(reinterpret_cast<const uint8_t *>(&_global_names_ptr)); // The addresses of the tables, which come right after what's needed first.
+	prefetch_read(&_global_names_ptr); // The addresses of the tables, which come right after what's needed first.
 	if (!_code_ptr.start) {
 		r_ret = _get_default_variant_for_data_type(return_type);
 		return;
