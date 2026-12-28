@@ -582,6 +582,103 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 	return nullptr;
 }
 
+_FORCE_INLINE_ const GDScriptFunction::InlineCache::BuiltinMethod *GDScriptFunction::InlineCache::find_builtin_method(Variant::Type p_type, const Variant **p_args, int p_argcount) const {
+	for (const BuiltinMethod *method = first_builtin_method.load(std::memory_order_acquire); method; method = method->next) {
+		if (method->base_type != p_type) {
+			continue;
+		}
+		for (int i = 0; i < p_argcount; i++) {
+			if (method->argument_types[i] != Variant::NIL && method->argument_types[i] != p_args[i]->get_type()) {
+				return nullptr;
+			}
+		}
+		return method;
+	}
+	return nullptr;
+}
+
+// Finds a member of the types which are just some numbers without having to look for its name. The position is the one in "xyzwrgba".
+// It's null if the value doesn't have the member, or it isn't one of those types.
+_FORCE_INLINE_ static void *_get_component(Variant *p_base, uint32_t p_position, bool &r_is_integer) {
+	r_is_integer = false;
+	uint32_t count;
+	switch (p_base->get_type()) {
+		case Variant::VECTOR2: {
+			count = 2;
+		} break;
+		case Variant::VECTOR3: {
+			count = 3;
+		} break;
+		case Variant::VECTOR4:
+		case Variant::QUATERNION: {
+			count = 4;
+		} break;
+		case Variant::VECTOR2I: {
+			count = 2;
+			r_is_integer = true;
+		} break;
+		case Variant::VECTOR3I: {
+			count = 3;
+			r_is_integer = true;
+		} break;
+		case Variant::VECTOR4I: {
+			count = 4;
+			r_is_integer = true;
+		} break;
+		case Variant::COLOR: {
+			if constexpr (!std::is_same_v<real_t, float>) {
+				return nullptr;
+			}
+			p_position -= 4;
+			count = 4;
+		} break;
+		default: {
+			return nullptr;
+		}
+	}
+	if (p_position >= count) {
+		return nullptr;
+	}
+
+	// All of these types are stored right at the beginning of the data of the variant.
+	uint8_t *data = reinterpret_cast<uint8_t *>(VariantInternal::get_vector2(p_base));
+	return data + p_position * (r_is_integer ? sizeof(int32_t) : sizeof(real_t));
+}
+
+_FORCE_INLINE_ static void _assign_string(Variant *r_dst, String &&p_string) {
+	if (r_dst->get_type() != Variant::STRING) {
+		VariantInternal::initialize(r_dst, Variant::STRING);
+	}
+	*VariantInternal::get_string(r_dst) = std::move(p_string);
+}
+
+// Assigns a value from or to an element of a container, in case that clearing the previous value has side effects
+// on the container.
+_FORCE_INLINE_ static void _assign_element(Variant *r_dst, const Variant &p_element) {
+	if (likely(!VariantInternal::needs_deinit(r_dst->get_type()))) {
+		*r_dst = p_element;
+	} else {
+		Variant element = p_element;
+		*r_dst = std::move(element);
+	}
+}
+
+_FORCE_INLINE_ static void _assign_bool(Variant *r_dst, bool p_value) {
+	VariantInternal::clear_and_set_type(r_dst, Variant::BOOL);
+	VariantInternal::set_bool(r_dst, p_value);
+}
+
+// Objects are all over the memory, so begin to load the ones that a loop is going to use soon. It's fine if they were freed.
+_FORCE_INLINE_ static void _prefetch_next_element(const Vector<Variant> &p_elements, int64_t p_index) {
+	constexpr int64_t DISTANCE = 4;
+	if (p_index + DISTANCE < p_elements.size()) {
+		const Variant *element = p_elements.ptr() + p_index + DISTANCE;
+		if (element->get_type() == Variant::OBJECT) {
+			prefetch_read(*VariantInternal::get_object(element));
+		}
+	}
+}
+
 // Conditions are booleans most of the time.
 _FORCE_INLINE_ static bool _is_true(const Variant *p_variant) {
 	return likely(p_variant->get_type() == Variant::BOOL) ? *VariantInternal::get_bool(p_variant) : p_variant->booleanize();
@@ -620,7 +717,7 @@ _NO_INLINE_ void GDScriptFunction::_call_bound(const CallableCustomBind *p_bind,
 	p_bind->call_if_valid(p_args, p_argcount, r_ret, r_err);
 }
 
-// Same as calling the method through `Variant::callp()`.
+// Same as calling the method through `Variant::callp()`. The returned value has to be null initially.
 _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const StringName &p_method, InlineCache &p_cache, const Variant **p_args, int p_argcount, Variant &r_ret, Callable::CallError &r_err) {
 	if (p_base->get_type() == Variant::OBJECT) {
 		Object *obj = *VariantInternal::get_object(p_base);
@@ -636,10 +733,10 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 				_ObjectDebugLock debug_lock(obj);
 #endif
 				if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
-					r_ret = entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err);
+					memnew_placement(&r_ret, Variant(entry->function->call(static_cast<GDScriptInstance *>(obj->get_script_instance()), p_args, p_argcount, r_err)));
 				} else {
 					r_err.error = Callable::CallError::CALL_OK;
-					r_ret = entry->method->call(obj, p_args, p_argcount, r_err);
+					memnew_placement(&r_ret, Variant(entry->method->call(obj, p_args, p_argcount, r_err)));
 				}
 				return;
 			}
@@ -701,7 +798,7 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 			if (custom->get_direct_call_type() == CallableCustom::DIRECT_CALL_GDSCRIPT_LAMBDA) {
 				GDScriptFunction *function = static_cast<const GDScriptLambdaCallable *>(custom)->get_direct_function();
 				if (likely(function)) {
-					r_ret = function->call(nullptr, p_args, p_argcount, r_err);
+					memnew_placement(&r_ret, Variant(function->call(nullptr, p_args, p_argcount, r_err)));
 					return;
 				}
 			} else if (custom->get_direct_call_type() == CallableCustom::DIRECT_CALL_BIND) {
@@ -711,6 +808,29 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 		}
 		callable.callp(p_args, p_argcount, r_ret, r_err);
 		return;
+	}
+	if (p_base->get_type() != Variant::OBJECT) {
+		const InlineCache::BuiltinMethod *method = p_cache.find_builtin_method(p_base->get_type(), p_args, p_argcount);
+		if (likely(method)) {
+			r_err.error = Callable::CallError::CALL_OK;
+			if (method->return_type != Variant::NIL) {
+				VariantInternal::initialize(&r_ret, method->return_type);
+			}
+			if (likely(p_argcount == method->argument_count)) {
+				method->function(p_base, p_args, p_argcount, &r_ret);
+			} else {
+				const Variant *args[InlineCache::BuiltinMethod::MAX_ARGUMENTS];
+				for (int i = 0; i < p_argcount; i++) {
+					args[i] = p_args[i];
+				}
+				for (int i = p_argcount; i < method->argument_count; i++) {
+					args[i] = &method->missing_arguments.ptr()[i - p_argcount];
+				}
+				method->function(p_base, args, method->argument_count, &r_ret);
+			}
+			return;
+		}
+		p_cache.add_builtin_method(p_base->get_type(), p_method, p_argcount);
 	}
 	p_base->callp(p_method, p_args, p_argcount, r_ret, r_err);
 }
@@ -2598,7 +2718,11 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 				if (call_ret) {
 					GET_INSTRUCTION_ARG(ret, argc + 1);
 					temp_ret = method->call(base_obj, (const Variant **)argptrs, argc, err);
-					*ret = temp_ret;
+#ifdef DEBUG_ENABLED
+					*ret = temp_ret; // Still needed for the error message.
+#else
+					*ret = std::move(temp_ret);
+#endif
 				} else {
 					temp_ret = method->call(base_obj, (const Variant **)argptrs, argc, err);
 				}
@@ -3337,10 +3461,21 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 			}
 			DISPATCH_OPCODE;
 
+// The variables of the function are about to be destroyed, so there's no need to copy them. It's always the first operand.
+#define RETURN_VALUE(m_v) \
+	{ \
+		const int address = _code_ptr[ip + 1]; \
+		if (get_address_type(address) == ADDR_TYPE_STACK && get_address_index(address) >= FIXED_ADDRESSES_MAX) { \
+			retvalue = std::move(*m_v); \
+		} else { \
+			retvalue = *m_v; \
+		} \
+	}
+
 			OPCODE(OPCODE_RETURN) {
 				CHECK_SPACE(2);
 				GET_VARIANT_PTR(r, 0);
-				retvalue = *r;
+				RETURN_VALUE(r)
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
 #endif
@@ -3370,7 +3505,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						OPCODE_BREAK;
 					}
 				} else {
-					retvalue = *r;
+					RETURN_VALUE(r)
 				}
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3406,7 +3541,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 
-				retvalue = *array;
+				RETURN_VALUE(r)
 
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3451,7 +3586,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 					OPCODE_BREAK;
 				}
 
-				retvalue = *dictionary;
+				RETURN_VALUE(r)
 
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3493,7 +3628,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 #endif // DEBUG_ENABLED
 					OPCODE_BREAK;
 				}
-				retvalue = *r;
+				RETURN_VALUE(r)
 
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
@@ -3547,7 +3682,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
 						OPCODE_BREAK;
 					}
 				}
-				retvalue = *r;
+				RETURN_VALUE(r)
 
 #ifdef DEBUG_ENABLED
 				exit_ok = true;
