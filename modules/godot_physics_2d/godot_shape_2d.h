@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/math/simd_config.h"
 #include "servers/physics_2d/physics_server_2d.h"
 
 class GodotShape2D;
@@ -126,6 +127,39 @@ public:
 	GodotShape2D() {}
 	virtual ~GodotShape2D();
 };
+
+#ifdef MATH_SSE2
+// Projects four points at once, with the same operations as `p_normal.dot(p_transform.xform(point))`.
+struct _PointProjector2D {
+	__m128 normal_x, normal_y;
+	__m128 basis_xx, basis_yx, basis_xy, basis_yy;
+	__m128 origin_x, origin_y;
+
+	_FORCE_INLINE_ __m128 project(__m128 p_x, __m128 p_y) const {
+		const __m128 x = _mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_xx, p_x), _mm_mul_ps(basis_yx, p_y)), origin_x);
+		const __m128 y = _mm_add_ps(_mm_add_ps(_mm_mul_ps(basis_xy, p_x), _mm_mul_ps(basis_yy, p_y)), origin_y);
+		return _mm_add_ps(_mm_mul_ps(normal_x, x), _mm_mul_ps(normal_y, y));
+	}
+
+	_FORCE_INLINE_ static void get_range(__m128 p_min, __m128 p_max, real_t &r_min, real_t &r_max) {
+		p_min = _mm_min_ps(p_min, _mm_movehl_ps(p_min, p_min));
+		p_max = _mm_max_ps(p_max, _mm_movehl_ps(p_max, p_max));
+		r_min = _mm_cvtss_f32(_mm_min_ss(p_min, _mm_shuffle_ps(p_min, p_min, _MM_SHUFFLE(1, 1, 1, 1))));
+		r_max = _mm_cvtss_f32(_mm_max_ss(p_max, _mm_shuffle_ps(p_max, p_max, _MM_SHUFFLE(1, 1, 1, 1))));
+	}
+
+	_FORCE_INLINE_ _PointProjector2D(const Vector2 &p_normal, const Transform2D &p_transform) {
+		normal_x = _mm_set1_ps(p_normal.x);
+		normal_y = _mm_set1_ps(p_normal.y);
+		basis_xx = _mm_set1_ps(p_transform.columns[0].x);
+		basis_xy = _mm_set1_ps(p_transform.columns[0].y);
+		basis_yx = _mm_set1_ps(p_transform.columns[1].x);
+		basis_yy = _mm_set1_ps(p_transform.columns[1].y);
+		origin_x = _mm_set1_ps(p_transform.columns[2].x);
+		origin_y = _mm_set1_ps(p_transform.columns[2].y);
+	}
+};
+#endif
 
 //let the optimizer do the magic
 #define DEFAULT_PROJECT_RANGE_CAST \
@@ -313,6 +347,10 @@ public:
 	virtual Variant get_data() const override;
 
 	_FORCE_INLINE_ void project_range(const Vector2 &p_normal, const Transform2D &p_transform, real_t &r_min, real_t &r_max) const {
+#ifdef MATH_SSE2
+		const __m128 d4 = _PointProjector2D(p_normal, p_transform).project(_mm_setr_ps(-half_extents.x, half_extents.x, -half_extents.x, half_extents.x), _mm_setr_ps(-half_extents.y, -half_extents.y, half_extents.y, half_extents.y));
+		_PointProjector2D::get_range(d4, d4, r_min, r_max);
+#else
 		// no matter the angle, the box is mirrored anyway
 		r_max = -1e20;
 		r_min = 1e20;
@@ -326,6 +364,7 @@ public:
 				r_min = d;
 			}
 		}
+#endif
 	}
 
 	_FORCE_INLINE_ Vector2 get_circle_axis(const Transform2D &p_xform, const Transform2D &p_xform_inv, const Vector2 &p_circle) const {
@@ -404,7 +443,27 @@ public:
 		//ERR_FAIL_COND( r_max < r_min );
 	}
 
-	DEFAULT_PROJECT_RANGE_CAST
+	virtual void project_range_castv(const Vector2 &p_cast, const Vector2 &p_normal, const Transform2D &p_transform, real_t &r_min, real_t &r_max) const override {
+		project_range_cast(p_cast, p_normal, p_transform, r_min, r_max);
+	}
+	_FORCE_INLINE_ void project_range_cast(const Vector2 &p_cast, const Vector2 &p_normal, const Transform2D &p_transform, real_t &r_min, real_t &r_max) const {
+		// Same as projecting it at both ends, but the support point is the same for both.
+		Vector2 n = p_transform.basis_xform_inv(p_normal).normalized();
+		real_t h = height * 0.5 - radius;
+
+		n *= radius;
+		n.y += (n.y > 0) ? h : -h;
+		n = p_transform.basis_xform(n);
+
+		const Vector2 origin_b = p_transform.columns[2] + p_cast;
+		const real_t a0 = p_normal.dot(n + p_transform.columns[2]);
+		const real_t a1 = p_normal.dot(-n + p_transform.columns[2]);
+		const real_t b0 = p_normal.dot(n + origin_b);
+		const real_t b1 = p_normal.dot(-n + origin_b);
+
+		r_min = MIN(MIN(a0, a1), MIN(b0, b1));
+		r_max = MAX(MAX(a0, a1), MAX(b0, b1));
+	}
 };
 
 class GodotConvexPolygonShape2D : public GodotShape2D {
@@ -445,8 +504,26 @@ public:
 			return;
 		}
 
-		r_min = r_max = p_normal.dot(p_transform.xform(points[0].pos));
-		for (int i = 1; i < point_count; i++) {
+		int i = 1;
+#ifdef MATH_SSE2
+		if (point_count >= 4) {
+			const _PointProjector2D projector(p_normal, p_transform);
+			__m128 min4 = _mm_setzero_ps();
+			__m128 max4 = _mm_setzero_ps();
+			for (i = 0; i + 4 <= point_count; i += 4) {
+				const __m128 p01 = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&points[i].pos), (const __m64 *)&points[i + 1].pos);
+				const __m128 p23 = _mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)&points[i + 2].pos), (const __m64 *)&points[i + 3].pos);
+				const __m128 d4 = projector.project(_mm_shuffle_ps(p01, p23, _MM_SHUFFLE(2, 0, 2, 0)), _mm_shuffle_ps(p01, p23, _MM_SHUFFLE(3, 1, 3, 1)));
+				min4 = i == 0 ? d4 : _mm_min_ps(d4, min4);
+				max4 = i == 0 ? d4 : _mm_max_ps(d4, max4);
+			}
+			_PointProjector2D::get_range(min4, max4, r_min, r_max);
+		} else
+#endif
+		{
+			r_min = r_max = p_normal.dot(p_transform.xform(points[0].pos));
+		}
+		for (; i < point_count; i++) {
 			real_t d = p_normal.dot(p_transform.xform(points[i].pos));
 			if (d > r_max) {
 				r_max = d;
