@@ -1074,8 +1074,14 @@ Ref<AnimationNodeStateMachineTransition> AnimationNodeStateMachinePlayback::_che
 
 AnimationNodeStateMachinePlayback::NextInfo AnimationNodeStateMachinePlayback::_find_next(AnimationNode::ProcessState &p_process_state, AnimationNodeInstance &p_instance, AnimationTree *p_tree, AnimationNodeStateMachine *p_state_machine) const {
 	NextInfo next;
+	// The transitions of a group depend on the parent's state machine.
+	const bool grouped = p_state_machine->get_state_machine_type() == AnimationNodeStateMachine::STATE_MACHINE_TYPE_GROUPED;
+	const AnimationNodeStateMachine::Transition *transitions_ptr = p_state_machine->transitions.ptr();
 	if (path.size()) {
 		for (int i = 0; i < p_state_machine->transitions.size(); i++) {
+			if (!grouped && (transitions_ptr[i].from != current || transitions_ptr[i].to != path[0])) {
+				continue;
+			}
 			Ref<AnimationNodeStateMachine> anodesm = p_state_machine;
 			bool bypass = false;
 			Ref<AnimationNodeStateMachineTransition> ref_transition = _check_group_transition(p_tree, p_state_machine, p_state_machine->transitions[i], anodesm, bypass);
@@ -1095,6 +1101,9 @@ AnimationNodeStateMachinePlayback::NextInfo AnimationNodeStateMachinePlayback::_
 		int auto_advance_to = -1;
 		float priority_best = 1e20;
 		for (int i = 0; i < p_state_machine->transitions.size(); i++) {
+			if (!grouped && transitions_ptr[i].from != current) {
+				continue;
+			}
 			Ref<AnimationNodeStateMachine> anodesm = p_state_machine;
 			bool bypass = false;
 			Ref<AnimationNodeStateMachineTransition> ref_transition = _check_group_transition(p_tree, p_state_machine, p_state_machine->transitions[i], anodesm, bypass);
