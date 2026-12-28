@@ -153,6 +153,7 @@ public:
 private:
 	friend struct _VariantCall;
 	friend class VariantInternal;
+	friend struct StringLikeVariantComparator;
 	template <typename>
 	friend struct _VariantInternalAccessorLocal;
 	template <typename>
@@ -898,7 +899,9 @@ public:
 	[[nodiscard]] _ALWAYS_INLINE_ bool operator>(const Variant &p_variant) const { return p_variant < *this; }
 	[[nodiscard]] _ALWAYS_INLINE_ bool operator>=(const Variant &p_variant) const { return !(*this < p_variant); }
 
-	uint32_t hash() const;
+	_FORCE_INLINE_ uint32_t hash() const {
+		return type == STRING_NAME ? reinterpret_cast<const StringName *>(_data._mem)->hash() : recursive_hash(0);
+	}
 	uint32_t recursive_hash(int recursion_count) const;
 
 	// Performs a semantic comparison (where NaN == NaN). Falls back to normal equality comparison (OP_EQUAL) when no special handling is needed.
@@ -974,7 +977,22 @@ struct HashMapComparatorDefault<Variant> {
 };
 
 struct StringLikeVariantComparator {
-	static bool compare(const Variant &p_lhs, const Variant &p_rhs);
+	_FORCE_INLINE_ static bool compare(const Variant &p_lhs, const Variant &p_rhs) {
+		// Numbers and names are the most common keys of dictionaries. Strings which come from scripts usually share their memory.
+		if (p_lhs.type == p_rhs.type) {
+			if (p_lhs.type == Variant::INT) {
+				return p_lhs._data._int == p_rhs._data._int;
+			} else if (p_lhs.type == Variant::STRING_NAME) {
+				return *reinterpret_cast<const StringName *>(p_lhs._data._mem) == *reinterpret_cast<const StringName *>(p_rhs._data._mem);
+			} else if (p_lhs.type == Variant::STRING && reinterpret_cast<const String *>(p_lhs._data._mem)->ptr() == reinterpret_cast<const String *>(p_rhs._data._mem)->ptr()) {
+				return true;
+			}
+		}
+		return _compare(p_lhs, p_rhs);
+	}
+
+private:
+	static bool _compare(const Variant &p_lhs, const Variant &p_rhs);
 };
 
 struct StringLikeVariantOrder {

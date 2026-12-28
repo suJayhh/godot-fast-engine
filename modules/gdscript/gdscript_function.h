@@ -492,6 +492,7 @@ private:
 	Vector<int> code;
 	Vector<int> default_arguments;
 	Vector<Variant> constants;
+	Vector<StringName> constant_names; // The strings in the constants share the memory of these names. It allows comparing them faster.
 	HashMap<StringName, Variant> constant_map;
 	Vector<StringName> global_names;
 	Vector<Variant::ValidatedOperatorEvaluator> operator_funcs;

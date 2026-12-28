@@ -208,7 +208,16 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
 		function->constants.resize(constant_map.size());
 		function->_constants_ptr = function->constants.ptrw();
 		for (const KeyValue<Variant, int> &K : constant_map) {
-			function->constants.write[K.value] = K.key;
+			constexpr int MAX_NAME_LENGTH = 32;
+			const String *string = K.key.get_type() == Variant::STRING ? VariantInternal::get_string(&K.key) : nullptr;
+			if (string && !string->is_empty() && string->length() <= MAX_NAME_LENGTH) {
+				// Likely a key of a dictionary, which can be used in many places.
+				const StringName constant_name = *string;
+				function->constants.write[K.value] = constant_name.get_string();
+				function->constant_names.push_back(constant_name);
+			} else {
+				function->constants.write[K.value] = K.key;
+			}
 		}
 		for (const KeyValue<StringName, int> &K : local_constants) {
 			function->constant_map.insert(K.key, function->constants[K.value]);
