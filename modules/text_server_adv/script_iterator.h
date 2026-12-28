@@ -56,6 +56,7 @@ public:
 private:
 	inline static bool same_script(int32_t p_script_one, int32_t p_script_two);
 	inline static bool is_emoji(UChar32 p_c, UChar32 p_next);
+	inline static bool may_be_emoji(UChar32 p_c);
 
 public:
 	ScriptIterator(const String &p_string, int p_start, int p_length);

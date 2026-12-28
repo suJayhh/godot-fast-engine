@@ -692,6 +692,9 @@ public:
 	_FORCE_INLINE_ Ref<TextServer> get_primary_interface() const {
 		return primary_interface;
 	}
+	_FORCE_INLINE_ const Ref<TextServer> &get_primary_interface_ref() const {
+		return primary_interface;
+	}
 	void set_primary_interface(const Ref<TextServer> &p_primary_interface);
 
 	TextServerManager();
@@ -700,7 +703,7 @@ public:
 
 /*************************************************************************/
 
-#define TS TextServerManager::get_singleton()->get_primary_interface()
+#define TS TextServerManager::get_singleton()->get_primary_interface_ref()
 
 VARIANT_ENUM_CAST(TextServer::VisibleCharactersBehavior);
 VARIANT_ENUM_CAST(TextServer::AutowrapMode);
