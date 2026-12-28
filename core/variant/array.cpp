@@ -40,21 +40,11 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, String);
 #include "core/templates/local_vector.h"
 #include "core/templates/sort_array.h"
 #include "core/templates/vector.h"
+#include "core/variant/array_internal.h"
 #include "core/variant/callable.h"
 #include "core/variant/container_type_validate.h"
 #include "core/variant/dictionary.h"
 #include "core/variant/variant_internal.h"
-
-struct ArrayPrivate {
-	SafeRefCount refcount;
-	Vector<Variant> array;
-	Variant *read_only = nullptr; // If enabled, a pointer is used to a temporary value that is used to return read-only values.
-	ContainerTypeValidate typed;
-
-	ArrayPrivate() {}
-	ArrayPrivate(std::initializer_list<Variant> p_init) :
-			array(p_init) {}
-};
 
 void Array::_ref(const Array &p_from) const {
 	ArrayPrivate *_fp = p_from._p;
