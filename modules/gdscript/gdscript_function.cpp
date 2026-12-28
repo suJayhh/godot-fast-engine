@@ -525,9 +525,9 @@ void GDScriptFunction::InlineCache::add_builtin_method(Variant::Type p_type, con
 	}
 
 	const int argument_count = Variant::get_builtin_method_argument_count(p_type, p_name);
-	const Vector<Variant> default_arguments = Variant::get_builtin_method_default_arguments(p_type, p_name);
+	const Vector<Variant> last_arguments = Variant::get_builtin_method_default_arguments(p_type, p_name);
 	const int missing_count = argument_count - p_argcount;
-	if (missing_count < 0 || missing_count > default_arguments.size() || argument_count > BuiltinMethod::MAX_ARGUMENTS) {
+	if (missing_count < 0 || missing_count > last_arguments.size() || argument_count > BuiltinMethod::MAX_ARGUMENTS) {
 		return;
 	}
 
@@ -543,7 +543,7 @@ void GDScriptFunction::InlineCache::add_builtin_method(Variant::Type p_type, con
 		}
 	}
 	for (int i = 0; i < missing_count; i++) {
-		const Variant &value = default_arguments[default_arguments.size() - missing_count + i];
+		const Variant &value = last_arguments[last_arguments.size() - missing_count + i];
 		if (method.argument_types[p_argcount + i] != Variant::NIL && method.argument_types[p_argcount + i] != value.get_type()) {
 			return; // Would have to be converted.
 		}
