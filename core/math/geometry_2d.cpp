@@ -247,6 +247,52 @@ void Geometry2D::make_atlas(const Vector<Size2i> &p_rects, Vector<Point2i> &r_re
 	r_size = Size2(results[best].max_w, results[best].max_h);
 }
 
+// Rounds halves away from zero, like `std::round()`.
+static _FORCE_INLINE_ int64_t _round_coordinate(double p_value) {
+	const int64_t truncated = static_cast<int64_t>(p_value);
+	const double fraction = p_value - static_cast<double>(truncated);
+	return truncated + (fraction >= 0.5) - (fraction <= -0.5);
+}
+
+// Returns the bounds of the scaled path. Paths with coordinates that are too large are left empty.
+static Clipper2Lib::Rect64 _scale_path(const Vector<Point2> &p_path, double p_scale, Clipper2Lib::Path64 &r_path) {
+	using namespace Clipper2Lib;
+
+	const Point2 *points = p_path.ptr();
+	const int point_count = p_path.size();
+
+	double left = std::numeric_limits<double>::max();
+	double top = std::numeric_limits<double>::max();
+	double right = std::numeric_limits<double>::lowest();
+	double bottom = std::numeric_limits<double>::lowest();
+	for (int i = 0; i < point_count; i++) {
+		const double x = points[i].x;
+		const double y = points[i].y;
+		left = x < left ? x : left;
+		right = x > right ? x : right;
+		top = y < top ? y : top;
+		bottom = y > bottom ? y : bottom;
+	}
+
+	Rect64 bounds(false); // Invalid, so it doesn't overlap with anything.
+	if (point_count == 0 || left * p_scale < min_coord || right * p_scale > max_coord || top * p_scale < min_coord || bottom * p_scale > max_coord) {
+		return bounds;
+	}
+
+	r_path.resize(point_count);
+	Point64 *scaled_points = r_path.data();
+	for (int i = 0; i < point_count; i++) {
+		Point64 &point = scaled_points[i];
+		point.x = _round_coordinate(points[i].x * p_scale);
+		point.y = _round_coordinate(points[i].y * p_scale);
+		bounds.left = MIN(bounds.left, point.x);
+		bounds.right = MAX(bounds.right, point.x);
+		bounds.top = MIN(bounds.top, point.y);
+		bounds.bottom = MAX(bounds.bottom, point.y);
+	}
+	return bounds;
+}
+
 Vector<Vector<Point2>> Geometry2D::_polypaths_do_operation(PolyBooleanOperation p_op, const Vector<Point2> &p_polypath_a, const Vector<Point2> &p_polypath_b, bool is_a_open) {
 	using namespace Clipper2Lib;
 
@@ -267,6 +313,42 @@ Vector<Vector<Point2>> Geometry2D::_polypaths_do_operation(PolyBooleanOperation 
 			break;
 	}
 
+	if (!is_a_open) {
+		// The same as with ClipperD below, without its copies of the paths.
+		static const double scale = std::pow(2, std::ilogb(std::pow(10, clipper_precision)) + 1);
+		static const double inv_scale = 1 / scale;
+
+		Paths64 path_a(1);
+		Paths64 path_b(1);
+		const Rect64 bounds_a = _scale_path(p_polypath_a, scale, path_a[0]);
+		const Rect64 bounds_b = _scale_path(p_polypath_b, scale, path_b[0]);
+
+		if (p_op == OPERATION_INTERSECTION && (bounds_a.right < bounds_b.left || bounds_b.right < bounds_a.left || bounds_a.bottom < bounds_b.top || bounds_b.bottom < bounds_a.top)) {
+			return Vector<Vector<Point2>>(); // Too far from each other to intersect.
+		}
+
+		Clipper64 clp;
+		clp.PreserveCollinear(false); // Remove redundant vertices.
+		clp.AddSubject(path_a);
+		clp.AddClip(path_b);
+
+		Paths64 paths;
+		clp.Execute(op, FillRule::EvenOdd, paths); // Works on closed polygons only.
+
+		Vector<Vector<Point2>> polypaths;
+		polypaths.resize(paths.size());
+		Vector<Point2> *polypaths_ptr = polypaths.ptrw();
+		for (const Path64 &path : paths) {
+			Vector<Point2> &polypath = *polypaths_ptr++;
+			polypath.resize_uninitialized(path.size());
+			Point2 *points = polypath.ptrw();
+			for (const Point64 &point : path) {
+				*points++ = Point2(static_cast<real_t>(point.x * inv_scale), static_cast<real_t>(point.y * inv_scale));
+			}
+		}
+		return polypaths;
+	}
+
 	PathD path_a(p_polypath_a.size());
 	for (int i = 0; i != p_polypath_a.size(); ++i) {
 		path_a[i] = PointD(p_polypath_a[i].x, p_polypath_a[i].y);
@@ -278,21 +360,13 @@ Vector<Vector<Point2>> Geometry2D::_polypaths_do_operation(PolyBooleanOperation 
 
 	ClipperD clp(clipper_precision); // Scale points up internally to attain the desired precision.
 	clp.PreserveCollinear(false); // Remove redundant vertices.
-	if (is_a_open) {
-		clp.AddOpenSubject({ path_a });
-	} else {
-		clp.AddSubject({ path_a });
-	}
+	clp.AddOpenSubject({ path_a });
 	clp.AddClip({ path_b });
 
 	PathsD paths;
 
-	if (is_a_open) {
-		PolyTreeD tree; // Needed to populate polylines.
-		clp.Execute(op, FillRule::EvenOdd, tree, paths);
-	} else {
-		clp.Execute(op, FillRule::EvenOdd, paths); // Works on closed polygons only.
-	}
+	PolyTreeD tree; // Needed to populate polylines.
+	clp.Execute(op, FillRule::EvenOdd, tree, paths);
 
 	Vector<Vector<Point2>> polypaths;
 	polypaths.resize(paths.size());
