@@ -841,11 +841,17 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		uint32_t from = scene_state.implementation_uniform_buffers.size();
 		scene_state.implementation_uniform_buffers.resize(uniform_buffer_index + 1);
 		for (uint32_t i = from; i < scene_state.implementation_uniform_buffers.size(); i++) {
-			scene_state.implementation_uniform_buffers[i] = RD::get_singleton()->uniform_buffer_create(sizeof(SceneState::UBO));
+			scene_state.implementation_uniform_buffers[i] = RD::get_singleton()->uniform_buffer_create(sizeof(SceneState::UBO), Span<uint8_t>(reinterpret_cast<const uint8_t *>(&scene_state.ubo), sizeof(SceneState::UBO)));
+			scene_state.implementation_uniform_buffers_data.push_back(scene_state.ubo);
 		}
 	}
 
-	RD::get_singleton()->buffer_update(scene_state.implementation_uniform_buffers[uniform_buffer_index], 0, sizeof(SceneState::UBO), &scene_state.ubo);
+	// This is usually the same as in the previous frame, especially for shadows.
+	SceneState::UBO &ubo_data = scene_state.implementation_uniform_buffers_data[uniform_buffer_index];
+	if (memcmp(&ubo_data, &scene_state.ubo, sizeof(SceneState::UBO)) != 0) {
+		ubo_data = scene_state.ubo;
+		RD::get_singleton()->buffer_update(scene_state.implementation_uniform_buffers[uniform_buffer_index], 0, sizeof(SceneState::UBO), &scene_state.ubo);
+	}
 
 	return uniform_buffer_index;
 }
@@ -1004,9 +1010,19 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 }
 
 _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primitive, uint32_t p_indices) {
-	static const uint32_t divisor[RSE::PRIMITIVE_MAX] = { 1, 2, 1, 3, 1 };
-	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
-	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
+	// Dividing by a constant is a lot faster, and this is used for each surface that is drawn.
+	switch (p_primitive) {
+		case RSE::PRIMITIVE_LINES:
+			return p_indices / 2;
+		case RSE::PRIMITIVE_LINE_STRIP:
+			return p_indices - 1;
+		case RSE::PRIMITIVE_TRIANGLES:
+			return p_indices / 3;
+		case RSE::PRIMITIVE_TRIANGLE_STRIP:
+			return p_indices - 2;
+		default:
+			return p_indices;
+	}
 }
 void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -1044,9 +1060,19 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	for (int i = 0; i < instance_count; i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
 
-		if (likely(i + 8 < instance_count)) {
-			static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 8])->prefetch();
-			prefetch_read(static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 3])->surface_caches);
+		// Request the memory of the next instances in advance: First the instance, then its first surface, and then the mesh.
+		if (likely(i + 12 < instance_count)) {
+			static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 12])->prefetch();
+
+			const GeometryInstanceSurfaceDataCache *next_surf = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 6])->surface_caches;
+			if (next_surf) {
+				next_surf->prefetch_info();
+			}
+
+			next_surf = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 3])->surface_caches;
+			if (next_surf) {
+				mesh_storage->mesh_surface_prefetch_info(next_surf->surface);
+			}
 		}
 
 		Vector3 center = inst->transform.origin;
@@ -2983,10 +3009,53 @@ void RenderForwardClustered::_render_shadow_process() {
 
 	//render shadows one after the other, so this can be done un-barriered and the driver can optimize (as well as allow us to run compute at the same time)
 
-	for (uint32_t i = 0; i < scene_state.shadow_passes.size(); i++) {
-		//render passes need to be configured after instance buffer is done, since they need the latest version
-		SceneState::ShadowPass &shadow_pass = scene_state.shadow_passes[i];
-		shadow_pass.rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), shadow_pass.uniform_buffer_index, false);
+	if (!scene_state.shadow_passes.is_empty()) {
+		// Render passes need to be configured after instance buffer is done, since they need the latest version.
+		// They only differ in the first two uniforms, so there's no need to get and compare all of them for each pass.
+		// The third one is the instance buffer, and the same few of them are used in turns.
+		constexpr uint32_t COMMON_UNIFORMS_FROM = 3;
+		constexpr uint32_t MAX_INSTANCE_BUFFERS = 32;
+
+		thread_local LocalVector<RD::Uniform> uniforms;
+		_get_render_pass_uniforms(uniforms, RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default(), scene_state.shadow_passes[0].uniform_buffer_index, false);
+
+		if (scene_state.shadow_uniform_sets_shader != scene_shader.default_shader_rd || !UniformSetCacheRD::are_uniforms_equal(uniforms, scene_state.shadow_uniforms, COMMON_UNIFORMS_FROM)) {
+			scene_state.shadow_uniform_sets_shader = scene_shader.default_shader_rd;
+			scene_state.shadow_uniforms = uniforms;
+			scene_state.shadow_uniform_sets.clear();
+		}
+
+		const RID instance_buffer = uniforms[2].get_id(0);
+		SceneState::ShadowUniformSets *shadow_uniform_sets = nullptr;
+		for (SceneState::ShadowUniformSets &E : scene_state.shadow_uniform_sets) {
+			if (E.instance_buffer == instance_buffer) {
+				shadow_uniform_sets = &E;
+				break;
+			}
+		}
+		if (!shadow_uniform_sets) {
+			if (scene_state.shadow_uniform_sets.size() == MAX_INSTANCE_BUFFERS) {
+				// Most of them don't exist anymore.
+				scene_state.shadow_uniform_sets.clear();
+			}
+			scene_state.shadow_uniform_sets.push_back(SceneState::ShadowUniformSets());
+			shadow_uniform_sets = &scene_state.shadow_uniform_sets[scene_state.shadow_uniform_sets.size() - 1];
+			shadow_uniform_sets->instance_buffer = instance_buffer;
+		}
+
+		for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			// The uniform buffers for an index never change, so the uniform set can be reused until it's freed.
+			while (shadow_pass.uniform_buffer_index >= shadow_uniform_sets->uniform_sets.size()) {
+				shadow_uniform_sets->uniform_sets.push_back(RID());
+			}
+			RID &uniform_set = shadow_uniform_sets->uniform_sets[shadow_pass.uniform_buffer_index];
+			if (uniform_set.is_null() || !rd->uniform_set_is_valid(uniform_set)) {
+				uniforms[0].set_id(0, scene_state.uniform_buffers[shadow_pass.uniform_buffer_index]);
+				uniforms[1].set_id(0, scene_state.implementation_uniform_buffers[shadow_pass.uniform_buffer_index]);
+				uniform_set = UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
+			}
+			shadow_pass.rp_uniform_set = uniform_set;
+		}
 	}
 
 	RD::get_singleton()->draw_command_end_label();
@@ -3474,7 +3543,7 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 	}
 }
 
-RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas) {
+void RenderForwardClustered::_get_render_pass_uniforms(LocalVector<RD::Uniform> &r_uniforms, RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -3494,22 +3563,21 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 
 	//default render buffer and scene state uniform set
 
-	thread_local LocalVector<RD::Uniform> uniforms;
-	uniforms.clear();
+	r_uniforms.clear();
 
 	{
 		RD::Uniform u;
 		u.binding = 0;
 		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
 		u.append_id(scene_state.uniform_buffers[p_uniform_buffer_index]);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
 		u.binding = 1;
 		u.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
 		u.append_id(scene_state.implementation_uniform_buffers[p_uniform_buffer_index]);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3523,7 +3591,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		}
 		RID instance_buffer = scene_state.instance_buffer[p_render_list]._get(0u);
 		u.append_id(instance_buffer);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RID radiance_texture;
@@ -3536,7 +3604,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.binding = 3;
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		u.append_id(radiance_texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RID ref_texture = (p_render_data && p_render_data->reflection_atlas.is_valid()) ? light_storage->reflection_atlas_get_texture(p_render_data->reflection_atlas) : RID();
@@ -3548,7 +3616,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		} else {
 			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK));
 		}
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3562,7 +3630,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 			texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_DEPTH);
 		}
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3573,7 +3641,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		} else {
 			u.append_id(texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_DEPTH));
 		}
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		Vector<RID> textures;
@@ -3605,7 +3673,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 			textures.write[i] = default_tex;
 		}
 		RD::Uniform u(RD::UNIFORM_TYPE_TEXTURE, 7, textures);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3624,7 +3692,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 			}
 		}
 
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 
 	{
@@ -3633,7 +3701,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		RID cb = (p_render_data && p_render_data->cluster_buffer.is_valid()) ? p_render_data->cluster_buffer : scene_shader.default_vec4_xform_buffer;
 		u.append_id(cb);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 
 	{
@@ -3663,7 +3731,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		}
 
 		u.append_id(sampler);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 
 	{
@@ -3693,10 +3761,10 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		}
 
 		u.append_id(sampler);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 
-	p_samplers.append_uniforms(uniforms, 12);
+	p_samplers.append_uniforms(r_uniforms, 12);
 
 	{
 		RD::Uniform u;
@@ -3709,7 +3777,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 			texture = texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_DEPTH : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_DEPTH);
 		}
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3718,7 +3786,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RID bbt = rb_data.is_valid() ? rb->get_back_buffer_texture() : RID();
 		RID texture = bbt.is_valid() ? bbt : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 
 	{
@@ -3727,7 +3795,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		RID texture = rb_data.is_valid() && rb_data->has_normal_roughness() ? rb_data->get_normal_roughness() : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_NORMAL : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_NORMAL);
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 
 	{
@@ -3737,7 +3805,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RID aot = rb.is_valid() && rb->has_texture(RB_SCOPE_SSAO, RB_FINAL) ? rb->get_texture(RB_SCOPE_SSAO, RB_FINAL) : RID();
 		RID texture = aot.is_valid() ? aot : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 
 	{
@@ -3746,7 +3814,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		RID texture = rb_data.is_valid() && rb->has_texture(RB_SCOPE_GI, RB_TEX_AMBIENT) ? rb->get_texture(RB_SCOPE_GI, RB_TEX_AMBIENT) : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 
 	{
@@ -3755,7 +3823,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 		RID texture = rb_data.is_valid() && rb->has_texture(RB_SCOPE_GI, RB_TEX_REFLECTION) ? rb->get_texture(RB_SCOPE_GI, RB_TEX_REFLECTION) : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3770,7 +3838,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 			t = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE);
 		}
 		u.append_id(t);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3785,7 +3853,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 			t = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
 		}
 		u.append_id(t);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3797,7 +3865,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 			voxel_gi = rbgi->get_voxel_gi_buffer();
 		}
 		u.append_id(voxel_gi.is_valid() ? voxel_gi : render_buffers_get_default_voxel_gi_buffer());
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3814,7 +3882,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 			vfog = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
 		}
 		u.append_id(vfog);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3823,7 +3891,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RID ssil = rb.is_valid() && rb->has_texture(RB_SCOPE_SSIL, RB_FINAL) ? rb->get_texture(RB_SCOPE_SSIL, RB_FINAL) : RID();
 		RID texture = ssil.is_valid() ? ssil : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3845,7 +3913,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 
 		RID texture = ssr.is_valid() ? ssr : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
@@ -3855,8 +3923,13 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RID ssr_mip_level = (rb_data.is_valid() && !rb_data->ss_effects_data.ssr.half_size && rb->has_texture(RB_SCOPE_SSR, RB_MIP_LEVEL)) ? rb->get_texture(RB_SCOPE_SSR, RB_MIP_LEVEL) : RID();
 		RID texture = ssr_mip_level.is_valid() ? ssr_mip_level : texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 		u.append_id(texture);
-		uniforms.push_back(u);
+		r_uniforms.push_back(u);
 	}
+}
+
+RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas) {
+	thread_local LocalVector<RD::Uniform> uniforms;
+	_get_render_pass_uniforms(uniforms, p_render_list, p_render_data, p_radiance_texture, p_samplers, p_uniform_buffer_index, p_use_directional_shadow_atlas);
 
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
 }

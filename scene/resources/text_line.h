@@ -61,6 +61,7 @@ protected:
 	static void _bind_methods();
 
 	void _shape() const;
+	Vector2 _get_draw_position(const TextServer::ShapedTextDrawInfo &p_info, const Vector2 &p_pos, float &r_clip_l) const;
 
 public:
 	RID get_rid() const;

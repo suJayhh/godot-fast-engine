@@ -1902,8 +1902,11 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 static const uint32_t SMALL_ALLOCATION_MAX_SIZE = 4096;
 
 VmaPool RenderingDeviceDriverVulkan::_find_or_create_small_allocs_pool(uint32_t p_mem_type_index) {
-	if (small_allocs_pools.has(p_mem_type_index)) {
-		return small_allocs_pools[p_mem_type_index];
+	MutexLock lock(small_allocs_mutex);
+
+	const VmaPool *existing_pool = small_allocs_pools.getptr(p_mem_type_index);
+	if (existing_pool) {
+		return *existing_pool;
 	}
 
 	print_verbose("Creating VMA small objects pool for memory type index " + itos(p_mem_type_index));
@@ -2002,7 +2005,17 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 			alloc_create_info.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 			if (p_size <= SMALL_ALLOCATION_MAX_SIZE) {
 				uint32_t mem_type_index = 0;
-				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
+				{
+					// Vulkan guarantees that buffers with the same usage support the same memory types.
+					// Finding the best one is slow, as a temporary buffer may have to be created for it.
+					MutexLock lock(small_allocs_mutex);
+					const uint32_t *known_mem_type_index = small_buffer_memory_types.getptr(p_usage);
+					if (known_mem_type_index) {
+						mem_type_index = *known_mem_type_index;
+					} else if (vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index) == VK_SUCCESS) {
+						small_buffer_memory_types.insert(p_usage, mem_type_index);
+					}
+				}
 				alloc_create_info.pool = _find_or_create_small_allocs_pool(mem_type_index);
 			}
 		} break;

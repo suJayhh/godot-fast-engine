@@ -4414,6 +4414,29 @@ void TextServerAdvanced::_font_draw_glyph_outline(const RID &p_font_rid, const R
 }
 
 #ifdef GODOT_MODULE
+void TextServerAdvanced::shaped_text_get_draw_info(const RID &p_shaped, ShapedTextDrawInfo &r_info) const {
+	const ShapedTextDataAdvanced *sd = shaped_owner.get_or_null(p_shaped);
+	if (unlikely(!sd || !sd->valid.is_set())) {
+		TextServer::shaped_text_get_draw_info(p_shaped, r_info); // Shapes the text, and reports errors.
+		return;
+	}
+
+	MutexLock lock(sd->mutex);
+	r_info.glyphs = sd->glyphs.ptr();
+	r_info.ellipsis_glyphs = sd->overrun_trim_data.ellipsis_glyph_buf.ptr();
+	r_info.glyph_count = sd->glyphs.size();
+	r_info.ellipsis_glyph_count = sd->overrun_trim_data.ellipsis_glyph_buf.size();
+	r_info.ellipsis_pos = sd->overrun_trim_data.ellipsis_pos;
+	r_info.trim_pos = sd->overrun_trim_data.trim_pos;
+	r_info.orientation = sd->orientation;
+	r_info.direction = sd->direction;
+	r_info.inferred_direction = sd->para_direction;
+	r_info.draw_hex_codes = sd->preserve_control || sd->preserve_invalid;
+	r_info.width = Math::ceil(sd->text_trimmed ? sd->width_trimmed : sd->width);
+	r_info.ascent = sd->ascent + sd->extra_spacing[SPACING_TOP];
+	r_info.descent = sd->descent + sd->extra_spacing[SPACING_BOTTOM];
+}
+
 void TextServerAdvanced::font_draw_glyphs(const RID &p_font_rid, const RID &p_canvas, int64_t p_size, int64_t p_outline_size, bool p_outline, const GlyphDraw *p_glyphs, int p_count, float p_oversampling) const {
 	FontAdvanced *fd = _get_font_data(p_font_rid);
 	if (likely(fd)) {

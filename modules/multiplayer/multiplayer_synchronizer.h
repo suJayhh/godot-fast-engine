@@ -67,6 +67,11 @@ private:
 	uint32_t net_id = 0;
 	bool sync_started = false;
 
+	// The encoded state of a synchronization frame, which is the same for all peers.
+	LocalVector<uint8_t> sync_state;
+	uint64_t sync_state_usec = 0;
+	bool sync_state_valid = false;
+
 	static Object *_get_prop_target(Object *p_obj, const NodePath &p_prop);
 	void _start();
 	void _stop();
@@ -78,14 +83,17 @@ protected:
 	void _notification(int p_what);
 
 public:
-	static Error get_state(const List<NodePath> &p_properties, Object *p_obj, Vector<Variant> &r_variant, Vector<const Variant *> &r_variant_ptrs);
-	static Error set_state(const List<NodePath> &p_properties, Object *p_obj, const Vector<Variant> &p_state);
+	static Error get_state(const Vector<NodePath> &p_properties, Object *p_obj, Vector<Variant> &r_variant, Vector<const Variant *> &r_variant_ptrs);
+	static Error set_state(const Vector<NodePath> &p_properties, Object *p_obj, const Vector<Variant> &p_state);
 
 	void reset();
 	Node *get_root_node();
 
 	uint32_t get_net_id() const;
 	void set_net_id(uint32_t p_net_id);
+
+	const LocalVector<uint8_t> *get_sync_state(uint64_t p_usec) const { return sync_state_valid && sync_state_usec == p_usec ? &sync_state : nullptr; }
+	LocalVector<uint8_t> &set_sync_state(uint64_t p_usec);
 
 	bool update_outbound_sync_time(uint64_t p_usec);
 	bool update_inbound_sync_time(uint16_t p_network_time);
@@ -117,7 +125,7 @@ public:
 	VisibilityUpdateMode get_visibility_update_mode() const;
 
 	List<Variant> get_delta_state(uint64_t p_cur_usec, uint64_t p_last_usec, uint64_t &r_indexes);
-	List<NodePath> get_delta_properties(uint64_t p_indexes);
+	Vector<NodePath> get_delta_properties(uint64_t p_indexes);
 	SceneReplicationConfig *get_replication_config_ptr() const;
 
 	MultiplayerSynchronizer();

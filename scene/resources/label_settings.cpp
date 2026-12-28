@@ -33,8 +33,18 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 
-void LabelSettings::_font_changed() {
+void LabelSettings::_emit_layout_changed() {
+	layout_version++;
 	emit_changed();
+}
+
+void LabelSettings::_emit_color_changed() {
+	color_version++;
+	emit_changed();
+}
+
+void LabelSettings::_font_changed() {
+	_emit_layout_changed();
 }
 
 void LabelSettings::_bind_methods() {
@@ -134,7 +144,7 @@ void LabelSettings::_bind_methods() {
 void LabelSettings::set_line_spacing(real_t p_spacing) {
 	if (line_spacing != p_spacing) {
 		line_spacing = p_spacing;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -145,7 +155,7 @@ real_t LabelSettings::get_line_spacing() const {
 void LabelSettings::set_paragraph_spacing(real_t p_spacing) {
 	if (paragraph_spacing != p_spacing) {
 		paragraph_spacing = p_spacing;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -162,7 +172,7 @@ void LabelSettings::set_font(const Ref<Font> &p_font) {
 		if (font.is_valid()) {
 			font->connect_changed(callable_mp(this, &LabelSettings::_font_changed), CONNECT_REFERENCE_COUNTED);
 		}
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -173,7 +183,7 @@ Ref<Font> LabelSettings::get_font() const {
 void LabelSettings::set_font_size(int p_size) {
 	if (font_size != p_size) {
 		font_size = p_size;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -184,7 +194,7 @@ int LabelSettings::get_font_size() const {
 void LabelSettings::set_font_color(const Color &p_color) {
 	if (font_color != p_color) {
 		font_color = p_color;
-		emit_changed();
+		_emit_color_changed();
 	}
 }
 
@@ -195,7 +205,7 @@ Color LabelSettings::get_font_color() const {
 void LabelSettings::set_outline_size(int p_size) {
 	if (outline_size != p_size) {
 		outline_size = p_size;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -206,7 +216,7 @@ int LabelSettings::get_outline_size() const {
 void LabelSettings::set_outline_color(const Color &p_color) {
 	if (outline_color != p_color) {
 		outline_color = p_color;
-		emit_changed();
+		_emit_color_changed();
 	}
 }
 
@@ -217,7 +227,7 @@ Color LabelSettings::get_outline_color() const {
 void LabelSettings::set_shadow_size(int p_size) {
 	if (shadow_size != p_size) {
 		shadow_size = p_size;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -228,7 +238,7 @@ int LabelSettings::get_shadow_size() const {
 void LabelSettings::set_shadow_color(const Color &p_color) {
 	if (shadow_color != p_color) {
 		shadow_color = p_color;
-		emit_changed();
+		_emit_color_changed();
 	}
 }
 
@@ -239,7 +249,7 @@ Color LabelSettings::get_shadow_color() const {
 void LabelSettings::set_shadow_offset(const Vector2 &p_offset) {
 	if (shadow_offset != p_offset) {
 		shadow_offset = p_offset;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -260,7 +270,7 @@ void LabelSettings::set_stacked_outline_count(int p_count) {
 	if (stacked_outline_data.size() != p_count) {
 		stacked_outline_data.resize(p_count);
 		notify_property_list_changed();
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -271,7 +281,7 @@ void LabelSettings::add_stacked_outline(int p_index) {
 	ERR_FAIL_INDEX(p_index, stacked_outline_data.size() + 1);
 	stacked_outline_data.insert(p_index, StackedOutlineData());
 	notify_property_list_changed();
-	emit_changed();
+	_emit_layout_changed();
 }
 
 void LabelSettings::move_stacked_outline(int p_from_index, int p_to_position) {
@@ -280,21 +290,21 @@ void LabelSettings::move_stacked_outline(int p_from_index, int p_to_position) {
 	stacked_outline_data.insert(p_to_position, stacked_outline_data[p_from_index]);
 	stacked_outline_data.remove_at(p_to_position < p_from_index ? p_from_index + 1 : p_from_index);
 	notify_property_list_changed();
-	emit_changed();
+	_emit_layout_changed();
 }
 
 void LabelSettings::remove_stacked_outline(int p_index) {
 	ERR_FAIL_INDEX(p_index, stacked_outline_data.size());
 	stacked_outline_data.remove_at(p_index);
 	notify_property_list_changed();
-	emit_changed();
+	_emit_layout_changed();
 }
 
 void LabelSettings::set_stacked_outline_size(int p_index, int p_size) {
 	ERR_FAIL_INDEX(p_index, stacked_outline_data.size());
 	if (stacked_outline_data[p_index].size != p_size) {
 		stacked_outline_data.write[p_index].size = p_size;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -307,7 +317,7 @@ void LabelSettings::set_stacked_outline_color(int p_index, const Color &p_color)
 	ERR_FAIL_INDEX(p_index, stacked_outline_data.size());
 	if (stacked_outline_data[p_index].color != p_color) {
 		stacked_outline_data.write[p_index].color = p_color;
-		emit_changed();
+		_emit_color_changed();
 	}
 }
 
@@ -329,7 +339,7 @@ void LabelSettings::set_stacked_shadow_count(int p_count) {
 	if (stacked_shadow_data.size() != p_count) {
 		stacked_shadow_data.resize(p_count);
 		notify_property_list_changed();
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -340,7 +350,7 @@ void LabelSettings::add_stacked_shadow(int p_index) {
 	ERR_FAIL_INDEX(p_index, stacked_shadow_data.size() + 1);
 	stacked_shadow_data.insert(p_index, StackedShadowData());
 	notify_property_list_changed();
-	emit_changed();
+	_emit_layout_changed();
 }
 
 void LabelSettings::move_stacked_shadow(int p_from_index, int p_to_position) {
@@ -349,21 +359,21 @@ void LabelSettings::move_stacked_shadow(int p_from_index, int p_to_position) {
 	stacked_shadow_data.insert(p_to_position, stacked_shadow_data[p_from_index]);
 	stacked_shadow_data.remove_at(p_to_position < p_from_index ? p_from_index + 1 : p_from_index);
 	notify_property_list_changed();
-	emit_changed();
+	_emit_layout_changed();
 }
 
 void LabelSettings::remove_stacked_shadow(int p_index) {
 	ERR_FAIL_INDEX(p_index, stacked_shadow_data.size());
 	stacked_shadow_data.remove_at(p_index);
 	notify_property_list_changed();
-	emit_changed();
+	_emit_layout_changed();
 }
 
 void LabelSettings::set_stacked_shadow_offset(int p_index, const Vector2 &p_offset) {
 	ERR_FAIL_INDEX(p_index, stacked_shadow_data.size());
 	if (stacked_shadow_data[p_index].offset != p_offset) {
 		stacked_shadow_data.write[p_index].offset = p_offset;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 
@@ -376,7 +386,7 @@ void LabelSettings::set_stacked_shadow_color(int p_index, const Color &p_color) 
 	ERR_FAIL_INDEX(p_index, stacked_shadow_data.size());
 	if (stacked_shadow_data[p_index].color != p_color) {
 		stacked_shadow_data.write[p_index].color = p_color;
-		emit_changed();
+		_emit_color_changed();
 	}
 }
 
@@ -389,7 +399,7 @@ void LabelSettings::set_stacked_shadow_outline_size(int p_index, int p_size) {
 	ERR_FAIL_INDEX(p_index, stacked_shadow_data.size());
 	if (stacked_shadow_data[p_index].outline_size != p_size) {
 		stacked_shadow_data.write[p_index].outline_size = p_size;
-		emit_changed();
+		_emit_layout_changed();
 	}
 }
 

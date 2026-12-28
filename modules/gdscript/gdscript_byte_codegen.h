@@ -36,6 +36,7 @@
 #include "gdscript_utility_functions.h"
 
 #include "core/templates/rb_map.h"
+#include "core/variant/variant_internal.h"
 
 class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	struct StackSlot {
@@ -117,7 +118,24 @@ class GDScriptByteCodeGenerator : public GDScriptCodeGenerator {
 	List<int> temp_stack;
 #endif
 
-	HashMap<Variant, int> constant_map;
+	// Containers with different element types can have equal contents, but they aren't interchangeable.
+	struct ConstantComparator {
+		static bool compare(const Variant &p_lhs, const Variant &p_rhs) {
+			if (!HashMapComparatorDefault<Variant>::compare(p_lhs, p_rhs)) {
+				return false;
+			}
+			switch (p_lhs.get_type()) {
+				case Variant::ARRAY:
+					return VariantInternal::get_array(&p_lhs)->is_same_typed(*VariantInternal::get_array(&p_rhs));
+				case Variant::DICTIONARY:
+					return VariantInternal::get_dictionary(&p_lhs)->is_same_typed(*VariantInternal::get_dictionary(&p_rhs));
+				default:
+					return true;
+			}
+		}
+	};
+
+	HashMap<Variant, int, HashMapHasherDefault, ConstantComparator> constant_map;
 	RBMap<StringName, int> name_map;
 #ifdef TOOLS_ENABLED
 	Vector<StringName> named_globals;

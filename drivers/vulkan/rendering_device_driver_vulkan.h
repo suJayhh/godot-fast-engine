@@ -219,7 +219,9 @@ private:
 	/****************/
 
 	VmaAllocator allocator = nullptr;
+	BinaryMutex small_allocs_mutex; // Buffers and textures can be created by several threads at once.
 	HashMap<uint32_t, VmaPool> small_allocs_pools;
+	HashMap<uint64_t, uint32_t> small_buffer_memory_types; // By usage.
 
 	VmaPool _find_or_create_small_allocs_pool(uint32_t p_mem_type_index);
 

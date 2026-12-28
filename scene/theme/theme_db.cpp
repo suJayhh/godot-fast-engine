@@ -390,14 +390,16 @@ const LocalVector<const ThemeDB::ThemeItemBind *> &ThemeDB::_get_flat_theme_item
 	return theme_item_binds_flat.insert(p_class_name, binds)->value;
 }
 
-void ThemeDB::update_class_instance_items(Node *p_instance) {
+void ThemeDB::update_class_instance_items(Node *p_instance, bool p_only_colors) {
 	ERR_FAIL_NULL(p_instance);
 
 	// Use the hierarchy to initialize all inherited theme caches. Setters carry the necessary
 	// context and will set the values appropriately.
 	if (Thread::is_main_thread()) {
 		for (const ThemeItemBind *bind : _get_flat_theme_item_binds(p_instance->get_class_name())) {
-			bind->setter(p_instance, bind->item_name, bind->type_name);
+			if (!p_only_colors || bind->data_type == Theme::DATA_TYPE_COLOR) {
+				bind->setter(p_instance, bind->item_name, bind->type_name);
+			}
 		}
 		return;
 	}
@@ -407,7 +409,9 @@ void ThemeDB::update_class_instance_items(Node *p_instance) {
 		HashMap<StringName, HashMap<StringName, ThemeItemBind>>::Iterator E = theme_item_binds.find(class_name);
 		if (E) {
 			for (const KeyValue<StringName, ThemeItemBind> &F : E->value) {
-				F.value.setter(p_instance, F.value.item_name, F.value.type_name);
+				if (!p_only_colors || F.value.data_type == Theme::DATA_TYPE_COLOR) {
+					F.value.setter(p_instance, F.value.item_name, F.value.type_name);
+				}
 			}
 		}
 

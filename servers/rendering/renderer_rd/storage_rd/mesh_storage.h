@@ -553,6 +553,13 @@ public:
 		}
 	}
 
+	// Requests the memory that's used for filling the render lists in advance.
+	_FORCE_INLINE_ void mesh_surface_prefetch_info(const void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		prefetch_read(&s->versions);
+		prefetch_read(&s->format);
+	}
+
 	_FORCE_INLINE_ RID mesh_surface_get_index_array(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
