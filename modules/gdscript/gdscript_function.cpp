@@ -423,6 +423,30 @@ void GDScriptFunction::InlineCache::add_callable(const Object *p_object, const S
 	}
 }
 
+void GDScriptFunction::InlineCache::add_class_call(const GDScript *p_script, const StringName &p_name) {
+	if (!_can_add() || p_name == CoreStringName(free_) || !p_script->_use_layout()) {
+		return;
+	}
+
+	// This has to match what `GDScript::callp()` does.
+	Entry entry;
+	entry.layout_id = p_script->layout_id;
+	entry.function = _find_function(p_script, p_name);
+	if (entry.function) {
+		if (!entry.function->is_static()) {
+			return;
+		}
+		entry.kind = Entry::SCRIPT_FUNCTION;
+	} else {
+		entry.kind = Entry::NATIVE_METHOD;
+		entry.method = ClassDB::get_method(GDScript::get_class_static(), p_name);
+		if (!entry.method) {
+			return;
+		}
+	}
+	_add(entry);
+}
+
 // Whether there's nothing special about passing a value of this type to a validated call.
 static bool _is_plain_value_type(Variant::Type p_type) {
 	return p_type != Variant::NIL && p_type < Variant::OBJECT;

@@ -563,6 +563,15 @@ _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::Inl
 	return nullptr;
 }
 
+_FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::InlineCache::find_class_call(const GDScript *p_script) const {
+	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
+		if (entry->layout_id == p_script->layout_id && !entry->native_type) {
+			return entry;
+		}
+	}
+	return nullptr;
+}
+
 _FORCE_INLINE_ const GDScriptFunction::InlineCache::Entry *GDScriptFunction::InlineCache::find_native(const Object *p_object) const {
 	const GDType *native_type = &p_object->get_gdtype();
 	for (const Entry *entry = first.load(std::memory_order_acquire); entry; entry = entry->next) {
@@ -634,7 +643,38 @@ _FORCE_INLINE_ void GDScriptFunction::_call_method(Variant *p_base, const String
 				}
 				return;
 			}
-			p_cache.add_call(obj, p_method);
+			if (&obj->get_gdtype() == &GDScript::get_gdtype_static() && !obj->get_script_instance()) {
+				GDScript *base_script = static_cast<GDScript *>(obj);
+				entry = p_cache.find_class_call(base_script);
+				if (likely(entry)) {
+					if (entry->kind == InlineCache::Entry::SCRIPT_FUNCTION) {
+						memnew_placement(&r_ret, Variant(entry->function->call(nullptr, p_args, p_argcount, r_err)));
+						return;
+					}
+					{
+#ifdef DEBUG_ENABLED
+						_ObjectDebugLock debug_lock(obj);
+#endif
+						r_err.error = Callable::CallError::CALL_OK;
+						memnew_placement(&r_ret, Variant(entry->method->call(obj, p_args, p_argcount, r_err)));
+					}
+					if (unlikely(r_err.error == Callable::CallError::CALL_ERROR_INVALID_METHOD) && base_script->native.is_valid()) {
+						r_ret = base_script->native->callp(p_method, p_args, p_argcount, r_err);
+					}
+					return;
+				}
+				p_cache.add_class_call(base_script, p_method);
+			} else if (&obj->get_gdtype() == &GDScriptNativeClass::get_gdtype_static() && p_argcount == 0 && p_method == SNAME("new") && !obj->get_script_instance()) {
+				// Same as `GDScriptNativeClass::callp()`, but without looking for the method.
+#ifdef DEBUG_ENABLED
+				_ObjectDebugLock debug_lock(obj);
+#endif
+				r_err.error = Callable::CallError::CALL_OK;
+				memnew_placement(&r_ret, Variant(static_cast<GDScriptNativeClass *>(obj)->_new()));
+				return;
+			} else {
+				p_cache.add_call(obj, p_method);
+			}
 		}
 	} else if (p_base->get_type() == Variant::CALLABLE && p_method == CoreStringName(call)) {
 		const Callable &callable = *VariantInternal::get_callable(p_base);

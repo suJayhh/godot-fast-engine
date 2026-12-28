@@ -369,7 +369,7 @@ public:
 
 			const Entry *next = nullptr;
 			uint64_t layout_id = 0; // Of the script, or zero if there isn't any.
-			const GDType *native_type = nullptr;
+			const GDType *native_type = nullptr; // It's null if it's about the class itself and not about one of its instances.
 			Kind kind = MEMBER_VARIABLE;
 			// If the type of the value doesn't match this one there's more to do. `VARIANT_MAX` means that anything goes.
 			Variant::Type value_type = Variant::VARIANT_MAX;
@@ -411,6 +411,9 @@ public:
 		// For calling a method of the object through a callable, as these can have a different method each time.
 		_FORCE_INLINE_ const Entry *find_callable(const Object *p_object, const StringName &p_method) const;
 		void add_callable(const Object *p_object, const StringName &p_method);
+		// For calling something of the class itself, which is a static function or a method like `new()`.
+		_FORCE_INLINE_ const Entry *find_class_call(const GDScript *p_script) const;
+		void add_class_call(const GDScript *p_script, const StringName &p_name);
 		void add_get_native(const Object *p_object, const StringName &p_name);
 		void add_set_native(const Object *p_object, const StringName &p_name);
 
