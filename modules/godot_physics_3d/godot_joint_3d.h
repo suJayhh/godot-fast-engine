@@ -120,6 +120,7 @@ public:
 	virtual PhysicsServer3D::JointType get_type() const { return PhysicsServer3D::JOINT_TYPE_MAX; }
 	_FORCE_INLINE_ GodotJoint3D(GodotBody3D **p_body_ptr = nullptr, int p_body_count = 0) :
 			GodotConstraint3D(p_body_ptr, p_body_count) {
+		set_pre_solve_on_thread(true); // It does nothing.
 	}
 
 	virtual ~GodotJoint3D() {
