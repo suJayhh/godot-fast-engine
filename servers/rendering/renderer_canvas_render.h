@@ -173,33 +173,17 @@ public:
 	//item
 
 	struct Item {
-		//commands are allocated in blocks of up to 4k to improve performance
+		//commands are allocated in blocks of 4k to improve performance
 		//and cache coherence.
 		//blocks always grow but never shrink.
 
 		struct CommandBlock {
 			enum {
-				MIN_SIZE = 512,
 				MAX_SIZE = 4096
 			};
 			uint32_t usage;
-			uint32_t size;
 			uint8_t *memory = nullptr;
 		};
-
-		// Most items only have a few commands, so the first blocks are smaller. Together they are as large as a normal one.
-		static constexpr uint32_t _get_command_block_size(uint32_t p_index) {
-			switch (p_index) {
-				case 0:
-					return CommandBlock::MIN_SIZE;
-				case 1:
-					return CommandBlock::MIN_SIZE * 2;
-				case 2:
-					return CommandBlock::MAX_SIZE - CommandBlock::MIN_SIZE * 3;
-				default:
-					return CommandBlock::MAX_SIZE;
-			}
-		}
 
 		struct Command {
 			enum Type {
@@ -422,7 +406,6 @@ public:
 
 		template <typename T>
 		T *alloc_command() {
-			static_assert(sizeof(T) <= CommandBlock::MIN_SIZE, "The command doesn't fit in the smallest block.");
 			T *command = nullptr;
 			if (commands == nullptr) {
 				// As the most common use case of canvas items is to
@@ -441,14 +424,13 @@ public:
 						// (they won't be freed until this CanvasItem is
 						// deleted, though).
 						CommandBlock cb;
-						cb.size = _get_command_block_size(current_block);
-						cb.memory = (uint8_t *)memalloc(cb.size);
+						cb.memory = (uint8_t *)memalloc(CommandBlock::MAX_SIZE);
 						cb.usage = 0;
 						blocks.push_back(cb);
 					}
 
 					CommandBlock *c = &blocks.write[current_block];
-					size_t space_left = c->size - c->usage;
+					size_t space_left = CommandBlock::MAX_SIZE - c->usage;
 					if (space_left < sizeof(T)) {
 						current_block++;
 						continue;
