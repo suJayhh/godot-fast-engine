@@ -141,7 +141,6 @@ terms of the MIT license. A copy of the license can be found in the file
 #endif
 
 #define MI_UNIX_MAX_THP_PAGE_SIZE (8*MI_MiB)        // above this we do not use madvise for transparent huge pages (see issue #1431)
-#define MI_UNIX_THP_SKIP_SIZE     (32*MI_MiB)       // the start of larger allocations that is left with regular pages
 
 //------------------------------------------------------------------------------------
 // Use syscalls for some primitives to allow for libraries that override open/read/close etc.
@@ -711,9 +710,7 @@ static void* unix_mmap(void* addr, size_t size, size_t try_alignment, int protec
           // in that case -- in particular for our large regions (in `memory.c`).
           // However, some systems only allow THP if called with explicit `madvise`, so
           // when large OS pages are enabled for mimalloc, we call `madvise` anyways.
-          // The start of an arena is used first. Leave it with regular pages, as huge ones make up a large part of the
-          // memory of programs which only need little.
-          if (size > MI_UNIX_THP_SKIP_SIZE && unix_madvise((uint8_t*)p + MI_UNIX_THP_SKIP_SIZE, size - MI_UNIX_THP_SKIP_SIZE, MADV_HUGEPAGE) == 0) {
+          if (unix_madvise(p, size, MADV_HUGEPAGE) == 0) {
             // *is_large = true; // possibly
           };
         }
